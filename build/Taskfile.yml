@@ -1,6 +1,21 @@
 version: "3"
 
 tasks:
+  lint:frontend:
+    dir: frontend
+    cmds:
+      - npm run lint
+
+  test:frontend:
+    dir: frontend
+    cmds:
+      - npm run test
+
+  typecheck:frontend:
+    dir: frontend
+    cmds:
+      - npm run typecheck
+
   go:mod:tidy:
     summary: Runs `go mod tidy`
     internal: true

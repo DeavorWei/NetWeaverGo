@@ -11,6 +11,35 @@ vars:
   VITE_PORT: "{{.WAILS_VITE_PORT | default 9245}}"
 
 tasks:
+  bindings:
+    desc: Generate frontend bindings
+    cmds:
+      - task: common:generate:bindings
+
+  lint:
+    desc: Lint Go and frontend code
+    cmds:
+      - go vet ./cmd/... ./internal/...
+      - task: common:lint:frontend
+
+  lint:go:strict:
+    desc: Run golangci-lint (requires golangci-lint installed)
+    cmds:
+      - golangci-lint run ./cmd/... ./internal/...
+
+  test:
+    desc: Run Go and frontend unit tests
+    cmds:
+      - go test ./cmd/... ./internal/...
+      - task: common:test:frontend
+
+  check:
+    desc: Run lint, type checking and tests
+    cmds:
+      - task: lint
+      - task: common:typecheck:frontend
+      - task: test
+
   build:
     summary: Builds the application
     cmds:

@@ -54,7 +54,7 @@ tasks:
         platforms: [linux, darwin]
     vars:
       # Debug build flags: preserve debug info, show console window
-      BUILD_FLAGS: '-tags dev -gcflags="all=-N -l" -ldflags="-X main.version={{.VERSION}}"'
+      BUILD_FLAGS: '-tags dev,strictevents -gcflags="all=-N -l" -ldflags="-X main.version={{.VERSION}}"'
       VERSION: '{{.VERSION | default "dev"}}'
     env:
       GOOS: windows

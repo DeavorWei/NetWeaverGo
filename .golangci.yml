@@ -1,0 +1,32 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - errorlint
+    - gocognit
+    - govet
+    - revive
+    - staticcheck
+  settings:
+    gocognit:
+      min-complexity: 30
+    depguard:
+      rules:
+        wails-strict-boundary:
+          files:
+            - $all
+            - '!**/cmd/netweaver/**'
+            - '!**/internal/desktop/**'
+            # Phase 1: remove these transitional exceptions.
+            - '!**/internal/ui/**'
+            - '!**/internal/fileserver/server.go'
+          deny:
+            - pkg: github.com/wailsapp/wails
+              desc: Wails belongs only in cmd/netweaver and internal/desktop (Phase 1 transition exceptions apply).
+        # config-no-business-import: the parser-based architecture test enforces
+        # an allowlist, including alarm/ceas/inspection/optical during Phase 1.
+        # models/logger/security are shared foundations; the existing device
+        # dependency is frozen to device_profile.go rather than allowed globally.
