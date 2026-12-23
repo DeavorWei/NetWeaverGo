@@ -67,6 +67,7 @@ interface WindowState {
 }
 
 const normalWindowState = ref<WindowState | null>(null);
+let windowCheckInterval: ReturnType<typeof setInterval> | null = null;
 
 // 检查窗口是否已最大化
 onMounted(async () => {
@@ -164,8 +165,8 @@ async function handleDragStart(event: MouseEvent) {
       const mouseX = event.screenX;
       const mouseY = event.screenY;
       
-      let newX = Math.max(0, Math.min(screenWidth - windowWidth, mouseX - windowWidth / 2));
-      let newY = Math.max(0, mouseY - 16); // 稍微偏移，让标题栏在鼠标下方
+      const newX = Math.max(0, Math.min(screenWidth - windowWidth, mouseX - windowWidth / 2));
+      const newY = Math.max(0, mouseY - 16); // 稍微偏移，让标题栏在鼠标下方
       
       // 设置窗口位置和大小
       await Window.SetSize(windowWidth, windowHeight);
@@ -192,7 +193,7 @@ async function handleDragStart(event: MouseEvent) {
 // 监听窗口状态变化（用户通过其他方式还原窗口）
 onMounted(() => {
   // 定期检查窗口状态
-  const checkInterval = setInterval(async () => {
+  windowCheckInterval = setInterval(async () => {
     try {
       const currentMaximized = await Window.IsMaximised();
       if (isMaximized.value !== currentMaximized) {
@@ -201,19 +202,16 @@ onMounted(() => {
           await saveWindowState();
         }
       }
-    } catch (e) {
+    } catch {
       // 忽略错误
     }
   }, 500);
-  
-  // 保存 interval ID 以便清理
-  (window as any).__windowCheckInterval = checkInterval;
 });
 
 onUnmounted(() => {
-  const checkInterval = (window as any).__windowCheckInterval;
-  if (checkInterval) {
-    clearInterval(checkInterval);
+  if (windowCheckInterval) {
+    clearInterval(windowCheckInterval);
+    windowCheckInterval = null;
   }
 });
 </script>

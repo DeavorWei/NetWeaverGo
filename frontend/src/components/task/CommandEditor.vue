@@ -6,8 +6,8 @@
       class="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 bg-bg-card border border-border text-text-secondary hover:text-text-primary hover:border-accent/50"
     >
       <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="4 17 10 11 4 5"/>
-        <line x1="12" y1="19" x2="20" y2="19"/>
+        <polyline points="4 17 10 11 4 5" />
+        <line x1="12" y1="19" x2="20" y2="19" />
       </svg>
       <span>命令编辑器</span>
       <span class="px-1.5 py-0.5 text-xs rounded bg-accent/15 text-accent font-mono">{{ commandCount }}</span>
@@ -26,8 +26,8 @@
             <div class="flex items-center gap-3">
               <div class="w-8 h-8 rounded-lg bg-accent/15 flex items-center justify-center">
                 <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="4 17 10 11 4 5"/>
-                  <line x1="12" y1="19" x2="20" y2="19"/>
+                  <polyline points="4 17 10 11 4 5" />
+                  <line x1="12" y1="19" x2="20" y2="19" />
                 </svg>
               </div>
               <div>
@@ -40,8 +40,8 @@
               class="p-2 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-secondary transition-colors"
             >
               <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <line x1="18" y1="6" x2="6" y2="18"/>
-                <line x1="6" y1="6" x2="18" y2="18"/>
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
               </svg>
             </button>
           </div>
@@ -60,8 +60,8 @@
                 class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-accent/10 border border-accent/30 text-accent hover:bg-accent/20 transition-colors"
               >
                 <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                 </svg>
                 编辑
               </button>
@@ -78,11 +78,11 @@
                   class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-accent border border-accent/50 text-white hover:bg-accent-glow transition-colors disabled:opacity-50"
                 >
                   <svg v-if="isSaving" class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="12" r="10" stroke-opacity="0.25"/>
-                    <path d="M12 2a10 10 0 0 1 10 10" stroke-opacity="1"/>
+                    <circle cx="12" cy="12" r="10" stroke-opacity="0.25" />
+                    <path d="M12 2a10 10 0 0 1 10 10" stroke-opacity="1" />
                   </svg>
                   <svg v-else xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="20 6 9 17 4 12"/>
+                    <polyline points="20 6 9 17 4 12" />
                   </svg>
                   保存
                 </button>
@@ -96,10 +96,10 @@
             <div v-if="!isEditing" class="h-full overflow-y-auto scrollbar-custom p-4">
               <div v-if="localCommands.length === 0" class="flex flex-col items-center justify-center h-32 text-text-muted gap-2">
                 <svg xmlns="http://www.w3.org/2000/svg" class="w-8 h-8 text-text-muted/30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                  <polyline points="14 2 14 8 20 8"/>
-                  <line x1="12" y1="18" x2="12" y2="12"/>
-                  <line x1="9" y1="15" x2="15" y2="15"/>
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="12" y1="18" x2="12" y2="12" />
+                  <line x1="9" y1="15" x2="15" y2="15" />
                 </svg>
                 <p class="text-sm">暂无命令</p>
               </div>
@@ -137,9 +137,9 @@
           <div class="flex items-center justify-between px-5 py-3 border-t border-border bg-bg-panel">
             <div class="flex items-center gap-2 text-xs text-text-muted">
               <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="10"/>
-                <line x1="12" y1="16" x2="12" y2="12"/>
-                <line x1="12" y1="8" x2="12.01" y2="8"/>
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="16" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12.01" y2="8" />
               </svg>
               <span>{{ isEditing ? '编辑模式' : '预览模式' }}</span>
             </div>
@@ -234,7 +234,7 @@ async function saveCommands() {
         tags: [],
         createdAt: '',
         updatedAt: '',
-      } as any)
+      })
     }
 
     localCommands.value = lines
@@ -244,9 +244,10 @@ async function saveCommands() {
 
     // 触发事件通知父组件
     emit('saved', lines)
-  } catch (err: any) {
+  } catch (err: unknown) {
     logger.error('保存命令失败', 'CommandEditor', err)
-    alert('保存失败: ' + (err.message || err))
+    const message = err instanceof Error ? err.message : String(err)
+    alert('保存失败: ' + message)
   } finally {
     isSaving.value = false
   }

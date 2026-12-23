@@ -95,7 +95,7 @@
 import { ref } from "vue";
 import type { DeviceExecutionView } from "../../types/executionHistory";
 
-const props = defineProps<{
+defineProps<{
   runId: string;
   devices: DeviceExecutionView[];
   loading: boolean;

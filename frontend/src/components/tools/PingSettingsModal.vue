@@ -72,7 +72,7 @@ const handleTargetBlur = async () => {
   if (!input) return
   
   // 检查是否包含语法糖特征（CIDR、范围、逗号分隔等）
-  const hasSyntaxSugar = /[-~/,\/]/.test(input)
+  const hasSyntaxSugar = /[-~/,]/.test(input)
   if (!hasSyntaxSugar) return
   
   expandStatus.value = 'expanding'

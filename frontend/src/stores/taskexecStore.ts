@@ -7,7 +7,17 @@
 
 import { defineStore } from 'pinia'
 import { ref, computed, markRaw } from 'vue'
-import { Events } from '@wailsio/runtime'
+import { onDesktopEvent } from '@/shared/api/events'
+import type {
+  TaskEventItem,
+  TaskLifecycleEvent,
+  TaskScheduleEvent,
+  TaskSnapshotBatchEvent,
+} from '@/bindings/github.com/NetWeaverGo/core/internal/desktop/events/models'
+import type {
+  SnapshotDelta as BindingSnapshotDelta,
+  SnapshotDeltaOp as BindingSnapshotDeltaOp,
+} from '@/bindings/github.com/NetWeaverGo/core/internal/taskexec/models'
 import { TaskExecutionAPI } from '../services/api'
 import type { ExecutionSnapshot, SnapshotDelta, SnapshotDeltaOp } from '../types/taskexec'
 import { getLogger } from '@/utils/logger'
@@ -23,7 +33,7 @@ export interface TaskEvent {
   type: string
   level: 'info' | 'warn' | 'error'
   message: string
-  payload?: Record<string, any>
+  payload?: Record<string, unknown>
   timestamp: number
 }
 
@@ -96,18 +106,86 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   })
 
   // ================== 辅助函数 ==================
-  
-  function unwrapEventData<T = any>(ev: any): T | null {
-    if (!ev) return null
-    const raw = Array.isArray(ev.data) ? (ev.data[0] ?? null) : (ev.data ?? null)
-    if (typeof raw === 'string') {
-      try {
-        return JSON.parse(raw) as T
-      } catch {
-        return null
-      }
+
+  function normalizeEventLevel(level: string): TaskEvent['level'] {
+    if (level === 'warn' || level === 'error') {
+      return level
     }
-    return raw as T | null
+    return 'info'
+  }
+
+  function toTaskEvent(runId: string, item: TaskEventItem): TaskEvent {
+    return {
+      id: item.id,
+      runId,
+      stageId: item.stageId,
+      unitId: item.unitId,
+      type: item.type,
+      level: normalizeEventLevel(item.level),
+      message: item.message,
+      payload: item.payload,
+      timestamp: item.timestamp,
+    }
+  }
+
+  function normalizeSnapshotDeltaOp(
+    op: SnapshotDeltaOp | BindingSnapshotDeltaOp,
+  ): SnapshotDeltaOp | null {
+    const opType: string = op.type
+    switch (opType) {
+      case 'run_patch':
+      case 'stage_upsert':
+      case 'unit_upsert':
+      case 'event_append': {
+        const normalized: SnapshotDeltaOp = {
+          type: opType,
+        }
+        if (op.status !== undefined && op.status !== null) {
+          normalized.status = op.status
+        }
+        if (op.currentStage !== undefined && op.currentStage !== null) {
+          normalized.currentStage = op.currentStage
+        }
+        if (op.progress !== undefined && op.progress !== null) {
+          normalized.progress = op.progress
+        }
+        if ('startedAt' in op) {
+          normalized.startedAt = op.startedAt ?? null
+        }
+        if ('finishedAt' in op) {
+          normalized.finishedAt = op.finishedAt ?? null
+        }
+        if (op.metricsJson !== undefined && op.metricsJson !== null) {
+          normalized.metricsJson = op.metricsJson
+        }
+        if (op.stage !== undefined && op.stage !== null) {
+          normalized.stage = op.stage
+        }
+        if (op.unit !== undefined && op.unit !== null) {
+          normalized.unit = op.unit
+        }
+        if (op.event !== undefined && op.event !== null) {
+          normalized.event = op.event
+        }
+        return normalized
+      }
+      default:
+        return null
+    }
+  }
+
+  function normalizeSnapshotDelta(delta: SnapshotDelta | BindingSnapshotDelta): SnapshotDelta {
+    return {
+      runId: delta.runId,
+      baseSeq: delta.baseSeq,
+      seq: delta.seq,
+      revision: delta.revision,
+      updatedAt: delta.updatedAt,
+      ops: delta.ops
+        ?.map(normalizeSnapshotDeltaOp)
+        .filter((op): op is SnapshotDeltaOp => op !== null),
+      snapshot: delta.snapshot ?? undefined,
+    }
   }
   
   // ================== 状态更新 ==================
@@ -238,8 +316,9 @@ export const useTaskexecStore = defineStore('taskexec', () => {
     }
   }
 
-  function applySnapshotDelta(delta: SnapshotDelta): boolean {
-    if (!delta?.runId) return false
+  function applySnapshotDelta(rawDelta: SnapshotDelta | BindingSnapshotDelta): boolean {
+    if (!rawDelta?.runId) return false
+    const delta = normalizeSnapshotDelta(rawDelta)
     const current = snapshots.value[delta.runId]
     const currentSeq = current?.lastRunSeq ?? current?.revision ?? 0
     if (delta.seq <= currentSeq) {
@@ -277,13 +356,18 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   function removeSnapshot(runId: string) {
     delete snapshots.value[runId]
   }
-  
-  function addEventLog(event: TaskEvent) {
-    eventLogs.value.push(event)
+
+  function addEventLogs(events: TaskEvent[]) {
+    if (events.length === 0) return
+    eventLogs.value.push(...events)
     // 限制日志数量，防止内存溢出
     if (eventLogs.value.length > 1000) {
       eventLogs.value = eventLogs.value.slice(-500)
     }
+  }
+  
+  function addEventLog(event: TaskEvent) {
+    addEventLogs([event])
   }
   
   function clearEventLogs() {
@@ -295,67 +379,85 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   }
 
   // ================== 事件监听 ==================
+
+  function handleSnapshotBatch(batch: TaskSnapshotBatchEvent) {
+    if (!batch) return
+
+    if (Array.isArray(batch.events) && batch.events.length > 0) {
+      const mapped = batch.events.map(item => toTaskEvent(batch.runId, item))
+      addEventLogs(mapped)
+      logger.debug(
+        `Batch events received: runId=${batch.runId}, seq=${batch.seq}, count=${mapped.length}`,
+        'TaskExecStore',
+      )
+    }
+
+    if (batch.snapshotDelta) {
+      const delta = batch.snapshotDelta.runId
+        ? batch.snapshotDelta
+        : { ...batch.snapshotDelta, runId: batch.runId }
+      applySnapshotDelta(delta)
+    }
+  }
+
+  function handleLifecycleEvent(ev: TaskLifecycleEvent) {
+    if (!ev?.runId) return
+
+    switch (ev.status) {
+      case 'run_started':
+      case 'run_finished':
+      case 'run_aborted':
+        addEventLog({
+          id: `lifecycle:${ev.runId}:${ev.seq}`,
+          runId: ev.runId,
+          type: ev.status,
+          level: ev.status === 'run_aborted' ? 'warn' : 'info',
+          message: ev.message,
+          timestamp: ev.timestamp,
+        })
+        break
+      default:
+        logger.debug(`Ignored unknown lifecycle status: ${ev.status}`, 'TaskExecStore')
+        break
+    }
+  }
+
+  function handleScheduleEvent(ev: TaskScheduleEvent) {
+    if (!ev?.type) return
+
+    const level: TaskEvent['level'] =
+      ev.type === 'schedule_failed'
+        ? 'error'
+        : ev.type === 'schedule_skipped'
+          ? 'warn'
+          : 'info'
+
+    addEventLog({
+      id: `schedule:${ev.taskGroupId}:${ev.seq}`,
+      runId: '',
+      type: ev.type,
+      level,
+      message: ev.message,
+      payload: { taskGroupId: ev.taskGroupId },
+      timestamp: ev.timestamp,
+    })
+  }
   
   function initListeners() {
     cleanupListeners()
-    
-    // 监听后端直接推送的快照增量
-    const unlistenSnapshotDelta = Events.On('task:snapshot_delta', (ev: any) => {
-      const data = unwrapEventData<SnapshotDelta>(ev)
-      if (data?.runId) {
-        const applied = applySnapshotDelta(data)
-        if (!applied) {
-          refreshSnapshot(data.runId).catch(err => {
-            logger.error('Failed to refresh snapshot after delta gap', 'TaskExecStore', err)
-          })
-        }
-      }
-    })
-    if (typeof unlistenSnapshotDelta === 'function') {
-      cleanupFns.push(unlistenSnapshotDelta)
-    }
 
-    // 监听任务开始
-    const unlistenStarted = Events.On('task:started', (ev: any) => {
-      const data = unwrapEventData<TaskEvent>(ev)
-      if (data) {
-        addEventLog(data)
-      }
-    })
-    if (typeof unlistenStarted === 'function') {
-      cleanupFns.push(unlistenStarted)
-    }
-    
-    // 监听任务完成
-    const unlistenFinished = Events.On('task:finished', (ev: any) => {
-      const data = unwrapEventData<TaskEvent>(ev)
-      if (data) {
-        addEventLog(data)
-      }
-    })
-    if (typeof unlistenFinished === 'function') {
-      cleanupFns.push(unlistenFinished)
-    }
-    
-    // 监听通用任务事件
-    const unlistenTaskEvent = Events.On('task:event', (ev: any) => {
-      const data = unwrapEventData<TaskEvent>(ev)
-      if (data) {
-        addEventLog(data)
-        logger.info(`Event: ${JSON.stringify(data)}`, 'TaskExecStore')
-      }
-    })
-    if (typeof unlistenTaskEvent === 'function') {
-      cleanupFns.push(unlistenTaskEvent)
-    }
-    
+    cleanupFns.push(
+      onDesktopEvent('task:snapshot-batch', handleSnapshotBatch),
+      onDesktopEvent('task:lifecycle', handleLifecycleEvent),
+      onDesktopEvent('task:schedule', handleScheduleEvent),
+    )
   }
   
   function cleanupListeners() {
     cleanupFns.forEach(fn => {
       try {
         fn()
-      } catch (e) {
+      } catch {
         logger.warn('清理事件监听器时发生警告', 'TaskExecStore')
       }
     })

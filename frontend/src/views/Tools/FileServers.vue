@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from 'vue'
-import { Events, Dialogs } from '@wailsio/runtime'
+import { Dialogs } from '@wailsio/runtime'
+import { onDesktopEvent, type DesktopEventMap } from '@/shared/api/events'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 import * as FileServerService from '@/bindings/github.com/NetWeaverGo/core/internal/ui/fileserverservice'
@@ -67,7 +68,7 @@ async function fillDefaultHomeDirForAll() {
         configs.value[p].homeDir = defaultDir
       }
     }
-  } catch (e) {
+  } catch {
     logger.warn('获取默认根目录失败', 'FileServers')
   }
 }
@@ -87,7 +88,7 @@ async function selectHomeDir() {
     if (result && typeof result === 'string' && result !== '') {
       currentConfig.value!.homeDir = result
     }
-  } catch (e) {
+  } catch {
     logger.warn('选择目录失败', 'FileServers')
   }
 }
@@ -118,13 +119,13 @@ async function loadConfigAndStatus() {
             if (configs.value[p]) {
               configs.value[p].homeDir = defaultDir
             }
-          } catch (e) { logger.warn(`获取默认目录失败`, 'FileServers') }
+          } catch { logger.warn(`获取默认目录失败`, 'FileServers') }
         }
       }
-    } catch (e) { logger.warn(`加载 ${p} 配置失败`, 'FileServers') }
+    } catch { logger.warn(`加载 ${p} 配置失败`, 'FileServers') }
     try {
       runningStatus.value[p] = await FileServerService.GetServerStatus(p)
-    } catch (e) { logger.warn(`获取 ${p} 状态失败`, 'FileServers') }
+    } catch { logger.warn(`获取 ${p} 状态失败`, 'FileServers') }
   }
 }
 
@@ -133,7 +134,7 @@ async function saveConfig() {
   try {
     await FileServerService.SaveServerConfig(currentConfig.value)
     toast.success('配置已保存')
-  } catch (error) {
+  } catch {
     toast.error('保存配置失败')
   }
 }
@@ -167,7 +168,7 @@ async function disconnectAll() {
   try {
     await FileServerService.DisconnectAll(activeProtocol.value)
     toast.success('所有连接已断开')
-  } catch (error) {
+  } catch {
     toast.error('断开连接失败')
   }
 }
@@ -191,34 +192,24 @@ const enableAuth = computed({
 
 function clearLogs() { logs.value = [] }
 
-// 解包 Wails 事件数据
-function unwrapEventData<T = any>(ev: any): T | null {
-  if (!ev) return null
-  const raw = Array.isArray(ev.data) ? (ev.data[0] ?? null) : (ev.data ?? null)
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw) as T
-    } catch {
-      return null
-    }
-  }
-  return raw as T | null
-}
+function handleLogBatch(batch: DesktopEventMap['fileserver:log-batch']) {
+  const entries = batch?.entries
+  if (!entries || entries.length === 0) return
 
-function handleLogEvent(ev: any) {
-  const data = unwrapEventData<LogEvent>(ev)
-  if (!data) return
-  
-  logs.value.push({
-    timestamp: data.timestamp || Date.now(),
-    level: data.level || 'info',
-    protocol: data.protocol || '',
-    clientIp: data.clientIp || '',
-    action: data.action || '',
-    message: data.message || '',
-    file: data.file,
-  })
-  if (logs.value.length > maxLogs) logs.value.shift()
+  const nextLogs: LogEvent[] = entries.map((entry) => ({
+    timestamp: entry.timestamp || Date.now(),
+    level: entry.level || 'info',
+    protocol: entry.protocol || '',
+    clientIp: entry.clientIp || '',
+    action: entry.action || '',
+    message: entry.message || '',
+    file: entry.file,
+  }))
+
+  logs.value.push(...nextLogs)
+  if (logs.value.length > maxLogs) {
+    logs.value.splice(0, logs.value.length - maxLogs)
+  }
   if (autoScroll.value && logsContainer.value) {
     setTimeout(() => { logsContainer.value?.scrollTo({ top: logsContainer.value?.scrollHeight || 0, behavior: 'smooth' }) }, 50)
   }
@@ -238,13 +229,23 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+let unlistenLogBatch: (() => void) | null = null
+let isUnmounted = false
+
 onMounted(async () => {
   initConfigs()
   await loadConfigAndStatus()
-  Events.On('fileserver:log', handleLogEvent)
+  if (isUnmounted) return
+  unlistenLogBatch = onDesktopEvent('fileserver:log-batch', (batch) => {
+    handleLogBatch(batch)
+  })
 })
 
-onUnmounted(() => { Events.Off('fileserver:log') })
+onUnmounted(() => {
+  isUnmounted = true
+  unlistenLogBatch?.()
+  unlistenLogBatch = null
+})
 </script>
 
 <template>
@@ -307,13 +308,13 @@ onUnmounted(() => { Events.Off('fileserver:log') })
             >
               <!-- 睁眼图标 - 密码可见 -->
               <svg v-if="showPassword" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
-                <line x1="1" y1="1" x2="23" y2="23"/>
+                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                <line x1="1" y1="1" x2="23" y2="23" />
               </svg>
               <!-- 闭眼图标 - 密码隐藏 -->
               <svg v-else xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                <circle cx="12" cy="12" r="3"/>
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                <circle cx="12" cy="12" r="3" />
               </svg>
             </button>
           </div>
@@ -332,7 +333,7 @@ onUnmounted(() => { Events.Off('fileserver:log') })
               title="浏览目录"
             >
               <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
               </svg>
             </button>
           </div>
