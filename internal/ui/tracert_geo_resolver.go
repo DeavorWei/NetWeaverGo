@@ -17,6 +17,7 @@ import (
 
 	"github.com/NetWeaverGo/core/internal/icmp"
 	"github.com/NetWeaverGo/core/internal/logger"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // ---------------------------------------------------------------------------
@@ -27,6 +28,8 @@ import (
 var extraReservedNets []*net.IPNet
 
 func init() {
+	// Phase 2 transition: register legacy tracert:geo-resolved typed event for strictevents.
+	application.RegisterEvent[TracertGeoResolvedEvent]("tracert:geo-resolved")
 	// 100.64.0.0/10 CGNAT (运营商级NAT)
 	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
 	// 169.254.0.0/16 链路本地

@@ -1,6 +1,7 @@
 package archguard_test
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -43,10 +44,11 @@ func TestArchitectureBoundaries(t *testing.T) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		file, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			return err
 		}
+		configNames := make(map[string]bool)
 		for _, imp := range file.Imports {
 			pkg, err := strconv.Unquote(imp.Path.Value)
 			if err != nil {
@@ -58,6 +60,30 @@ func TestArchitectureBoundaries(t *testing.T) {
 			if within(rel, "internal/config") && !allowsConfigImport(rel, pkg) {
 				t.Errorf("%s: config must not depend on business package %q", fset.Position(imp.Pos()), pkg)
 			}
+			if pkg == "github.com/NetWeaverGo/core/internal/config" {
+				name := "config"
+				if imp.Name != nil {
+					name = imp.Name.Name
+				}
+				configNames[name] = true
+			}
+		}
+		if !allowsGlobalDatabase(rel) {
+			ast.Inspect(file, func(node ast.Node) bool {
+				selector, ok := node.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				pkg, ok := selector.X.(*ast.Ident)
+				if !ok || pkg.Obj != nil || !configNames[pkg.Name] {
+					return true
+				}
+				switch selector.Sel.Name {
+				case "DB", "GetDB", "SetDB", "SNMPDB":
+					t.Errorf("%s: config.%s violates explicit database injection boundary", fset.Position(selector.Pos()), selector.Sel.Name)
+				}
+				return true
+			})
 		}
 		return nil
 	})
@@ -70,10 +96,15 @@ func within(path, dir string) bool {
 	return path == dir || strings.HasPrefix(path, dir+"/")
 }
 
+func allowsGlobalDatabase(path string) bool {
+	return within(path, "internal/config") || within(path, "internal/bootstrap") ||
+		path == "internal/repository/device_repository.go"
+}
+
 func allowsWails(path string) bool {
-	// Phase 1 removes internal/ui and the single fileserver exception.
+	// internal/ui remains a transitional desktop adapter during Phase 1.
 	return within(path, "cmd/netweaver") || within(path, "internal/desktop") ||
-		within(path, "internal/ui") || path == "internal/fileserver/server.go"
+		within(path, "internal/ui")
 }
 
 func allowsConfigImport(path, pkg string) bool {
@@ -83,7 +114,6 @@ func allowsConfigImport(path, pkg string) bool {
 	}
 	for _, name := range []string{
 		"config", "logger", "models", "security", // Shared foundations, not business services.
-		"alarm", "ceas", "inspection", "optical", // Phase 1 migration allowlist.
 	} {
 		if within(pkg, internal+name) {
 			return true

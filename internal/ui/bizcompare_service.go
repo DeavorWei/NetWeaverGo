@@ -14,14 +14,17 @@ import (
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/report"
+	"gorm.io/gorm"
 )
 
 // BizCompareService 业务比对前端服务
-type BizCompareService struct{}
+type BizCompareService struct {
+	db *gorm.DB
+}
 
 // NewBizCompareService 创建业务比对服务实例
-func NewBizCompareService() *BizCompareService {
-	return &BizCompareService{}
+func NewBizCompareService(db *gorm.DB) *BizCompareService {
+	return &BizCompareService{db: db}
 }
 
 // DomainInfo 产品域信息
@@ -111,7 +114,7 @@ func (s *BizCompareService) RunComparison(name, domain, sceneID, beforeRunID, af
 		Status:      "completed",
 	}
 
-	db := config.GetDB()
+	db := s.db
 	if db != nil {
 		if err := db.Create(&taskRecord).Error; err != nil {
 			return nil, nil, fmt.Errorf("保存比对任务记录失败: %w", err)
@@ -166,7 +169,7 @@ func snapshotStatus(s *bizcompare.DeviceSnapshot) string {
 
 // GetCompareTask 查询比对任务详情及差异项
 func (s *BizCompareService) GetCompareTask(taskID string) (*models.BizCompareTask, []models.BizCompareItem, error) {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil, nil, errors.New("数据库未初始化")
 	}

@@ -5,7 +5,8 @@ import (
 )
 
 func TestAlarmService_ListRules(t *testing.T) {
-	service := NewAlarmService()
+	db := setupTestDB(t)
+	service := NewAlarmService(db)
 	if service == nil {
 		t.Fatalf("NewAlarmService returned nil")
 	}

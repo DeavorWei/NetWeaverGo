@@ -5,18 +5,20 @@ import (
 	"strings"
 
 	"github.com/NetWeaverGo/core/internal/alarm"
-	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/models"
+	"gorm.io/gorm"
 )
 
 // AlarmService 告警规则与归并分析前端服务
 type AlarmService struct {
+	db     *gorm.DB
 	merger *alarm.AlarmMerger
 }
 
 // NewAlarmService 创建告警服务实例
-func NewAlarmService() *AlarmService {
+func NewAlarmService(db *gorm.DB) *AlarmService {
 	return &AlarmService{
+		db:     db,
 		merger: alarm.NewAlarmMerger(),
 	}
 }
@@ -34,7 +36,7 @@ func (s *AlarmService) ListAlarmRules(family string) ([]models.AlarmRule, error)
 
 // ListAlarmRecords 查询指定运行任务或设备的原始告警记录
 func (s *AlarmService) ListAlarmRecords(runID, deviceIP string, limit, offset int) ([]models.AlarmRecord, int64, error) {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil, 0, errors.New("数据库未初始化")
 	}
@@ -69,7 +71,7 @@ func (s *AlarmService) ListAlarmRecords(runID, deviceIP string, limit, offset in
 
 // ListMergedPhenomena 查询指定任务的归并故障现象
 func (s *AlarmService) ListMergedPhenomena(runID string) ([]models.MergedPhenomenon, error) {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil, errors.New("数据库未初始化")
 	}
@@ -88,7 +90,7 @@ func (s *AlarmService) ListMergedPhenomena(runID string) ([]models.MergedPhenome
 
 // AnalyzeAndMerge 对指定运行任务的告警执行归并分析并持久化入库
 func (s *AlarmService) AnalyzeAndMerge(runID string) ([]models.MergedPhenomenon, error) {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil, errors.New("数据库未初始化")
 	}

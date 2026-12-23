@@ -12,6 +12,7 @@ import (
 	"github.com/NetWeaverGo/core/internal/security"
 	"github.com/NetWeaverGo/core/internal/sshutil"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"gorm.io/gorm"
 )
 
 // DeviceService 设备管理服务 - 负责设备的增删改查
@@ -21,10 +22,8 @@ type DeviceService struct {
 }
 
 // NewDeviceService 创建设备服务实例
-func NewDeviceService() *DeviceService {
-	return &DeviceService{
-		repo: repository.NewDeviceRepository(),
-	}
+func NewDeviceService(db *gorm.DB) *DeviceService {
+	return NewDeviceServiceWithRepo(repository.NewDeviceRepositoryWithDB(db))
 }
 
 // NewDeviceServiceWithRepo 使用指定 Repository 创建设备服务实例（用于测试）

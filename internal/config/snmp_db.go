@@ -19,6 +19,16 @@ var SNMPDB *gorm.DB
 // InitSNMPDB 初始化 SNMP 专用数据库
 // 与主库完全独立，使用相同的 SQLite 优化参数
 func InitSNMPDB(dbPath string) error {
+	db, err := OpenSNMPDB(dbPath)
+	if err != nil {
+		return err
+	}
+	SNMPDB = db
+	return nil
+}
+
+// OpenSNMPDB 仅打开 SNMP 独立库，不迁移或设置全局实例。
+func OpenSNMPDB(dbPath string) (*gorm.DB, error) {
 	dsn := dbPath + "?_journal=WAL&_busy_timeout=5000&_cache_size=-64000&_foreign_keys=1&_synchronous=NORMAL&_mmap_size=268435456&_temp_store=2"
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
@@ -27,27 +37,31 @@ func InitSNMPDB(dbPath string) error {
 		PrepareStmt:            true,
 	})
 	if err != nil {
-		return fmt.Errorf("SNMP 数据库连接失败: %v", err)
+		return nil, fmt.Errorf("SNMP 数据库连接失败: %w", err)
 	}
 
 	sqlDB, err := db.DB()
 	if err != nil {
-		return fmt.Errorf("获取 SNMP 数据库底层连接失败: %v", err)
+		return nil, fmt.Errorf("获取 SNMP 数据库底层连接失败: %w", err)
 	}
 	sqlDB.SetMaxOpenConns(10)
 	sqlDB.SetMaxIdleConns(5)
 
-	SNMPDB = db
-	return nil
+	return db, nil
 }
 
 // AutoMigrateSNMP 自动迁移 SNMP 数据表结构
 func AutoMigrateSNMP() error {
-	if SNMPDB == nil {
+	return MigrateSNMPDB(SNMPDB)
+}
+
+// MigrateSNMPDB 迁移显式传入的 SNMP 数据库。
+func MigrateSNMPDB(db *gorm.DB) error {
+	if db == nil {
 		return fmt.Errorf("SNMP 数据库未初始化")
 	}
 
-	if err := SNMPDB.AutoMigrate(&models.SNMPCredential{}); err != nil {
+	if err := db.AutoMigrate(&models.SNMPCredential{}); err != nil {
 		return fmt.Errorf("SNMP 数据表迁移失败: %v", err)
 	}
 

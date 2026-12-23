@@ -8,7 +8,8 @@ import (
 )
 
 func TestBizCompareService_ListDomainsAndScenes(t *testing.T) {
-	svc := NewBizCompareService()
+	db := setupRiskTestDB(t)
+	svc := NewBizCompareService(db)
 
 	domains := svc.ListDomains()
 	if len(domains) != 3 {
@@ -27,7 +28,8 @@ func TestBizCompareService_ListDomainsAndScenes(t *testing.T) {
 }
 
 func TestBizCompareService_RunComparisonAndExport(t *testing.T) {
-	svc := NewBizCompareService()
+	db := setupRiskTestDB(t)
+	svc := NewBizCompareService(db)
 	store := bizcompare.GetGlobalSnapshotStore()
 
 	// 模拟两台设备的变更前后快照

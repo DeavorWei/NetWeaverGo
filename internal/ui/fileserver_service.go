@@ -8,6 +8,8 @@ import (
 	"sync"
 
 	"github.com/NetWeaverGo/core/internal/config"
+	deskEvents "github.com/NetWeaverGo/core/internal/desktop/events"
+	"github.com/NetWeaverGo/core/internal/eventport"
 	"github.com/NetWeaverGo/core/internal/fileserver"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
@@ -18,6 +20,7 @@ import (
 // FileServerService 文件服务器管理服务
 type FileServerService struct {
 	wailsApp   *application.App
+	publisher  *deskEvents.BatchPublisher
 	manager    *fileserver.ServerManager
 	db         *gorm.DB
 	startingMu sync.Mutex
@@ -25,11 +28,11 @@ type FileServerService struct {
 }
 
 // NewFileServerService 创建文件服务器服务实例
-func NewFileServerService() *FileServerService {
+func NewFileServerService(db *gorm.DB) *FileServerService {
 	logger.Debug("FileServerService", "-", "创建文件服务器服务实例")
 	return &FileServerService{
 		manager:  fileserver.NewServerManager(),
-		db:       config.GetDB(),
+		db:       db,
 		starting: make(map[string]bool),
 	}
 }
@@ -38,8 +41,31 @@ func NewFileServerService() *FileServerService {
 func (s *FileServerService) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
 	logger.Debug("FileServerService", "-", "ServiceStartup 被调用")
 	s.wailsApp = application.Get()
-	s.manager.SetWailsApp(s.wailsApp)
+	s.publisher = deskEvents.NewBatchPublisher(func(topic string, payload any) {
+		if s.wailsApp != nil && s.wailsApp.Event != nil {
+			s.wailsApp.Event.Emit(topic, payload)
+		}
+	})
+	s.manager.SetLogPublisher(eventport.FuncPublisher(func(topic string, payload any) {
+		if logEvent, ok := payload.(fileserver.LogEvent); ok && s.publisher != nil {
+			s.publisher.PublishFileServerLog(logEvent)
+		}
+		if s.wailsApp == nil || s.wailsApp.Event == nil {
+			logger.Warn("FileServer", "-", "Wails app 未设置，无法发送前端事件")
+			return
+		}
+		s.wailsApp.Event.Emit(topic, payload)
+	}))
 	logger.Info("FileServerService", "-", "文件服务器服务已启动")
+	return nil
+}
+
+// ServiceShutdown 关闭批量发布器，确保退出前刷出积压日志。
+func (s *FileServerService) ServiceShutdown() error {
+	if s.publisher != nil {
+		s.publisher.Close()
+		s.publisher = nil
+	}
 	return nil
 }
 

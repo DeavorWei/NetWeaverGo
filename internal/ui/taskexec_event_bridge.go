@@ -3,6 +3,7 @@ package ui
 import (
 	"sync"
 
+	deskEvents "github.com/NetWeaverGo/core/internal/desktop/events"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/taskexec"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -13,6 +14,7 @@ import (
 type TaskExecutionEventBridge struct {
 	eventBus            *taskexec.EventBus
 	wailsApp            *application.App
+	publisher           *deskEvents.BatchPublisher
 	snapshotDeltaGetter func(runID string) (*taskexec.SnapshotDelta, error)
 	mu                  sync.RWMutex
 	runIDs              map[string]struct{}
@@ -34,6 +36,15 @@ func NewTaskExecutionEventBridge(
 // SetWailsApp 设置Wails应用实例
 func (b *TaskExecutionEventBridge) SetWailsApp(app *application.App) {
 	b.wailsApp = app
+	if b.publisher != nil {
+		b.publisher.Close()
+		b.publisher = nil
+	}
+	if app != nil && app.Event != nil {
+		b.publisher = deskEvents.NewBatchPublisher(func(topic string, payload any) {
+			app.Event.Emit(topic, payload)
+		})
+	}
 }
 
 // Start 启动事件桥接
@@ -53,6 +64,10 @@ func (b *TaskExecutionEventBridge) Stop() {
 	if b.unsubscribeEvt != nil {
 		b.unsubscribeEvt()
 	}
+	if b.publisher != nil {
+		b.publisher.Close()
+		b.publisher = nil
+	}
 	logger.Info("TaskExecEventBridge", "-", "事件桥接已停止")
 }
 
@@ -70,6 +85,23 @@ func (b *TaskExecutionEventBridge) handleEvent(event *taskexec.TaskEvent) {
 	}
 
 	b.emitToFrontend("task:event", frontendEvent)
+
+	// 新强类型事件与旧事件并行发布，供迁移中的新旧前端同时使用。
+	switch event.Type {
+	case taskexec.EventTypeRunStarted, taskexec.EventTypeRunFinished, taskexec.EventTypeRunAborted:
+		if b.publisher != nil {
+			b.publisher.PublishTaskLifecycle(deskEvents.TaskLifecycleEvent{
+				RunID: event.RunID, Status: string(event.Type), Message: event.Message,
+			})
+			b.publisher.Flush() // 生命周期边界必须立即可见
+		}
+	case taskexec.EventTypeScheduleTriggered, taskexec.EventTypeScheduleSkipped, taskexec.EventTypeScheduleFailed:
+		if b.publisher != nil {
+			b.publisher.PublishTaskSchedule(deskEvents.TaskScheduleEvent{
+				TaskGroupID: taskGroupID(event.Payload), Type: string(event.Type), Message: event.Message,
+			})
+		}
+	}
 
 	// 根据事件类型发送特定事件
 	switch event.Type {
@@ -104,6 +136,41 @@ func (b *TaskExecutionEventBridge) handleEvent(event *taskexec.TaskEvent) {
 	if delta != nil {
 		b.emitToFrontend("task:snapshot_delta", delta)
 	}
+	if b.publisher != nil {
+		urgent := event.Type == taskexec.EventTypeRunStarted ||
+			event.Type == taskexec.EventTypeRunFinished ||
+			event.Type == taskexec.EventTypeRunAborted
+		b.publisher.PublishTaskItem(event.RunID, deskEvents.TaskEventItem{
+			ID: event.ID, StageID: event.StageID, UnitID: event.UnitID,
+			Type: string(event.Type), Level: string(event.Level), Message: event.Message,
+			Payload: event.Payload, Timestamp: event.Timestamp.UnixMilli(),
+		}, delta, urgent)
+	}
+}
+
+func taskGroupID(payload map[string]interface{}) uint {
+	if payload == nil {
+		return 0
+	}
+	switch value := payload["taskGroupId"].(type) {
+	case uint:
+		return value
+	case uint8:
+		return uint(value)
+	case uint16:
+		return uint(value)
+	case uint32:
+		return uint(value)
+	case uint64:
+		return uint(value)
+	case int:
+		return uint(value)
+	case int64:
+		return uint(value)
+	case float64:
+		return uint(value)
+	}
+	return 0
 }
 
 // convertToFrontendEvent 转换为前端事件格式

@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
+	"gorm.io/gorm"
 )
 
 // compiledRiskRule 预编译的风险规则
@@ -34,6 +34,7 @@ type TemporaryBypass struct {
 
 // RiskValidator 风险命令校验器
 type RiskValidator struct {
+	db         *gorm.DB
 	mu         sync.RWMutex
 	rules      []compiledRiskRule
 	trustRules []compiledTrustRule
@@ -42,7 +43,7 @@ type RiskValidator struct {
 
 var (
 	globalRiskValidator *RiskValidator
-	onceRiskValidator   sync.Once
+	riskValidatorMu     sync.Mutex
 )
 
 // NewRiskValidatorFromRules 基于规则列表创建校验器
@@ -71,14 +72,24 @@ func NewRiskValidatorFromRules(rawRules []models.RiskCommand) *RiskValidator {
 
 // GetGlobalRiskValidator 获取全局风险命令校验器
 func GetGlobalRiskValidator() *RiskValidator {
-	onceRiskValidator.Do(func() {
-		globalRiskValidator = initGlobalRiskValidator()
-	})
+	riskValidatorMu.Lock()
+	defer riskValidatorMu.Unlock()
+	if globalRiskValidator == nil {
+		globalRiskValidator = NewRiskValidator(nil)
+	}
 	return globalRiskValidator
 }
 
-func initGlobalRiskValidator() *RiskValidator {
-	db := config.GetDB()
+// InitGlobalRiskValidator 在启动阶段显式注入规则读取与审计落库所用数据库。
+func InitGlobalRiskValidator(db *gorm.DB) {
+	v := NewRiskValidator(db)
+	riskValidatorMu.Lock()
+	defer riskValidatorMu.Unlock()
+	globalRiskValidator = v
+}
+
+// NewRiskValidator 从指定数据库读取规则；nil 时使用内置规则且不落库。
+func NewRiskValidator(db *gorm.DB) *RiskValidator {
 	var rules []models.RiskCommand
 	var trustEntries []models.RiskTrustEntry
 
@@ -95,6 +106,7 @@ func initGlobalRiskValidator() *RiskValidator {
 	}
 
 	v := NewRiskValidatorFromRules(rules)
+	v.db = db
 	v.ReloadTrustEntries(trustEntries)
 	return v
 }

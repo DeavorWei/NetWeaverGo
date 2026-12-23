@@ -1,0 +1,382 @@
+package taskexec
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/NetWeaverGo/core/internal/config"
+	"github.com/NetWeaverGo/core/internal/logger"
+	"github.com/NetWeaverGo/core/internal/report"
+)
+
+func (c *defaultRuntimeContext) applyRunPatchToSnapshot(patch *RunPatch) bool {
+	if c.snapshotHub == nil || patch == nil {
+		return false
+	}
+	if c.snapshotHub.ApplyRunPatch(c.runID, patch) {
+		logger.Verbose("TaskExec", c.runID, "增量更新 Run 快照成功: status=%t currentStage=%t progress=%t started=%t finished=%t",
+			patch.Status != nil, patch.CurrentStage != nil, patch.Progress != nil, patch.StartedAt != nil, patch.FinishedAt != nil)
+		return true
+	}
+	logger.Verbose("TaskExec", c.runID, "增量更新 Run 快照未命中，执行快照重建")
+	return false
+}
+
+func (c *defaultRuntimeContext) applyStagePatchToSnapshot(stageID string, patch *StagePatch) bool {
+	if c.snapshotHub == nil || patch == nil {
+		return false
+	}
+	if c.snapshotHub.ApplyStagePatch(c.runID, stageID, patch) {
+		logger.Verbose("TaskExec", c.runID, "增量更新 Stage 快照成功: stage=%s, status=%t progress=%t completed=%t success=%t failed=%t cancelled=%t",
+			stageID, patch.Status != nil, patch.Progress != nil, patch.CompletedUnits != nil, patch.SuccessUnits != nil, patch.FailedUnits != nil, patch.CancelledUnits != nil)
+		return true
+	}
+	logger.Verbose("TaskExec", c.runID, "增量更新 Stage 快照未命中，执行快照重建: stage=%s", stageID)
+	return false
+}
+
+func (c *defaultRuntimeContext) applyUnitPatchToSnapshot(unitID string, patch *UnitPatch) bool {
+	if c.snapshotHub == nil || patch == nil {
+		return false
+	}
+	if c.snapshotHub.ApplyUnitPatch(c.runID, unitID, patch) {
+		logger.Verbose("TaskExec", c.runID, "增量更新 Unit 快照成功: unit=%s, status=%t doneSteps=%t err=%t started=%t finished=%t",
+			unitID, patch.Status != nil, patch.DoneSteps != nil, patch.ErrorMessage != nil, patch.StartedAt != nil, patch.FinishedAt != nil)
+		return true
+	}
+	logger.Verbose("TaskExec", c.runID, "增量更新 Unit 快照未命中，执行快照重建: unit=%s", unitID)
+	return false
+}
+
+// refreshSnapshot 刷新快照
+func (c *defaultRuntimeContext) refreshSnapshot() {
+	run, err := c.repo.GetRun(c.ctx, c.runID)
+	if err != nil {
+		log.Printf("[Runtime] refreshSnapshot: GetRun failed, runID=%s, err=%v", c.runID, err)
+		return
+	}
+	if run == nil {
+		log.Printf("[Runtime] refreshSnapshot: run not found, runID=%s", c.runID)
+		return
+	}
+
+	stages, err := c.repo.GetStagesByRun(c.ctx, c.runID)
+	if err != nil {
+		log.Printf("[Runtime] refreshSnapshot: GetStagesByRun failed, runID=%s, err=%v", c.runID, err)
+	}
+
+	units, err := c.repo.GetUnitsByRun(c.ctx, c.runID)
+	if err != nil {
+		log.Printf("[Runtime] refreshSnapshot: GetUnitsByRun failed, runID=%s, err=%v", c.runID, err)
+	}
+
+	events, err := c.repo.GetEventsByRun(c.ctx, c.runID, 50)
+	if err != nil {
+		log.Printf("[Runtime] refreshSnapshot: GetEventsByRun failed, runID=%s, err=%v", c.runID, err)
+	}
+
+	builder := NewSnapshotBuilder()
+	snapshot := builder.Build(run, stages, units, events)
+	enrichSnapshotWithStore(c.logStore, snapshot)
+	c.snapshotHub.Update(run.ID, snapshot)
+	logger.Verbose("TaskExec", c.runID, "通过仓库重建快照: stages=%d, units=%d, events=%d", len(stages), len(units), len(events))
+}
+
+// GetSnapshot 获取指定运行的快照
+func (m *RuntimeManager) GetSnapshot(runID string) (*ExecutionSnapshot, error) {
+	if m.snapshotHub == nil {
+		return nil, fmt.Errorf("snapshot hub not initialized")
+	}
+	snapshot, ok := m.snapshotHub.Get(runID)
+	if !ok || snapshot == nil {
+		return nil, fmt.Errorf("snapshot not found: %s", runID)
+	}
+	m.enrichSnapshotWithLogs(runID, snapshot)
+	return snapshot, nil
+}
+
+// GetSnapshotDelta 获取指定运行的快照增量。
+func (m *RuntimeManager) GetSnapshotDelta(runID string) (*SnapshotDelta, error) {
+	if m.snapshotHub == nil {
+		return nil, fmt.Errorf("snapshot hub not initialized")
+	}
+	if delta, ok := m.snapshotHub.BuildDelta(runID); ok && delta != nil {
+		if delta.Snapshot != nil {
+			m.enrichSnapshotWithLogs(runID, delta.Snapshot)
+		} else {
+			m.enrichDeltaUnitOpsWithLogs(runID, delta)
+		}
+		return delta, nil
+	}
+	return nil, fmt.Errorf("snapshot delta not found: %s", runID)
+}
+
+// ListRunningSnapshots 列出运行中的任务快照
+func (m *RuntimeManager) ListRunningSnapshots() []*ExecutionSnapshot {
+	if m.snapshotHub == nil {
+		return []*ExecutionSnapshot{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	result := make([]*ExecutionSnapshot, 0, len(m.runningRuns))
+	for runID := range m.runningRuns {
+		snapshot, err := m.GetSnapshot(runID)
+		if err == nil && snapshot != nil {
+			result = append(result, snapshot)
+		}
+	}
+	return result
+}
+
+func (m *RuntimeManager) persistFinalSnapshotLogs(runID string, store *report.ExecutionLogStore) {
+	if m.snapshotHub == nil || store == nil {
+		return
+	}
+	snapshot, ok := m.snapshotHub.Get(runID)
+	if !ok || snapshot == nil {
+		return
+	}
+	enrichSnapshotWithStore(store, snapshot)
+	m.snapshotHub.Update(runID, snapshot)
+}
+
+func (m *RuntimeManager) enrichSnapshotWithLogs(runID string, snapshot *ExecutionSnapshot) {
+	if snapshot == nil {
+		return
+	}
+
+	m.mu.RLock()
+	store := m.logStores[runID]
+	m.mu.RUnlock()
+	enrichSnapshotWithStore(store, snapshot)
+}
+
+func (m *RuntimeManager) enrichDeltaUnitOpsWithLogs(runID string, delta *SnapshotDelta) {
+	if delta == nil || len(delta.Ops) == 0 {
+		return
+	}
+
+	m.mu.RLock()
+	store := m.logStores[runID]
+	m.mu.RUnlock()
+	if store == nil {
+		return
+	}
+
+	maxLogs := resolveMaxLogsPerDevice()
+	for idx := range delta.Ops {
+		op := &delta.Ops[idx]
+		if op == nil || op.Type != SnapshotDeltaOpUnitUpsert || op.Unit == nil {
+			continue
+		}
+		unit := op.Unit
+		if unit.TargetType != "device_ip" || unit.TargetKey == "" {
+			continue
+		}
+
+		logs, logCount := storeLogsForUnit(store, unit.TargetKey, maxLogs)
+		paths := store.GetDeviceLogPaths(unit.TargetKey)
+		unit.Logs = logs
+		unit.LogCount = logCount
+		unit.Truncated = logCount > len(logs)
+		unit.SummaryLogPath = paths.SummaryPath
+		unit.DetailLogPath = paths.DetailPath
+		unit.RawLogPath = paths.RawPath
+		unit.JournalLogPath = paths.JournalPath
+	}
+}
+
+func enrichSnapshotWithStore(store *report.ExecutionLogStore, snapshot *ExecutionSnapshot) {
+	if store == nil {
+		return
+	}
+
+	maxLogs := resolveMaxLogsPerDevice()
+
+	for idx := range snapshot.Units {
+		unit := &snapshot.Units[idx]
+		if unit.TargetType != "device_ip" || unit.TargetKey == "" {
+			continue
+		}
+
+		logs, logCount := storeLogsForUnit(store, unit.TargetKey, maxLogs)
+		paths := store.GetDeviceLogPaths(unit.TargetKey)
+
+		unit.Logs = logs
+		unit.LogCount = logCount
+		unit.Truncated = logCount > len(logs)
+		unit.SummaryLogPath = paths.SummaryPath
+		unit.DetailLogPath = paths.DetailPath
+		unit.RawLogPath = paths.RawPath
+		unit.JournalLogPath = paths.JournalPath
+
+		if logCount > 0 {
+			logger.Verbose("TaskExecLog", unit.TargetKey, "快照附加日志: run=%s, lines=%d, tail=%d, summary=%t, detail=%t, raw=%t, journal=%t",
+				snapshot.RunID, logCount, len(logs), unit.SummaryLogPath != "", unit.DetailLogPath != "", unit.RawLogPath != "", unit.JournalLogPath != "")
+		}
+	}
+}
+
+func resolveMaxLogsPerDevice() int {
+	maxLogs := 30
+	if manager := config.GetRuntimeManagerIfInitialized(); manager != nil {
+		if configured := manager.GetMaxLogsPerDevice(); configured > 0 {
+			maxLogs = configured
+		}
+	}
+	return maxLogs
+}
+
+func storeLogsForUnit(store *report.ExecutionLogStore, unitKey string, maxLogs int) ([]string, int) {
+	if store == nil || unitKey == "" || maxLogs <= 0 {
+		return nil, 0
+	}
+
+	summaryCount := store.GetSummaryLogCount(unitKey)
+	if summaryCount > 0 {
+		logs, err := store.GetSummaryLastLogs(unitKey, maxLogs)
+		if err != nil {
+			logger.Warn("TaskExecLog", unitKey, "读取摘要日志尾部失败: %v", err)
+			return nil, summaryCount
+		}
+		logger.Verbose("TaskExecLog", unitKey, "任务执行大屏使用 summary.log 尾部: lines=%d, tail=%d", summaryCount, len(logs))
+		return logs, summaryCount
+	}
+
+	return nil, 0
+}
+
+// handleCancellation 处理取消
+func (m *RuntimeManager) handleCancellation(runtimeCtx *defaultRuntimeContext, runID string) {
+	handler := NewErrorHandler(runID)
+	finishRunWithStatus(handler, runtimeCtx, string(RunStatusCancelled), "写入运行取消状态")
+
+	stages, err := m.repo.GetStagesByRun(runtimeCtx.ctx, runID)
+	if err != nil {
+		handler.LogUpdateError("取消时读取 Stage 列表", err)
+		emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelWarn, "任务已取消")
+		return
+	}
+
+	m.projectCancellationToStages(runtimeCtx, handler, stages)
+	emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelWarn, "任务已取消")
+}
+
+// CancelRun 取消运行
+func (m *RuntimeManager) CancelRun(runID string) error {
+	m.mu.RLock()
+	runtimeCtx, ok := m.runningRuns[runID]
+	m.mu.RUnlock()
+
+	if ok {
+		runtimeCtx.cancel()
+		logger.Info("TaskExec", runID, "取消运行实例")
+		return nil
+	}
+
+	run, err := m.repo.GetRun(context.Background(), runID)
+	if err != nil {
+		return fmt.Errorf("运行实例不存在: %s", runID)
+	}
+	if RunStatus(run.Status).IsTerminal() {
+		return nil
+	}
+
+	now := time.Now()
+	if updateErr := applyCompensationCancellation(m.repo, runID, now); updateErr != nil {
+		return fmt.Errorf("补偿取消运行失败: %w", updateErr)
+	}
+	if m.snapshotHub != nil {
+		if snap, ok := m.snapshotHub.Get(runID); ok && snap != nil {
+			status := string(RunStatusCancelled)
+			m.snapshotHub.ApplyRunPatch(runID, &RunPatch{
+				Status:     &status,
+				FinishedAt: &now,
+			})
+			logger.Verbose("TaskExec", runID, "补偿取消后已刷新快照缓存")
+		}
+	}
+
+	m.emitError(runID, "", "", "运行实例不在内存中，已执行补偿取消")
+	return nil
+}
+
+// emitError 发射错误事件
+func (m *RuntimeManager) emitError(runID, stageID, unitID, message string) {
+	event := NewTaskEvent(runID, EventTypeError, message)
+	if stageID != "" {
+		event.WithStage(stageID)
+	}
+	if unitID != "" {
+		event.WithUnit(unitID)
+	}
+	m.eventBus.EmitSync(event)
+}
+
+func (m *RuntimeManager) projectCancellationToStages(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stages []TaskRunStage) {
+	for _, stage := range stages {
+		status := StageStatus(stage.Status)
+		if status.IsTerminal() {
+			continue
+		}
+		units, unitErr := m.repo.GetUnitsByStage(runtimeCtx.ctx, stage.ID)
+		if unitErr != nil {
+			handler.LogUpdateError(fmt.Sprintf("取消时读取 Stage[%s] Unit 列表", stage.ID), unitErr)
+			continue
+		}
+		m.projectCancellationToUnits(runtimeCtx, handler, units)
+		applyProjectedStageCompletion(handler, runtimeCtx, stage.ID, units, true, time.Now(), fmt.Sprintf("取消时汇总 Stage[%s]", stage.ID))
+	}
+}
+
+func (m *RuntimeManager) projectCancellationToUnits(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, units []TaskRunUnit) {
+	for idx := range units {
+		unit := &units[idx]
+		unitStatus := UnitStatus(unit.Status)
+		if unitStatus.IsTerminal() {
+			continue
+		}
+		reason := "run cancelled"
+		handler.MarkUnitCancelled(runtimeCtx, unit.ID, unit.TargetKey, reason, &unit.DoneSteps)
+		unit.Status = string(UnitStatusCancelled)
+		unit.ErrorMessage = reason
+		finishedAt := time.Now()
+		unit.FinishedAt = &finishedAt
+	}
+}
+
+// emitTerminalSnapshot 终态时发送全量快照，确保前端状态一致性
+func (m *RuntimeManager) emitTerminalSnapshot(runtimeCtx *defaultRuntimeContext, finalStatus string) {
+	if m.snapshotHub == nil {
+		return
+	}
+
+	// 刷新快照以确保包含最新状态
+	runtimeCtx.refreshSnapshot()
+
+	// 构建并发送全量快照增量
+	delta, ok := m.snapshotHub.BuildDelta(runtimeCtx.runID)
+	if !ok || delta == nil {
+		logger.Warn("TaskExec", runtimeCtx.runID, "终态时构建快照增量失败")
+		return
+	}
+
+	// 确保 Snapshot 字段存在
+	if delta.Snapshot == nil {
+		snapshot, exists := m.snapshotHub.Get(runtimeCtx.runID)
+		if exists && snapshot != nil {
+			delta.Snapshot = snapshot.Clone()
+		}
+	}
+
+	// 发送包含全量快照的事件
+	event := NewTaskEvent(runtimeCtx.runID, EventTypeRunProgress, fmt.Sprintf("任务终态快照: %s", finalStatus)).
+		WithLevel(EventLevelInfo).
+		WithPayload("snapshot", delta.Snapshot).
+		WithPayload("terminal", true)
+	m.eventBus.EmitSync(event)
+
+	logger.Verbose("TaskExec", runtimeCtx.runID, "已发送终态全量快照: status=%s", finalStatus)
+}

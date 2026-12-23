@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
@@ -38,13 +37,18 @@ func ValidateBypass(req BypassRequest) error {
 
 // RecordRiskLog 记录高危命令审计日志（留痕）
 func RecordRiskLog(log models.RiskCommandLog) {
+	GetGlobalRiskValidator().RecordRiskLog(log)
+}
+
+// RecordRiskLog 使用校验器显式持有的数据库记录审计日志。
+func (v *RiskValidator) RecordRiskLog(log models.RiskCommandLog) {
 	if log.CreatedAt.IsZero() {
 		log.CreatedAt = time.Now()
 	}
 	logger.Info("RiskAudit", log.DeviceIP, "[高危审计] runID=%s action=%s operator=%s ruleID=%d cmd=%q reason=%q",
 		log.RunID, log.Action, log.Operator, log.RuleID, log.Command, log.Reason)
 
-	db := config.GetDB()
+	db := v.db
 	if db != nil {
 		go func(entry models.RiskCommandLog) {
 			if err := db.Create(&entry).Error; err != nil {

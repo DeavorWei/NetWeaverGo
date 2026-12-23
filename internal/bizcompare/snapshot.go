@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/models"
+	"gorm.io/gorm"
 )
 
 // SnapshotItem 单项快照数据
@@ -87,22 +87,35 @@ type SnapshotStore interface {
 
 // DefaultSnapshotStore 默认快照存储实现（支持内存与 DB）
 type DefaultSnapshotStore struct {
+	db     *gorm.DB
 	mu     sync.RWMutex
 	memory map[string]*DeviceSnapshot // key: runID + "|" + deviceIP
 }
 
 var (
 	globalSnapshotStore *DefaultSnapshotStore
-	storeOnce           sync.Once
+	storeMu             sync.Mutex
 )
+
+// NewSnapshotStore 使用显式数据库创建快照存储；nil 表示仅内存模式。
+func NewSnapshotStore(db *gorm.DB) *DefaultSnapshotStore {
+	return &DefaultSnapshotStore{db: db, memory: make(map[string]*DeviceSnapshot)}
+}
+
+// InitGlobalSnapshotStore 在启动阶段注入应用数据库。
+func InitGlobalSnapshotStore(db *gorm.DB) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	globalSnapshotStore = NewSnapshotStore(db)
+}
 
 // GetGlobalSnapshotStore 获取全局快照存储单例
 func GetGlobalSnapshotStore() *DefaultSnapshotStore {
-	storeOnce.Do(func() {
-		globalSnapshotStore = &DefaultSnapshotStore{
-			memory: make(map[string]*DeviceSnapshot),
-		}
-	})
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	if globalSnapshotStore == nil {
+		globalSnapshotStore = NewSnapshotStore(nil)
+	}
 	return globalSnapshotStore
 }
 
@@ -120,7 +133,7 @@ func (s *DefaultSnapshotStore) SaveSnapshot(snap *DeviceSnapshot) error {
 	s.memory[snapshotKey(snap.RunID, snap.DeviceIP)] = snap
 	s.mu.Unlock()
 
-	db := config.GetDB()
+	db := s.db
 	if db != nil {
 		dataBytes, err := json.Marshal(snap.Items)
 		if err == nil {
@@ -151,7 +164,7 @@ func (s *DefaultSnapshotStore) GetSnapshot(runID, deviceIP string) (*DeviceSnaps
 		return snap, nil
 	}
 
-	db := config.GetDB()
+	db := s.db
 	if db != nil {
 		var record models.BizSnapshot
 		if err := db.Where("run_id = ? AND device_ip = ?", runID, deviceIP).First(&record).Error; err == nil {
@@ -190,7 +203,7 @@ func (s *DefaultSnapshotStore) ListSnapshots(runID string) ([]*DeviceSnapshot, e
 		return results, nil
 	}
 
-	db := config.GetDB()
+	db := s.db
 	if db != nil {
 		var records []models.BizSnapshot
 		if err := db.Where("run_id = ?", runID).Find(&records).Error; err == nil {

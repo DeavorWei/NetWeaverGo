@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/eventport"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // Protocol 协议类型
@@ -76,11 +76,11 @@ type LogEvent struct {
 
 // ServerManager 服务器管理器
 type ServerManager struct {
-	mu       sync.RWMutex
-	servers  map[Protocol]FileServer
-	configs  map[Protocol]*models.FileServerConfig
-	wailsApp *application.App
-	eventMu  sync.Mutex
+	mu           sync.RWMutex
+	servers      map[Protocol]FileServer
+	configs      map[Protocol]*models.FileServerConfig
+	logPublisher eventport.Publisher
+	eventMu      sync.Mutex
 }
 
 // NewServerManager 创建服务器管理器
@@ -95,10 +95,11 @@ func NewServerManager() *ServerManager {
 	return m
 }
 
-// SetWailsApp 设置 Wails 应用实例（用于事件推送）
-func (m *ServerManager) SetWailsApp(app *application.App) {
-	logger.Debug("FileServer", "-", "设置 Wails 应用实例")
-	m.wailsApp = app
+// SetLogPublisher 设置日志事件发布端口，nil 表示仅写入日志文件。
+func (m *ServerManager) SetLogPublisher(p eventport.Publisher) {
+	m.eventMu.Lock()
+	defer m.eventMu.Unlock()
+	m.logPublisher = p
 }
 
 // emitLog 发送日志事件到前端，同时写入日志文件
@@ -128,13 +129,10 @@ func (m *ServerManager) emitLog(event LogEvent) {
 		logger.Info(module, event.ClientIP, "%s", event.Message)
 	}
 
-	// 发送事件到前端
-	if m.wailsApp == nil || m.wailsApp.Event == nil {
-		logger.Warn("FileServer", "-", "Wails app 未设置，无法发送前端事件")
-		return
+	// 通过端口发布事件，由调用方决定传输方式。
+	if m.logPublisher != nil {
+		m.logPublisher.Publish("fileserver:log", event)
 	}
-
-	m.wailsApp.Event.Emit("fileserver:log", event)
 }
 
 // safeGo 安全的 goroutine 启动函数，包含 panic 恢复机制

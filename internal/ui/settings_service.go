@@ -12,10 +12,12 @@ import (
 	"github.com/NetWeaverGo/core/internal/repository"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/crypto/ssh"
+	"gorm.io/gorm"
 )
 
 // SettingsService 设置管理服务 - 负责全局配置的加载和保存
 type SettingsService struct {
+	db            *gorm.DB
 	wailsApp      *application.App
 	repo          repository.DeviceRepository
 	parserManager *parser.ParserManager
@@ -42,15 +44,14 @@ type SSHAlgorithmOptions struct {
 }
 
 // NewSettingsService 创建设置服务实例
-func NewSettingsService() *SettingsService {
-	return &SettingsService{
-		repo: repository.NewDeviceRepository(),
-	}
+func NewSettingsService(db *gorm.DB) *SettingsService {
+	return NewSettingsServiceWithRepo(repository.NewDeviceRepositoryWithDB(db), db)
 }
 
 // NewSettingsServiceWithRepo 使用指定 Repository 创建设置服务实例（用于测试）
-func NewSettingsServiceWithRepo(repo repository.DeviceRepository) *SettingsService {
+func NewSettingsServiceWithRepo(repo repository.DeviceRepository, db *gorm.DB) *SettingsService {
 	return &SettingsService{
+		db:   db,
 		repo: repo,
 	}
 }
@@ -331,14 +332,14 @@ func (s *SettingsService) UpdateRuntimeConfig(data RuntimeConfigData) error {
 func (s *SettingsService) ResetRuntimeConfigToDefault() error {
 	logger.Debug("SettingsService", "-", "收到前端 ResetRuntimeConfigToDefault 调用请求")
 
-	if err := config.ResetRuntimeSettingsToDefault(config.DB); err != nil {
+	if err := config.ResetRuntimeSettingsToDefault(s.db); err != nil {
 		logger.Error("SettingsService", "-", "重置运行时配置失败: %v", err)
 		return err
 	}
 
 	// 重新加载配置到内存
 	manager := config.GetRuntimeManager()
-	cfg, err := config.LoadRuntimeConfig(config.DB)
+	cfg, err := config.LoadRuntimeConfig(s.db)
 	if err != nil {
 		logger.Error("SettingsService", "-", "重新加载配置失败: %v", err)
 		return err
@@ -384,7 +385,7 @@ func (s *SettingsService) LogError(category, ip, message string) {
 
 // GetRiskCommands 获取所有风险命令规则
 func (s *SettingsService) GetRiskCommands() ([]models.RiskCommand, error) {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return models.DefaultRiskCommandSeeds(), nil
 	}
@@ -400,7 +401,7 @@ func (s *SettingsService) GetRiskCommands() ([]models.RiskCommand, error) {
 
 // SaveRiskCommand 保存或更新风险命令规则
 func (s *SettingsService) SaveRiskCommand(cmd models.RiskCommand) error {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil
 	}
@@ -422,7 +423,7 @@ func (s *SettingsService) SaveRiskCommand(cmd models.RiskCommand) error {
 
 // DeleteRiskCommand 删除自定义风险命令规则
 func (s *SettingsService) DeleteRiskCommand(id uint) error {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil
 	}
@@ -439,7 +440,7 @@ func (s *SettingsService) DeleteRiskCommand(id uint) error {
 
 // ResetRiskCommandRules 重置内置风险命令规则：清空全部内置记录并重新写入默认种子，随后热重载校验器
 func (s *SettingsService) ResetRiskCommandRules() error {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil
 	}

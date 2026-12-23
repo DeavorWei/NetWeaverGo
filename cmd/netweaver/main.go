@@ -6,7 +6,10 @@ import (
 	"os"
 
 	"github.com/NetWeaverGo/core"
+	"github.com/NetWeaverGo/core/internal/bootstrap"
 	"github.com/NetWeaverGo/core/internal/config"
+	"github.com/NetWeaverGo/core/internal/desktop"
+	_ "github.com/NetWeaverGo/core/internal/desktop/events" // Register typed and transitional Wails events.
 	"github.com/NetWeaverGo/core/internal/inspection"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/parser"
@@ -44,14 +47,12 @@ func main() {
 	}
 
 	// 启动数据库并进行数据迁移校验
-	if err := config.InitDB(); err != nil {
+	dbs, err := bootstrap.InitDatabases(pm)
+	if err != nil {
 		logger.Error("System", "-", "数据库初始化失败: %v", err)
 		os.Exit(1)
 	}
-	if err := taskexec.AutoMigrate(config.DB); err != nil {
-		logger.Error("System", "-", "统一运行时数据库迁移失败: %v", err)
-		os.Exit(1)
-	}
+	defer dbs.Close()
 
 	// 脱敏引擎启动自检（P2-3）：输出有效/损坏规则清单，损坏规则逐条 WARN
 	report.LogSanitizerHealth()
@@ -66,39 +67,15 @@ func main() {
 	// A3-α/P2-1：启动阶段预热 XmlConfig 引擎，触发不兼容清单与正则改写留痕告警
 	_ = parser.GetDefaultXmlConfigEngine()
 
-	// 全部数据库迁移（config.InitDB + taskexec.AutoMigrate）成功后，
-	// 才提交"已备份版本"标记：确保任一迁移失败时下次启动仍会重新备份。
-	if err := config.CommitPreUpgradeBackupVersion(config.DB); err != nil {
-		logger.Warn("System", "-", "提交升级前备份版本标记失败（不影响运行）: %v", err)
-	}
-
-	// 初始化 SNMP 独立数据库
-	snmpDBPath := pm.GetSNMPDBPath()
-	if err := config.InitSNMPDB(snmpDBPath); err != nil {
-		logger.Error("System", "-", "SNMP 数据库初始化失败: %v", err)
-		os.Exit(1)
-	}
-	if err := config.AutoMigrateSNMP(); err != nil {
-		logger.Error("System", "-", "SNMP 数据表迁移失败: %v", err)
-		os.Exit(1)
-	}
-	logger.Info("System", "-", "SNMP 数据库已初始化: %s", snmpDBPath)
-
-	// 初始化运行时配置管理器
-	if err := config.InitRuntimeManager(config.DB); err != nil {
-		logger.Error("System", "-", "运行时配置管理器初始化失败: %v", err)
-		os.Exit(1)
-	}
-
-	runGUI()
+	runGUI(dbs)
 }
 
-func runGUI() {
+func runGUI(dbs *bootstrap.Databases) {
 	logger.Info("System", "-", "正在初始化 Wails GUI 环境...")
 
 	// 初始化解析器管理器并挂载用户模板持久化数据源（打通断头路 #2）
 	parserManager := parser.NewParserManager()
-	parseTemplateRepo := repository.NewParseTemplateRepository(config.DB)
+	parseTemplateRepo := repository.NewParseTemplateRepository(dbs.Main)
 	parserManager.SetUserTemplateSource(parseTemplateRepo)
 	if err := parserManager.Bootstrap(); err != nil {
 		logger.Error("System", "-", "解析器管理器初始化失败: %v", err)
@@ -114,32 +91,32 @@ func runGUI() {
 	logger.Info("System", "-", "解析器管理器已启动")
 
 	// 创建解析模板服务（打通断头路 #3）
-	parseTemplateService := ui.NewParseTemplateService(config.DB, parserManager)
+	parseTemplateService := ui.NewParseTemplateService(dbs.Main, parserManager)
 	logger.Info("System", "-", "解析模板管理服务已创建")
 
 	// 创建应用级共享的统一任务执行服务（阶段1：统一运行时服务化）
-	taskExecutionService := taskexec.NewTaskExecutionService(config.DB, parserManager)
+	taskExecutionService := taskexec.NewTaskExecutionService(dbs.Main, parserManager)
 	taskExecutionService.Start()
 	logger.Info("System", "-", "统一任务执行服务已启动")
 
 	// 创建 CEAS 硬件清单与批次预警管理服务（P3）
-	hardwareInventoryService := ui.NewHardwareInventoryService(config.DB, taskExecutionService)
+	hardwareInventoryService := ui.NewHardwareInventoryService(dbs.Main, taskExecutionService)
 	logger.Info("System", "-", "CEAS 硬件清单与批次预警服务已创建")
 
 	// 创建设备巡检管理与报告服务（P4）
-	inspectionService := ui.NewInspectionService(config.DB, taskExecutionService)
+	inspectionService := ui.NewInspectionService(dbs.Main, taskExecutionService)
 	logger.Info("System", "-", "设备巡检管理服务已创建")
 
 	// 创建任务调度服务
 	taskLaunchService := taskexec.NewTaskLaunchService(taskExecutionService)
-	taskScheduler := taskexec.NewTaskScheduler(taskLaunchService, taskExecutionService.GetEventBus(), config.DB)
+	taskScheduler := taskexec.NewTaskScheduler(taskLaunchService, taskExecutionService.GetEventBus(), dbs.Main)
 	scheduleUIService := ui.NewScheduleUIService(taskScheduler)
 	logger.Info("System", "-", "任务调度服务已创建")
 
 	// 创建各独立服务实例
-	deviceService := ui.NewDeviceService()
+	deviceService := ui.NewDeviceServiceWithRepo(repository.NewDeviceRepositoryWithDB(dbs.Main))
 	commandGroupService := ui.NewCommandGroupService()
-	settingsService := ui.NewSettingsService()
+	settingsService := ui.NewSettingsService(dbs.Main)
 	settingsService.SetParserManager(parserManager)
 	queryService := ui.NewQueryService()
 	forgeService := ui.NewForgeService()
@@ -148,22 +125,22 @@ func runGUI() {
 	taskGroupService := ui.NewTaskGroupService()
 	taskGroupService.SetTaskExecutionService(taskExecutionService) // 设置共享运行时（阶段1）
 	topologyCommandService := ui.NewTopologyCommandService()
-	planCompareService := ui.NewPlanCompareService()
-	pingService := ui.NewPingService()               // 批量 Ping 服务
-	tracertService := ui.NewTracertService()         // Tracert 路径探测服务
-	fileServerService := ui.NewFileServerService()   // 文件服务器服务
-	frontendLogService := ui.NewFrontendLogService() // 前端日志服务
-	bizCompareService := ui.NewBizCompareService()   // 业务比对服务
-	riskCommandService := ui.NewRiskCommandService() // 高危命令管理服务
-	alarmService := ui.NewAlarmService()             // 告警规则与归并服务
-	opticalService := ui.NewOpticalService()         // 弱光检测与阈值分析服务
-	smartPingService := ui.NewSmartPingService()     // 智能 Ping 诊断分析服务
+	planCompareService := ui.NewPlanCompareService(dbs.Main)
+	pingService := ui.NewPingService()                       // 批量 Ping 服务
+	tracertService := ui.NewTracertService()                 // Tracert 路径探测服务
+	fileServerService := ui.NewFileServerService(dbs.Main)   // 文件服务器服务
+	frontendLogService := ui.NewFrontendLogService()         // 前端日志服务
+	bizCompareService := ui.NewBizCompareService(dbs.Main)   // 业务比对服务
+	riskCommandService := ui.NewRiskCommandService(dbs.Main) // 高危命令管理服务
+	alarmService := ui.NewAlarmService(dbs.Main)             // 告警规则与归并服务
+	opticalService := ui.NewOpticalService(dbs.Main)         // 弱光检测与阈值分析服务
+	smartPingService := ui.NewSmartPingService()             // 智能 Ping 诊断分析服务
 	// 创建统一任务执行UI服务（Wails暴露层）
 	taskExecutionUIService := ui.NewTaskExecutionUIService(taskExecutionService)
 
 	// 初始化 SNMP 查询组件（即时查询，无后台任务与周期性调度）
 	snmpCrypto := snmp.GetCredentialCrypto()
-	credRepo := repository.NewGormCredentialRepository(config.SNMPDB)
+	credRepo := repository.NewGormCredentialRepository(dbs.SNMP)
 	snmpQuerier := snmp.NewQuerier(snmpCrypto)
 	snmpQueryService := ui.NewSNMPQueryService(snmpQuerier, credRepo, snmpCrypto)
 	logger.Info("System", "-", "SNMP 查询服务已初始化")
@@ -197,6 +174,7 @@ func runGUI() {
 		Description: "网络自动化巡检与动作集散引擎",
 		Icon:        core.AppIcon,
 		Services: []application.Service{
+			application.NewService(desktop.NewOSBridge()),
 			application.NewService(deviceService),
 			application.NewService(commandGroupService),
 			application.NewService(settingsService),

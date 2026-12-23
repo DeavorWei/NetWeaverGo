@@ -42,17 +42,17 @@ func NewTaskExecutionService(db *gorm.DB, parserProvider parser.ParserProvider) 
 	compilerReg.Register(string(RunKindBizCompare), NewBizCompareTaskCompiler(nil))
 
 	// Register stage executors
-	runtime.RegisterExecutor(NewDeviceCommandExecutor(repository.NewDeviceRepository()))
-	runtime.RegisterExecutor(NewDeviceCollectExecutor(repository.NewDeviceRepository()))
+	runtime.RegisterExecutor(NewDeviceCommandExecutor(repository.NewDeviceRepositoryWithDB(db)))
+	runtime.RegisterExecutor(NewDeviceCollectExecutor(repository.NewDeviceRepositoryWithDB(db), db))
 	runtime.RegisterExecutor(NewParseExecutor(db, parserProvider))
 	runtime.RegisterExecutor(NewTopologyBuildExecutor(db))
-	runtime.RegisterExecutor(NewBackupExecutor(repository.NewDeviceRepository(), db))
-	runtime.RegisterExecutor(NewCEASExecutor(repository.NewDeviceRepository(), db))
-	runtime.RegisterExecutor(NewInspectionCheckExecutor(repository.NewDeviceRepository(), db, parserProvider))
+	runtime.RegisterExecutor(NewBackupExecutor(repository.NewDeviceRepositoryWithDB(db), db))
+	runtime.RegisterExecutor(NewCEASExecutor(repository.NewDeviceRepositoryWithDB(db), db))
+	runtime.RegisterExecutor(NewInspectionCheckExecutor(repository.NewDeviceRepositoryWithDB(db), db, parserProvider))
 	// 巡检三阶段编排执行器（仅在 InspectionPipelineMode=three_stage 时由编译器产出对应 Stage）
-	runtime.RegisterExecutor(NewInspectionCollectExecutor(repository.NewDeviceRepository()))
-	runtime.RegisterExecutor(NewInspectionParseExecutor(db, repository.NewDeviceRepository(), parserProvider))
-	runtime.RegisterExecutor(NewBizCompareExecutor(repository.NewDeviceRepository()))
+	runtime.RegisterExecutor(NewInspectionCollectExecutor(repository.NewDeviceRepositoryWithDB(db)))
+	runtime.RegisterExecutor(NewInspectionParseExecutor(db, repository.NewDeviceRepositoryWithDB(db), parserProvider))
+	runtime.RegisterExecutor(NewBizCompareExecutor(repository.NewDeviceRepositoryWithDB(db)))
 
 	service := &TaskExecutionService{
 		runtime:        runtime,
@@ -60,7 +60,7 @@ func NewTaskExecutionService(db *gorm.DB, parserProvider parser.ParserProvider) 
 		snapshot:       snapshotHub,
 		repo:           repo,
 		db:             db,
-		deviceRepo:     repository.NewDeviceRepository(),
+		deviceRepo:     repository.NewDeviceRepositoryWithDB(db),
 		parserProvider: parserProvider,
 	}
 

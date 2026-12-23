@@ -40,7 +40,8 @@ func TestBuildAlgorithmOptions_Deduplicate(t *testing.T) {
 }
 
 func TestGetSSHAlgorithmOptions_StableAndNonEmpty(t *testing.T) {
-	svc := NewSettingsService()
+	db := setupTestDB(t)
+	svc := NewSettingsService(db)
 
 	first := svc.GetSSHAlgorithmOptions()
 	second := svc.GetSSHAlgorithmOptions()

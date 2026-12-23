@@ -3,9 +3,9 @@ package ui
 import (
 	"context"
 
-	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/plancompare"
+	"gorm.io/gorm"
 )
 
 // PlanCompareService 规划比对服务。
@@ -14,9 +14,9 @@ type PlanCompareService struct {
 }
 
 // NewPlanCompareService 创建规划比对服务实例。
-func NewPlanCompareService() *PlanCompareService {
+func NewPlanCompareService(db *gorm.DB) *PlanCompareService {
 	return &PlanCompareService{
-		service: plancompare.NewService(config.DB),
+		service: plancompare.NewService(db),
 	}
 }
 

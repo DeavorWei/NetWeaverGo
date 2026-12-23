@@ -1,0 +1,424 @@
+package taskexec
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/NetWeaverGo/core/internal/config"
+	"github.com/NetWeaverGo/core/internal/executor"
+	"github.com/NetWeaverGo/core/internal/logger"
+	"github.com/NetWeaverGo/core/internal/models"
+	"github.com/NetWeaverGo/core/internal/repository"
+	"gorm.io/gorm"
+)
+
+// DeviceCollectExecutor for topology collection
+type DeviceCollectExecutor struct {
+	repo     repository.DeviceRepository
+	settings *models.GlobalSettings
+	db       *gorm.DB
+}
+
+// NewDeviceCollectExecutor creates executor
+func NewDeviceCollectExecutor(repo repository.DeviceRepository, db *gorm.DB) *DeviceCollectExecutor {
+	settings, _, _ := config.LoadSettings()
+	return &DeviceCollectExecutor{repo: repo, settings: settings, db: db}
+}
+
+type topologyCollectOptions struct {
+	TaskVendor     string
+	FieldOverrides []models.TopologyTaskFieldOverride
+}
+
+func parseTopologyCollectOptions(unit *UnitPlan) (*topologyCollectOptions, error) {
+	result := &topologyCollectOptions{}
+	if unit == nil || len(unit.Steps) == 0 {
+		return result, nil
+	}
+	params := unit.Steps[0].Params
+	if len(params) == 0 {
+		return result, nil
+	}
+	result.TaskVendor = strings.TrimSpace(params["taskVendor"])
+	overridesJSON := strings.TrimSpace(params["fieldOverrides"])
+	if overridesJSON == "" {
+		return result, nil
+	}
+	if err := json.Unmarshal([]byte(overridesJSON), &result.FieldOverrides); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// Kind returns executor type
+func (e *DeviceCollectExecutor) Kind() string {
+	return string(StageKindDeviceCollect)
+}
+
+// Run executes the stage
+func (e *DeviceCollectExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
+	logger.Info("TaskExec", ctx.RunID(), "Start device collect stage: %s, units: %d", stage.Name, len(stage.Units))
+
+	concurrency := stage.Concurrency
+	if concurrency <= 0 {
+		concurrency = 5
+	}
+
+	handler := NewErrorHandler(ctx.RunID())
+	semaphore := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	var completedCount, failedCount, cancelledCount int
+	var firstErr error
+	var mu sync.Mutex
+
+	// 输出路径在 executeCollect 内按 PathManager 统一解析
+
+	for _, unit := range stage.Units {
+		if ctx.IsCancelled() {
+			break
+		}
+
+		wg.Add(1)
+		semaphore <- struct{}{}
+
+		go func(u UnitPlan) {
+			defer wg.Done()
+			defer func() { <-semaphore }()
+
+			if ctx.IsCancelled() {
+				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before collect unit start", intPtrLocal(0))
+				if u.Target.Key != "" {
+					e.updateRunDeviceStatus(ctx.RunID(), u.Target.Key, "cancelled", "run cancelled before collect unit start")
+				}
+				mu.Lock()
+				cancelledCount++
+				mu.Unlock()
+				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), completedCount, failedCount, cancelledCount, stageProgressFromCounts(len(stage.Units), completedCount, failedCount, cancelledCount), "更新采集阶段进度")
+				return
+			}
+
+			err := e.executeCollect(ctx, stage.ID, &u)
+
+			mu.Lock()
+			switch {
+			case IsContextCancelled(ctx, err):
+				cancelledCount++
+			case err != nil:
+				failedCount++
+				if firstErr == nil {
+					firstErr = err
+				}
+			default:
+				completedCount++
+			}
+			localCompleted := completedCount
+			localFailed := failedCount
+			localCancelled := cancelledCount
+			mu.Unlock()
+
+			if IsContextCancelled(ctx, err) {
+				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelWarn, fmt.Sprintf("Collection cancelled for %s", u.Target.Key))
+			} else if err != nil {
+				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelError, fmt.Sprintf("Collection failed for %s: %v", u.Target.Key, err))
+			} else {
+				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelInfo, fmt.Sprintf("Collection completed for %s", u.Target.Key))
+			}
+
+			applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), localCompleted, localFailed, localCancelled, stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled), "更新采集阶段进度")
+		}(unit)
+	}
+
+	wg.Wait()
+	logger.Info("TaskExec", ctx.RunID(), "Collection stage completed: success=%d, failed=%d, cancelled=%d", completedCount, failedCount, cancelledCount)
+	if ctx.IsCancelled() {
+		return ctx.Context().Err()
+	}
+	return firstErr
+}
+
+func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID string, unit *UnitPlan) error {
+	handler := NewErrorHandler(ctx.RunID())
+	if unit.InitialStatus == string(UnitStatusUnsupported) {
+		logger.Info("TaskExec", ctx.RunID(), "设备 %s 不支持拓扑采集能力，跳过执行: %s", unit.Target.Key, unit.ErrorMessage)
+		emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelInfo, fmt.Sprintf("设备不受支持已跳过: %s", unit.ErrorMessage))
+		return nil
+	}
+	pm := config.GetPathManager()
+	// Get device info from unit target
+	deviceIP := unit.Target.Key
+	if ctx.IsCancelled() {
+		if deviceIP != "" {
+			e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled before collect unit start")
+		}
+		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled before collect unit start", intPtrLocal(0))
+	}
+
+	if err := markUnitRunning(handler, ctx, unit.ID, "设置采集 Unit 为 running"); err != nil {
+		return err
+	}
+	if unit.Target.Type != "device_ip" {
+		errMsg := fmt.Sprintf("unsupported target type: %s", unit.Target.Type)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集 Unit 失败状态", nil)
+		return fmt.Errorf("%s", errMsg)
+	}
+	scope := LogScope{RunID: ctx.RunID(), StageID: stageID, UnitID: unit.ID, UnitKey: deviceIP}
+	runtimeLogger := ctx.Logger(scope)
+	logSession := runtimeLogger.Session(scope)
+	logger.Debug("TaskExec", ctx.RunID(), "Collecting from device: %s", deviceIP)
+
+	if ctx.IsCancelled() {
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled before loading device")
+		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled before loading device", intPtrLocal(0))
+	}
+
+	// Get device from repository
+	device, err := e.repo.FindByIP(deviceIP)
+	if err != nil {
+		errMsg := fmt.Sprintf("device not found: %v", err)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集设备不存在状态", nil)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordDeviceMissing, fmt.Sprintf("采集设备不存在: %v", err), 0, 0)
+		return fmt.Errorf("device not found: %w", err)
+	}
+	if err := e.ensureRunDevice(ctx.RunID(), device); err != nil {
+		errMsg := fmt.Sprintf("ensure run device failed: %v", err)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "创建运行设备记录失败", nil)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, errMsg, 0, 0)
+		return err
+	}
+
+	collectOptions, err := parseTopologyCollectOptions(unit)
+	if err != nil {
+		errMsg := fmt.Sprintf("parse topology collect options failed: %v", err)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "解析拓扑采集配置失败", nil)
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, errMsg, 0, 0)
+		return fmt.Errorf("parse topology collect options failed: %w", err)
+	}
+	resolver := NewTopologyCommandResolver()
+	resolution, err := resolver.Resolve(collectOptions.TaskVendor, device, collectOptions.FieldOverrides)
+	if err != nil {
+		errMsg := fmt.Sprintf("resolve topology commands failed: %v", err)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "解析拓扑命令计划失败", nil)
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, errMsg, 0, 0)
+		return fmt.Errorf("resolve topology commands failed: %w", err)
+	}
+	profile, ok := config.GetDeviceProfileByVendor(resolution.ResolvedVendor)
+	if !ok || profile == nil {
+		errMsg := fmt.Sprintf("no profile found for vendor: %s", resolution.ResolvedVendor)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集 Profile 缺失状态", nil)
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, errMsg, 0, 0)
+		return fmt.Errorf("no profile found for vendor: %s", resolution.ResolvedVendor)
+	}
+	e.updateRunDeviceCollectionContext(ctx.RunID(), deviceIP, resolution.ResolvedVendor, resolution.VendorSource)
+	logger.Verbose("TaskExec", ctx.RunID(), "拓扑采集设备画像解析: device=%s, inventoryVendor=%s, taskVendor=%s, vendorSource=%s, resolvedVendor=%s, overrides=%d", deviceIP, strings.TrimSpace(device.Vendor), collectOptions.TaskVendor, resolution.VendorSource, resolution.ResolvedVendor, len(collectOptions.FieldOverrides))
+
+	// Create device executor options
+	execCtx := ctx.Context()
+	opts := executor.ExecutorOptions{
+		Vendor:        profile.Vendor,
+		DeviceProfile: profile,
+		LogSession:    logSession,
+		Protocol:      device.Protocol,
+		RunID:         ctx.RunID(),
+		Charset:       device.Charset,
+	}
+
+	// Create device executor
+	exec := executor.NewDeviceExecutor(
+		device.IP,
+		device.Port,
+		device.Username,
+		device.Password,
+		opts,
+	)
+	// 确保连接关闭
+	defer func() {
+		if exec != nil {
+			exec.Close()
+			logger.Debug("TaskExec", ctx.RunID(), "关闭设备 %s 的连接", deviceIP)
+		}
+	}()
+
+	// Get timeout settings
+	connTimeout := 30 * time.Second
+	cmdTimeout := 60 * time.Second
+	if e.settings != nil {
+		if e.settings.ConnectTimeout != "" {
+			if d, err := time.ParseDuration(e.settings.ConnectTimeout); err == nil {
+				connTimeout = d
+			}
+		}
+		if e.settings.CommandTimeout != "" {
+			if d, err := time.ParseDuration(e.settings.CommandTimeout); err == nil {
+				cmdTimeout = d
+			}
+		}
+	}
+
+	if ctx.IsCancelled() {
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled before connect")
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionCancelled, "采集前收到取消信号", 0, 0)
+		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled before connect", intPtrLocal(0))
+	}
+
+	// Connect to device
+	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnecting, "开始建立采集连接", 0, 0)
+	if err := exec.Connect(execCtx, connTimeout); err != nil {
+		if IsContextCancelled(ctx, err) {
+			e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled during connect")
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during connect", intPtrLocal(0))
+		}
+		errMsg := fmt.Sprintf("connection failed: %v", err)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集连接失败状态", nil)
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, fmt.Sprintf("采集连接失败: %v", err), 0, 0)
+		return fmt.Errorf("connection failed: %w", err)
+	}
+	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnected, "采集连接成功", 0, 0)
+
+	// Build command plan
+	commands := make([]executor.PlannedCommand, 0, len(resolution.Commands))
+	commandKeys := make([]string, 0, len(resolution.Commands))
+	resolvedCommandMap := make(map[string]ResolvedTopologyCommand, len(resolution.Commands))
+	for _, cmd := range resolution.Commands {
+		if !cmd.Enabled || strings.TrimSpace(cmd.Command) == "" {
+			continue
+		}
+		timeout := time.Duration(cmd.TimeoutSec) * time.Second
+		if timeout == 0 {
+			timeout = cmdTimeout
+		}
+		commandKeys = append(commandKeys, cmd.FieldKey)
+		resolvedCommandMap[cmd.FieldKey] = cmd
+		commands = append(commands, executor.PlannedCommand{
+			Key:             cmd.FieldKey,
+			Command:         cmd.Command,
+			Timeout:         timeout,
+			ContinueOnError: true,
+		})
+	}
+	logger.Verbose("TaskExec", ctx.RunID(), "拓扑采集命令计划: device=%s, vendor=%s, commandCount=%d, commandKeys=%v", deviceIP, resolution.ResolvedVendor, len(commands), commandKeys)
+
+	if len(commands) == 0 {
+		errMsg := fmt.Sprintf("no commands defined for vendor: %s", resolution.ResolvedVendor)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集命令为空状态", nil)
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordNoCommands, errMsg, 0, 0)
+		return fmt.Errorf("no commands defined for vendor: %s", resolution.ResolvedVendor)
+	}
+
+	if ctx.IsCancelled() {
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled before execute plan")
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionCancelled, "采集执行前收到取消信号", len(commands), 0)
+		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled before execute plan", intPtrLocal(0))
+	}
+
+	// Execute plan
+	plan := executor.ExecutionPlan{
+		Name:               fmt.Sprintf("topology_collect_%s", deviceIP),
+		Commands:           commands,
+		ContinueOnCmdError: true,
+		Mode:               executor.PlanModeDiscovery,
+	}
+
+	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionStarting, fmt.Sprintf("开始采集命令，总数: %d", len(commands)), len(commands), 0)
+	commandEventHandler := func(event executor.ExecutionEvent) {
+		projectExecutorRecord(ctx, handler, runtimeLogger, scope, stageID, unit.ID, len(commands), event, nil, executorRecordProjectionOptions{
+			CommandNoun: "采集命令",
+		})
+	}
+
+	report, err := exec.ExecutePlanWithEvents(execCtx, plan, commandEventHandler)
+	if err != nil {
+		if IsContextCancelled(ctx, err) {
+			e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled during execute plan")
+			projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionCancelled, "采集执行过程中收到取消信号", len(commands), 0)
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during execute plan", intPtrLocal(0))
+		}
+		errMsg := fmt.Sprintf("execution failed: %v", err)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集执行失败状态", nil)
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, fmt.Sprintf("采集执行失败: %v", err), len(commands), 0)
+		return fmt.Errorf("execution failed: %w", err)
+	}
+
+	if ctx.IsCancelled() {
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled before persisting outputs")
+		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled before persisting outputs", intPtrLocal(0))
+	}
+
+	// Save outputs
+	taskID := ctx.RunID()
+	successCount := 0
+	for _, result := range report.Results {
+		if ctx.IsCancelled() {
+			e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled during output persistence")
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during output persistence", &successCount)
+		}
+		if result != nil && result.Success {
+			successCount++
+			// Save raw output
+			rawPath := pm.GetDiscoveryRawFilePath(taskID, deviceIP, result.CommandKey+"_raw")
+			if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err == nil {
+				if err := os.WriteFile(rawPath, []byte(result.RawText), 0644); err != nil {
+					logger.Warn("TaskExec", ctx.RunID(), "Failed to save raw output for %s/%s: %v",
+						deviceIP, result.CommandKey, err)
+				}
+			}
+
+			// Save normalized output
+			normalizedPath := ""
+			if len(result.NormalizedLines) > 0 {
+				normalizedText := ""
+				for _, line := range result.NormalizedLines {
+					normalizedText += line + "\n"
+				}
+				normalizedPath = pm.GetDiscoveryNormalizedFilePath(taskID, deviceIP, result.CommandKey)
+				if err := os.MkdirAll(filepath.Dir(normalizedPath), 0755); err == nil {
+					if err := os.WriteFile(normalizedPath, []byte(normalizedText), 0644); err != nil {
+						logger.Warn("TaskExec", ctx.RunID(), "Failed to save normalized output for %s/%s: %v",
+							deviceIP, result.CommandKey, err)
+					}
+				}
+			}
+
+			resolvedCommand := resolvedCommandMap[result.CommandKey]
+			if err := e.createTaskRawOutput(ctx.RunID(), deviceIP, result, rawPath, normalizedPath, &resolvedCommand); err != nil {
+				errMsg := fmt.Sprintf("create task raw output failed: %v", err)
+				failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集原始输出失败状态", &successCount)
+				e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+				return err
+			}
+			e.createArtifact(ctx.RunID(), stageID, unit.ID, string(ArtifactTypeRawOutput), fmt.Sprintf("%s:%s:raw", deviceIP, result.CommandKey), rawPath)
+			if normalizedPath != "" {
+				e.createArtifact(ctx.RunID(), stageID, unit.ID, string(ArtifactTypeNormalizedOutput), fmt.Sprintf("%s:%s:normalized", deviceIP, result.CommandKey), normalizedPath)
+			}
+		}
+	}
+
+	status := string(UnitStatusCompleted)
+	deviceStatus := "success"
+	if successCount == 0 {
+		status = string(UnitStatusFailed)
+		deviceStatus = "failed"
+	} else if successCount < len(report.Results) {
+		status = string(UnitStatusPartial)
+		deviceStatus = "partial"
+	}
+	doneSteps := successCount
+	if err := completeUnitExecution(handler, ctx, unit.ID, status, doneSteps, "写入采集完成状态", deviceIP); err != nil {
+		return err
+	}
+	e.updateRunDeviceStatus(ctx.RunID(), deviceIP, deviceStatus, "")
+	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionSucceeded, fmt.Sprintf("采集完成: status=%s, success=%d/%d", status, successCount, len(report.Results)), len(report.Results), successCount)
+
+	logger.Debug("TaskExec", ctx.RunID(), "Collection completed for device: %s", deviceIP)
+	return nil
+}

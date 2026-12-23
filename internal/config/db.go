@@ -7,13 +7,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/NetWeaverGo/core/internal/alarm"
-	"github.com/NetWeaverGo/core/internal/ceas"
 	"github.com/NetWeaverGo/core/internal/config/migrations"
-	"github.com/NetWeaverGo/core/internal/inspection"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
-	"github.com/NetWeaverGo/core/internal/optical"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -32,7 +28,7 @@ func SetDB(db *gorm.DB) {
 	DB = db
 }
 
-// InitDB 初始化 SQLite 数据库
+// InitDB 保留数据库初始化兼容入口；业务种子与完整启动装配由 bootstrap 负责。
 func InitDB() error {
 	pm := GetPathManager()
 	if err := pm.EnsureDirectories(); err != nil {
@@ -45,7 +41,26 @@ func InitDB() error {
 	// 判定是否既有库必须在打开数据库之前：SQLite 一旦 Open/查询即会创建主库文件，
 	// 打开后再 stat 无法区分"首次安装"与"待升级的既有库"。
 	isExistingDB := IsExistingDatabaseFile(dbPath)
+	db, err := OpenMainDB(dbPath)
+	if err != nil {
+		return err
+	}
+	SetDB(db)
+	if _, backupErr := EnsurePreUpgradeBackup(db, dbPath, isExistingDB); backupErr != nil {
+		logger.Warn("Config", "-", "升级前自动备份未完成（不阻断启动）: %v", backupErr)
+	}
+	if err := MigrateMainDB(db); err != nil {
+		if sqlDB, dbErr := db.DB(); dbErr == nil {
+			_ = sqlDB.Close()
+		}
+		SetDB(nil)
+		return err
+	}
+	return nil
+}
 
+// OpenMainDB 仅打开主库并配置连接池，不迁移、不写种子或设置全局实例。
+func OpenMainDB(dbPath string) (*gorm.DB, error) {
 	// SQLite 性能优化参数
 	dsn := dbPath + "?_journal=WAL&_busy_timeout=5000&_cache_size=10000&_foreign_keys=1&_synchronous=NORMAL"
 
@@ -57,13 +72,13 @@ func InitDB() error {
 		PrepareStmt: true,
 	})
 	if err != nil {
-		return fmt.Errorf("无法连接数据库: %v", err)
+		return nil, fmt.Errorf("无法连接数据库: %w", err)
 	}
 
 	// 配置连接池
 	sqlDB, err := db.DB()
 	if err != nil {
-		return fmt.Errorf("获取底层数据库连接失败: %v", err)
+		return nil, fmt.Errorf("获取底层数据库连接失败: %w", err)
 	}
 
 	// 连接池配置 - SQLite 是单文件数据库，连接数不宜过多
@@ -72,71 +87,29 @@ func InitDB() error {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(10 * time.Minute)
 
-	DB = db
+	return db, nil
+}
 
-	// 升级前自动备份：必须在任何表迁移之前执行，且必须在 DB = db 之后
-	// （需保证连接已就绪，备份内部显式传入 db 执行 wal_checkpoint）。
-	// 版本标记的回写刻意滞后到 main.go 全部迁移成功之后，避免迁移失败时漏备。
-	if _, backupErr := EnsurePreUpgradeBackup(db, dbPath, isExistingDB); backupErr != nil {
-		logger.Warn("Config", "-", "升级前自动备份未完成（不阻断启动）: %v", backupErr)
+// MigrateMainDB 执行主库结构迁移，不负责备份提交或业务种子。
+func MigrateMainDB(db *gorm.DB) error {
+	if db == nil {
+		return fmt.Errorf("主数据库未初始化")
 	}
-
 	logger.Verbose("Config", "-", "连接SQLite数据库引擎已建立！正在扫描并执行结构迁移...")
 	// 1. 先执行显式版本化 SQL 迁移
 	if err := migrations.RunMigrations(db); err != nil {
-		logger.Warn("Config", "-", "执行版本化迁移脚本告警 (将尝试 AutoMigrate 兜底): %v", err)
+		return fmt.Errorf("执行版本化迁移脚本失败: %w", err)
 	}
 
 	// 2. 自动迁移表结构（同步 GORM 实体与新增字段）
-	err = autoMigrateAll(db)
-	if err != nil {
+	if err := autoMigrateAll(db); err != nil {
 		return fmt.Errorf("自动迁移表结构失败: %v", err)
-	}
-
-	// 填充风险命令内置种子规则
-	if err := models.EnsureRiskCommandSeeds(db); err != nil {
-		logger.Warn("Config", "-", "初始化风险命令种子规则失败: %v", err)
-	}
-
-	// 填充 BOM 观察清单内置预警种子
-	if err := ceas.EnsureBOMWatchlistSeeds(db); err != nil {
-		logger.Warn("Config", "-", "初始化 BOM 观察清单种子失败: %v", err)
-	}
-
-	// 填充巡检内置模板与检查项种子
-	if err := inspection.EnsureInspectionSeeds(db); err != nil {
-		logger.Warn("Config", "-", "初始化巡检模板与检查项种子失败: %v", err)
-	}
-
-	// 填充巡检多语言文案种子（报表级 i18n）
-	if err := inspection.EnsureInspectionItemTextSeeds(db); err != nil {
-		logger.Warn("Config", "-", "初始化巡检多语言文案种子失败: %v", err)
-	}
-
-	// 加载 DB 设备画像覆盖记录（规划方案 §6.2：内置 JSON 兜底 + DB 覆盖表）
-	if err := LoadDeviceProfileOverrides(db); err != nil {
-		logger.Warn("Config", "-", "加载设备画像 DB 覆盖记录失败: %v", err)
-	}
-
-	// 填充设备能力初始种子
-	if err := models.EnsureDeviceCapabilitySeeds(db); err != nil {
-		logger.Warn("Config", "-", "初始化设备能力种子失败: %v", err)
-	}
-
-	// 填充内置告警规则种子
-	if err := alarm.EnsureAlarmSeeds(db); err != nil {
-		logger.Warn("Config", "-", "初始化告警规则种子失败: %v", err)
-	}
-
-	// 填充内置弱光检测规则种子（P1-10）
-	if err := optical.EnsureOpticalCheckSeeds(db); err != nil {
-		logger.Warn("Config", "-", "初始化弱光检测规则种子失败: %v", err)
 	}
 
 	// 创建索引优化查询性能
 	createIndexes(db)
 
-	logger.Info("Config", "-", "数据库初始化成功: %s", dbPath)
+	logger.Info("Config", "-", "主数据库迁移完成")
 
 	return nil
 }
@@ -214,6 +187,7 @@ func createIndexes(db *gorm.DB) {
 		// 巡检相关索引
 		"CREATE INDEX IF NOT EXISTS idx_inspection_items_tpl ON inspection_items(template_id)",
 		"CREATE INDEX IF NOT EXISTS idx_inspection_items_code ON inspection_items(code)",
+		"CREATE UNIQUE INDEX IF NOT EXISTS idx_inspection_items_template_code ON inspection_items(template_id, code)",
 		"CREATE INDEX IF NOT EXISTS idx_inspection_results_run ON inspection_results(run_id)",
 		"CREATE INDEX IF NOT EXISTS idx_inspection_results_device ON inspection_results(device_ip)",
 		"CREATE INDEX IF NOT EXISTS idx_inspection_results_status ON inspection_results(status)",

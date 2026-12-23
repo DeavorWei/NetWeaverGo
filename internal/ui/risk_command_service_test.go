@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/executor"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/report"
@@ -17,6 +16,7 @@ import (
 )
 
 func setupRiskTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	dbName := fmt.Sprintf("file:risk_test_%d?mode=memory&cache=shared", time.Now().UnixNano())
 	db, err := gorm.Open(sqlite.Open(dbName), &gorm.Config{
 		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
@@ -32,14 +32,12 @@ func setupRiskTestDB(t *testing.T) *gorm.DB {
 	)
 	require.NoError(t, err)
 
-	// 注入到全局 config
-	config.SetDB(db)
 	return db
 }
 
 func TestRiskCommandService_AddTrustEntryValidation(t *testing.T) {
-	_ = setupRiskTestDB(t)
-	svc := NewRiskCommandService()
+	db := setupRiskTestDB(t)
+	svc := NewRiskCommandService(db)
 
 	// 1. 空正则
 	err := svc.AddTrustEntry(models.RiskTrustEntry{
@@ -96,8 +94,8 @@ func TestRiskCommandService_AddTrustEntryValidation(t *testing.T) {
 }
 
 func TestRiskCommandService_BypassRiskCommand(t *testing.T) {
-	_ = setupRiskTestDB(t)
-	svc := NewRiskCommandService()
+	db := setupRiskTestDB(t)
+	svc := NewRiskCommandService(db)
 
 	// 1. 未二次确认
 	err := svc.BypassRiskCommand(executor.BypassRequest{
@@ -144,7 +142,7 @@ func TestRiskCommandService_BypassRiskCommand(t *testing.T) {
 
 func TestBizCompareService_ExportDiffCSVSanitizeGuard(t *testing.T) {
 	db := setupRiskTestDB(t)
-	svc := NewBizCompareService()
+	svc := NewBizCompareService(db)
 
 	taskID := "task-test-sanitize-01"
 	task := models.BizCompareTask{

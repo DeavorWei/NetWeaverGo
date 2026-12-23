@@ -20,9 +20,8 @@ linters:
             - $all
             - '!**/cmd/netweaver/**'
             - '!**/internal/desktop/**'
-            # Phase 1: remove these transitional exceptions.
+            # Phase 1: remove this transitional UI exception.
             - '!**/internal/ui/**'
-            - '!**/internal/fileserver/server.go'
           deny:
             - pkg: github.com/wailsapp/wails
               desc: Wails belongs only in cmd/netweaver and internal/desktop (Phase 1 transition exceptions apply).

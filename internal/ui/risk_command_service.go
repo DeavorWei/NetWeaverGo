@@ -7,22 +7,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/executor"
 	"github.com/NetWeaverGo/core/internal/models"
+	"gorm.io/gorm"
 )
 
 // RiskCommandService 高危命令前端服务
-type RiskCommandService struct{}
+type RiskCommandService struct {
+	db *gorm.DB
+}
 
 // NewRiskCommandService 创建高危命令服务实例
-func NewRiskCommandService() *RiskCommandService {
-	return &RiskCommandService{}
+func NewRiskCommandService(db *gorm.DB) *RiskCommandService {
+	return &RiskCommandService{db: db}
 }
 
 // ListRiskLogs 查询高危命令执行/拦截留痕日志
 func (s *RiskCommandService) ListRiskLogs(runID, deviceIP string, limit, offset int) ([]models.RiskCommandLog, int64, error) {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil, 0, errors.New("数据库未初始化")
 	}
@@ -60,7 +62,7 @@ func (s *RiskCommandService) ListRiskLogs(runID, deviceIP string, limit, offset 
 
 // ListTrustEntries 获取当前信任清单条目
 func (s *RiskCommandService) ListTrustEntries() ([]models.RiskTrustEntry, error) {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return nil, errors.New("数据库未初始化")
 	}
@@ -74,7 +76,7 @@ func (s *RiskCommandService) ListTrustEntries() ([]models.RiskTrustEntry, error)
 
 // AddTrustEntry 新增信任清单条目并热重载到运行时
 func (s *RiskCommandService) AddTrustEntry(entry models.RiskTrustEntry) error {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return errors.New("数据库未初始化")
 	}
@@ -107,7 +109,7 @@ func (s *RiskCommandService) AddTrustEntry(entry models.RiskTrustEntry) error {
 
 // DeleteTrustEntry 删除信任清单条目并热重载
 func (s *RiskCommandService) DeleteTrustEntry(id uint) error {
-	db := config.GetDB()
+	db := s.db
 	if db == nil {
 		return errors.New("数据库未初始化")
 	}

@@ -3,13 +3,16 @@ package ui
 import (
 	"testing"
 
+	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/optical"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestOpticalService_CheckTransceiver(t *testing.T) {
-	service := NewOpticalService()
+	db := setupTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.OpticalCheckRule{}))
+	service := NewOpticalService(db)
 	require.NotNil(t, service)
 
 	// 正常光模块指标
