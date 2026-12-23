@@ -8,35 +8,37 @@
 
       <!-- 操作按钮区域 -->
       <div class="flex gap-3">
-        <el-button
+        <Button
           v-if="executionView.active && isRunning"
-          type="danger"
-          plain
+          variant="destructive"
           @click="stopExecution"
         >
           停止任务
-        </el-button>
-        <el-button
-          :icon="Plus"
+        </Button>
+        <Button
+          variant="outline"
           @click="goToTaskCreate"
         >
+          <Plus class="size-4" />
           创建新任务
-        </el-button>
+        </Button>
         <!-- 执行详情视图时显示返回按钮，否则显示刷新按钮 -->
-        <el-button
+        <Button
           v-if="shouldShowExecutionView"
-          :icon="Back"
+          variant="outline"
           @click="closeExecutionView"
         >
+          <ArrowLeft class="size-4" />
           返回任务列表
-        </el-button>
-        <el-button
+        </Button>
+        <Button
           v-else
-          :icon="RefreshRight"
+          variant="outline"
           @click="refreshTaskList"
         >
+          <RefreshCw class="size-4" />
           刷新
-        </el-button>
+        </Button>
       </div>
     </div>
 
@@ -44,23 +46,30 @@
     <div class="flex-1 min-h-0 flex flex-col gap-4">
       <!-- 搜索和筛选 -->
       <div class="flex items-center gap-4 flex-shrink-0">
-        <el-input
-          v-model="searchQuery"
-          placeholder="搜索任务..."
-          :prefix-icon="Search"
-          class="w-64"
+        <div class="relative w-64">
+          <Search class="pointer-events-none absolute left-2.5 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            :model-value="searchQuery"
+            placeholder="搜索任务..."
+            clearable
+            class="pl-8"
+            @update:model-value="searchQuery = String($event)"
+          />
+        </div>
+        <Select
+          :model-value="filterStatus"
+          :options="statusFilterOptions"
+          placeholder="全部状态"
+          class="w-36"
+          @update:model-value="filterStatus = String($event)"
         />
-        <el-select v-model="filterStatus" placeholder="全部状态" class="w-32" clearable>
-          <el-option label="待执行" value="pending" />
-          <el-option label="执行中" value="running" />
-          <el-option label="已完成" value="completed" />
-          <el-option label="部分成功" value="partial" />
-          <el-option label="失败" value="failed" />
-        </el-select>
-        <el-select v-model="filterMode" placeholder="全部模式" class="w-48" clearable>
-          <el-option label="模式A（命令组→设备组）" value="group" />
-          <el-option label="模式B（IP绑定→独立命令）" value="binding" />
-        </el-select>
+        <Select
+          :model-value="filterMode"
+          :options="modeFilterOptions"
+          placeholder="全部模式"
+          class="w-52"
+          @update:model-value="filterMode = String($event)"
+        />
       </div>
 
       <div class="flex items-center justify-between gap-3 flex-shrink-0 px-3 py-2 rounded-lg border border-border bg-bg-card/70 text-xs text-text-muted">
@@ -72,55 +81,48 @@
       <template v-if="shouldShowExecutionView">
         <div class="flex-1 flex flex-col gap-4">
           <!-- 批量重置 SSH 密钥提示条 -->
-          <el-alert
+          <Alert
             v-if="sshKeyMismatchUnits.length > 0 && !hideSshMismatchBanner"
-            type="warning"
-            show-icon
+            variant="warning"
+            closable
             class="shrink-0"
             @close="hideSshMismatchBanner = true"
           >
-            <template #title>
-              <div class="flex items-center justify-between w-full">
-                <span>发现 {{ sshKeyMismatchUnits.length }} 台设备主机密钥不匹配导致连接失败。</span>
-                <el-button type="primary" size="small" @click="sshMismatchModal.show = true">
-                  批量处理
-                </el-button>
-              </div>
-            </template>
-          </el-alert>
+            <div class="flex items-center justify-between gap-2 w-full">
+              <span>发现 {{ sshKeyMismatchUnits.length }} 台设备主机密钥不匹配导致连接失败。</span>
+              <Button size="sm" @click="sshMismatchModal.show = true">
+                批量处理
+              </Button>
+            </div>
+          </Alert>
 
           <!-- 挂起审批提示条 (交互确认 / 风险命令审批) -->
-          <el-alert
+          <Alert
             v-if="pendingSuspendRequests.length > 0"
-            type="warning"
-            show-icon
-            :closable="false"
+            variant="warning"
             class="shrink-0 border border-amber-400 bg-amber-50/90 dark:bg-amber-950/40"
           >
-            <template #title>
-              <div class="flex items-center justify-between w-full flex-wrap gap-2">
-                <div class="flex items-center gap-2">
-                  <span class="font-semibold text-amber-800 dark:text-amber-200">
-                    存在 {{ pendingSuspendRequests.length }} 个设备挂起审批待处理
-                  </span>
-                  <span class="text-xs text-amber-700 dark:text-amber-300">
-                    （遇到交互确认或风险命令拦截，设备暂停等待工程师审批决策）
-                  </span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <el-button
-                    type="primary"
-                    size="small"
-                    @click="suspendDialog.show = true"
-                  >
-                    处理审批 ({{ pendingSuspendRequests.length }})
-                  </el-button>
-                </div>
+            <div class="flex items-center justify-between w-full flex-wrap gap-2">
+              <div class="flex items-center gap-2">
+                <span class="font-semibold text-amber-800 dark:text-amber-200">
+                  存在 {{ pendingSuspendRequests.length }} 个设备挂起审批待处理
+                </span>
+                <span class="text-xs text-amber-700 dark:text-amber-300">
+                  （遇到交互确认或风险命令拦截，设备暂停等待工程师审批决策）
+                </span>
               </div>
-            </template>
-          </el-alert>
+              <div class="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  @click="suspendDialog.show = true"
+                >
+                  处理审批 ({{ pendingSuspendRequests.length }})
+                </Button>
+              </div>
+            </div>
+          </Alert>
 
-          <el-card shadow="never" :body-style="{ padding: '16px' }">
+          <Card>
             <div class="flex items-start justify-between gap-4">
               <div class="space-y-2">
                 <div class="flex items-center gap-2 flex-wrap">
@@ -137,9 +139,9 @@
                     ></span>
                     {{ taskStatusLabel(executionRunStatus) }}
                   </span>
-                  <el-tag v-if="executionView.taskType === 'topology'" size="small">
+                  <Badge v-if="executionView.taskType === 'topology'" variant="info" size="sm">
                     拓扑采集
-                  </el-tag>
+                  </Badge>
                 </div>
                 <p class="text-sm text-text-primary">
                   {{ executionStatusSummary }}
@@ -148,16 +150,15 @@
                   {{ executionStatusDetail }}
                 </p>
               </div>
-              <el-button
+              <Button
                 v-if="executionView.taskType === 'topology' && isExecutionTerminal"
-                plain
-                type="primary"
+                variant="outline"
                 @click="router.push('/topology')"
               >
                 查看拓扑图谱
-              </el-button>
+              </Button>
             </div>
-          </el-card>
+          </Card>
 
           <!-- 进度条 -->
           <div class="flex-shrink-0 space-y-1.5">
@@ -165,7 +166,19 @@
               <span>{{ executionView.taskName || "任务执行" }} - 总体进度</span>
               <span class="font-mono">{{ progressPercent }}%</span>
             </div>
-            <el-progress :percentage="progressPercent" :status="progressPercent === 100 ? 'success' : ''" :show-text="false" />
+            <div
+              role="progressbar"
+              :aria-valuenow="progressPercent"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              class="h-2 w-full overflow-hidden rounded-full bg-bg-panel"
+            >
+              <div
+                class="h-full rounded-full transition-all duration-300"
+                :class="progressPercent === 100 ? 'bg-success' : 'bg-primary'"
+                :style="{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }"
+              />
+            </div>
           </div>
 
           <!-- 本次运行指标（读取快照 metricsJson，无数据自动隐藏） -->
@@ -187,9 +200,9 @@
             <div v-else>
               <div v-if="deviceCardUnits.length > 50" class="text-xs text-text-muted mb-2 px-1">
                 共 {{ deviceCardUnits.length }} 台设备，显示前 {{ visibleUnitCount }} 台活跃设备
-                <el-button v-if="deviceCardUnits.length > visibleUnitCount" link type="primary" class="ml-2" @click="showAllDevices = !showAllDevices">
+                <Button v-if="deviceCardUnits.length > visibleUnitCount" variant="link" size="sm" class="ml-2 h-auto p-0" @click="showAllDevices = !showAllDevices">
                   {{ showAllDevices ? "收起" : "显示全部" }}
-                </el-button>
+                </Button>
               </div>
 
               <div class="grid grid-cols-3 gap-4">
@@ -221,7 +234,7 @@
 
               <div v-if="!showAllDevices && deviceCardUnits.length > visibleUnitCount" class="text-center py-4 text-text-muted text-sm">
                 还有 {{ deviceCardUnits.length - visibleUnitCount }} 台设备已完成或等待中
-                <el-button link type="primary" class="ml-2" @click="showAllDevices = true">显示全部</el-button>
+                <Button variant="link" size="sm" class="ml-2 h-auto p-0" @click="showAllDevices = true">显示全部</Button>
               </div>
             </div>
           </div>
@@ -234,25 +247,34 @@
           <div v-if="loading" class="flex items-center justify-center h-48">
             <div class="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
           </div>
-          <el-empty v-else-if="loadError" :description="`任务列表加载失败: ${loadError}`" :image-size="80">
-            <el-button @click="loadTasks('retry')">重试加载</el-button>
-          </el-empty>
-          <el-empty v-else-if="filteredTasks.length === 0" description="暂无任务，请前往「任务创建」页面创建" :image-size="80" />
+          <EmptyState
+            v-else-if="loadError"
+            title="任务列表加载失败"
+            :description="loadError"
+          >
+            <template #action>
+              <Button variant="outline" @click="loadTasks('retry')">重试加载</Button>
+            </template>
+          </EmptyState>
+          <EmptyState
+            v-else-if="filteredTasks.length === 0"
+            title="暂无任务"
+            description="请前往「任务创建」页面创建"
+          />
           <div v-else class="grid grid-cols-2 gap-4">
-            <el-card
+            <Card
               v-for="task in filteredTasks"
               :key="task.id"
-              shadow="hover"
-              :body-style="{ padding: '0px' }"
-              class="border border-border rounded-xl group/card"
+              :padded="false"
+              class="overflow-hidden rounded-xl transition-shadow hover:shadow-md group/card"
             >
               <!-- 卡片头部 -->
               <div class="flex items-start justify-between px-4 py-3 border-b border-border bg-bg-panel">
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center gap-2">
                     <h3 class="text-sm font-semibold truncate">{{ task.name }}</h3>
-                    <el-tag size="small" :type="isTopologyTask(task) ? '' : 'info'">{{ isTopologyTask(task) ? "拓扑采集" : "普通任务" }}</el-tag>
-                    <el-tag size="small" :type="task.mode === 'group' ? 'success' : 'warning'">{{ task.mode === "group" ? "模式A" : "模式B" }}</el-tag>
+                    <Badge size="sm" :variant="isTopologyTask(task) ? 'info' : 'secondary'">{{ isTopologyTask(task) ? "拓扑采集" : "普通任务" }}</Badge>
+                    <Badge size="sm" :variant="task.mode === 'group' ? 'success' : 'warning'">{{ task.mode === "group" ? "模式A" : "模式B" }}</Badge>
                     <span
                       class="flex-shrink-0 flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border font-medium"
                       :class="taskStatusBadge(task.latestRunStatus || task.status)"
@@ -265,21 +287,35 @@
                 </div>
                 <!-- 操作按钮 -->
                 <div class="flex items-center gap-1 ml-2">
-                  <el-tooltip content="查看详情" placement="top">
-                    <el-button :icon="Document" circle size="small" @click="openTaskDetail(task)" />
-                  </el-tooltip>
-                  <el-tooltip :content="!task.canEdit ? '任务存在活跃运行，不可编辑' : isTopologyTask(task) ? '编辑拓扑任务（支持字段级覆盖）' : '编辑任务'" placement="top">
-                    <el-button :icon="Edit" circle size="small" :disabled="!task.canEdit" @click="openTaskEdit(task)" />
-                  </el-tooltip>
-                  <el-tooltip content="查看执行历史" placement="top">
-                    <el-button :icon="TopRight" circle size="small" @click="showExecutionHistory(task)" />
-                  </el-tooltip>
-                  <el-tooltip content="执行" placement="top">
-                    <el-button :icon="VideoPlay" type="primary" plain circle size="small" :disabled="isRunning || awaitingSnapshot" @click="executeTask(task)" />
-                  </el-tooltip>
-                  <el-tooltip content="删除" placement="top">
-                    <el-button :icon="Delete" type="danger" plain circle size="small" @click="confirmDelete(task)" />
-                  </el-tooltip>
+                  <Tooltip content="查看详情">
+                    <Button variant="outline" size="icon" class="size-7 rounded-full" aria-label="查看详情" @click="openTaskDetail(task)">
+                      <FileText class="size-3.5" />
+                    </Button>
+                  </Tooltip>
+                  <Tooltip :content="!task.canEdit ? '任务存在活跃运行，不可编辑' : isTopologyTask(task) ? '编辑拓扑任务（支持字段级覆盖）' : '编辑任务'">
+                    <span class="inline-flex">
+                      <Button variant="outline" size="icon" class="size-7 rounded-full" aria-label="编辑任务" :disabled="!task.canEdit" @click="openTaskEdit(task)">
+                        <Pencil class="size-3.5" />
+                      </Button>
+                    </span>
+                  </Tooltip>
+                  <Tooltip content="查看执行历史">
+                    <Button variant="outline" size="icon" class="size-7 rounded-full" aria-label="查看执行历史" @click="showExecutionHistory(task)">
+                      <ArrowUpRight class="size-3.5" />
+                    </Button>
+                  </Tooltip>
+                  <Tooltip content="执行">
+                    <span class="inline-flex">
+                      <Button variant="outline" size="icon" class="size-7 rounded-full border-primary/40 text-primary hover:bg-primary/10 hover:text-primary" aria-label="执行任务" :disabled="isRunning || awaitingSnapshot" @click="executeTask(task)">
+                        <Play class="size-3.5" />
+                      </Button>
+                    </span>
+                  </Tooltip>
+                  <Tooltip content="删除">
+                    <Button variant="outline" size="icon" class="size-7 rounded-full border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label="删除任务" @click="confirmDelete(task)">
+                      <Trash2 class="size-3.5" />
+                    </Button>
+                  </Tooltip>
                 </div>
               </div>
 
@@ -287,14 +323,14 @@
               <div class="px-4 py-3">
                 <template v-if="isTopologyTask(task)">
                   <div class="flex items-center gap-2 text-xs">
-                    <el-tag size="small" type="info">厂商: {{ topologyVendorLabel(task) }}</el-tag>
+                    <Badge size="sm" variant="secondary">厂商: {{ topologyVendorLabel(task) }}</Badge>
                     <span class="text-text-secondary">{{ topologyDeviceCount(task) }} 台设备</span>
                   </div>
                 </template>
                 <template v-else-if="task.mode === 'group'">
                   <div v-for="(item, idx) in task.items || []" :key="idx" class="flex items-center gap-2 text-xs">
-                    <el-tag size="small" type="info" class="max-w-[200px] truncate">命令组: {{ String(item.commandGroupId || "-").substring(0, 8) }}...</el-tag>
-                    <el-icon class="text-text-muted"><Right /></el-icon>
+                    <Badge size="sm" variant="secondary" class="max-w-[200px] truncate">命令组: {{ String(item.commandGroupId || "-").substring(0, 8) }}...</Badge>
+                    <ArrowRight class="size-3.5 shrink-0 text-text-muted" />
                     <span class="text-text-secondary">{{ Array.isArray(item.deviceIDs) ? item.deviceIDs.length : 0 }} 台设备</span>
                   </div>
                 </template>
@@ -302,7 +338,7 @@
                   <div class="space-y-1">
                     <div v-for="(item, idx) in (task.items || []).slice(0, 3)" :key="idx" class="flex items-center gap-2 text-xs">
                       <span class="font-mono text-text-secondary">{{ Array.isArray(item.deviceIDs) && item.deviceIDs.length > 0 ? item.deviceIDs[0] : "-" }}</span>
-                      <el-icon class="text-text-muted"><Right /></el-icon>
+                      <ArrowRight class="size-3.5 shrink-0 text-text-muted" />
                       <span class="text-text-muted truncate">{{ Array.isArray(item.commands) ? item.commands.length : 0 }} 条命令</span>
                     </div>
                     <div v-if="(task.items || []).length > 3" class="text-xs text-text-muted">
@@ -315,31 +351,27 @@
               <!-- 标签和时间 -->
               <div class="px-4 py-2 border-t border-border bg-bg-secondary/30 text-xs text-text-muted flex items-center justify-between">
                 <div class="flex items-center gap-1.5 overflow-hidden">
-                  <el-tag v-for="tag in (task.tags || []).slice(0, 3)" :key="tag" size="small" type="info">{{ tag }}</el-tag>
+                  <Badge v-for="tag in (task.tags || []).slice(0, 3)" :key="tag" size="sm" variant="secondary">{{ tag }}</Badge>
                 </div>
                 <span class="flex-shrink-0 ml-2">{{ formatDate(task.updatedAt) }}</span>
               </div>
-            </el-card>
+            </Card>
           </div>
         </div>
       </template>
     </div>
 
     <!-- SSH 密钥重置冲突弹窗 -->
-    <el-dialog
-      v-model="sshMismatchModal.show"
+    <Dialog
+      v-model:open="sshMismatchModal.show"
       title="主机密钥不匹配"
-      width="500px"
-      :close-on-click-modal="false"
-      class="rounded-xl overflow-hidden"
+      size="md"
+      class="max-w-[500px]"
     >
       <div class="space-y-4">
-        <el-alert
-          type="warning"
-          show-icon
-          :closable="false"
-          title="检测到以下设备的 SSH 主机密钥发生改变，可能是由于设备重装或网络变更导致。"
-        />
+        <Alert variant="warning">
+          检测到以下设备的 SSH 主机密钥发生改变，可能是由于设备重装或网络变更导致。
+        </Alert>
         <div class="bg-bg-panel border border-border rounded-lg p-3 max-h-48 overflow-y-auto scrollbar-custom space-y-1.5">
           <div
             v-for="unit in sshKeyMismatchUnits"
@@ -347,7 +379,7 @@
             class="flex items-center gap-2 text-sm"
           >
             <span class="font-mono text-text-primary">{{ unit.targetKey }}</span>
-            <el-tag size="small" type="danger">指纹冲突</el-tag>
+            <Badge size="sm" variant="destructive">指纹冲突</Badge>
           </div>
         </div>
         <p class="text-sm text-text-muted">
@@ -355,42 +387,33 @@
         </p>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-3 mt-4">
-          <el-button @click="sshMismatchModal.show = false">取消</el-button>
-          <el-button
-            type="warning"
-            plain
-            :loading="sshMismatchModal.processing"
-            @click="handleResetSSHAndRetry(false)"
-          >
-            仅重置密钥
-          </el-button>
-          <el-button
-            type="primary"
-            :loading="sshMismatchModal.processing"
-            @click="handleResetSSHAndRetry(true)"
-          >
-            重置并重试任务
-          </el-button>
-        </div>
+        <Button variant="outline" @click="sshMismatchModal.show = false">取消</Button>
+        <Button
+          variant="secondary"
+          :loading="sshMismatchModal.processing"
+          @click="handleResetSSHAndRetry(false)"
+        >
+          仅重置密钥
+        </Button>
+        <Button
+          :loading="sshMismatchModal.processing"
+          @click="handleResetSSHAndRetry(true)"
+        >
+          重置并重试任务
+        </Button>
       </template>
-    </el-dialog>
+    </Dialog>
 
     <!-- 设备挂起审批弹窗 -->
-    <el-dialog
-      v-model="suspendDialog.show"
+    <Dialog
+      v-model:open="suspendDialog.show"
       title="设备交互挂起与风险审批"
-      width="680px"
-      :close-on-click-modal="false"
-      class="rounded-xl overflow-hidden"
+      size="lg"
     >
       <div class="space-y-4">
-        <el-alert
-          type="info"
-          show-icon
-          :closable="false"
-          title="以下设备在执行过程中遇到交互确认提示或命中高危风险策略，已局部挂起等待处理。单机等待决策超时默认为 5 分钟。"
-        />
+        <Alert variant="info">
+          以下设备在执行过程中遇到交互确认提示或命中高危风险策略，已局部挂起等待处理。单机等待决策超时默认为 5 分钟。
+        </Alert>
         <div class="space-y-3 max-h-96 overflow-y-auto scrollbar-custom">
           <div
             v-for="req in pendingSuspendRequests"
@@ -400,26 +423,24 @@
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <span class="font-bold text-sm text-text-primary">{{ req.deviceIp }}</span>
-                <el-tag size="small" type="warning">等待决策</el-tag>
+                <Badge size="sm" variant="warning">等待决策</Badge>
               </div>
               <div class="flex items-center gap-2">
-                <el-button
-                  size="small"
-                  type="success"
+                <Button
+                  size="sm"
                   :loading="suspendDialog.submittingId === req.id"
                   @click="handleResolveSuspend(req.id, 'continue')"
                 >
                   批准放行 (Continue)
-                </el-button>
-                <el-button
-                  size="small"
-                  type="danger"
-                  plain
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
                   :loading="suspendDialog.submittingId === req.id"
                   @click="handleResolveSuspend(req.id, 'abort')"
                 >
                   终止执行 (Abort)
-                </el-button>
+                </Button>
               </div>
             </div>
             <div v-if="req.command" class="text-xs bg-bg-card p-2 rounded font-mono text-text-secondary">
@@ -435,19 +456,29 @@
         </div>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-3 mt-4">
-          <el-button @click="suspendDialog.show = false">关闭</el-button>
-          <el-button
-            v-if="pendingSuspendRequests.length > 0"
-            type="primary"
-            plain
-            @click="fetchPendingSuspendRequests"
-          >
-            刷新列表
-          </el-button>
-        </div>
+        <Button variant="outline" @click="suspendDialog.show = false">关闭</Button>
+        <Button
+          v-if="pendingSuspendRequests.length > 0"
+          variant="secondary"
+          @click="fetchPendingSuspendRequests"
+        >
+          刷新列表
+        </Button>
       </template>
-    </el-dialog>
+    </Dialog>
+
+    <!-- 删除确认弹窗 -->
+    <ConfirmDialog
+      v-model:open="deleteConfirm.open"
+      title="确认删除"
+      :message="deleteConfirm.task ? `确定要删除任务「${deleteConfirm.task.name}」吗？此操作不可撤销。` : ''"
+      confirm-text="删除"
+      cancel-text="取消"
+      variant="destructive"
+      :loading="deleteConfirm.loading"
+      @confirm="handleConfirmDelete"
+      @cancel="handleCancelDelete"
+    />
 
     <!-- 执行历史抽屉 -->
     <ExecutionHistoryDrawer
@@ -478,8 +509,31 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
-import { ElMessage, ElMessageBox } from "element-plus";
-import { Search, Plus, Back, RefreshRight, Document, Edit, TopRight, VideoPlay, Delete, Right } from "@element-plus/icons-vue";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  Dialog,
+  EmptyState,
+  Input,
+  Select,
+  Tooltip,
+} from "@/shared/components/ui";
+import { toast } from "@/shared/composables/useToast";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  FileText,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+} from "@lucide/vue";
 import {
   CommandGroupAPI,
   DeviceAPI,
@@ -520,6 +574,21 @@ const searchQuery = ref("");
 const filterStatus = ref("");
 const filterMode = ref("");
 
+const statusFilterOptions = [
+  { label: "全部状态", value: "" },
+  { label: "待执行", value: "pending" },
+  { label: "执行中", value: "running" },
+  { label: "已完成", value: "completed" },
+  { label: "部分成功", value: "partial" },
+  { label: "失败", value: "failed" },
+];
+
+const modeFilterOptions = [
+  { label: "全部模式", value: "" },
+  { label: "模式A（命令组→设备组）", value: "group" },
+  { label: "模式B（IP绑定→独立命令）", value: "binding" },
+];
+
 // 执行视图状态 (阶段3: 统一执行框架 - 使用runId驱动)
 const executionView = ref({
   active: false,
@@ -534,7 +603,12 @@ const SNAPSHOT_TIMEOUT = 10000;
 let snapshotPollTimer: ReturnType<typeof setInterval> | null = null;
 const SNAPSHOT_POLL_INTERVAL = 1000;
 
-// 删除弹窗 (Removed)
+// 删除确认弹窗
+const deleteConfirm = ref({
+  open: false,
+  loading: false,
+  task: null as TaskGroupListView | null,
+});
 
 // 执行历史抽屉
 const historyDrawer = ref({
@@ -585,9 +659,9 @@ const suspendDialog = ref({
 
 function triggerToast(msg: string, type: "success" | "error" = "success") {
   if (type === "success") {
-    ElMessage.success(msg);
+    toast.success(msg);
   } else {
-    ElMessage.error(msg);
+    toast.error(msg);
   }
 }
 
@@ -1279,27 +1353,33 @@ watch(executionSnapshot, (snapshot) => {
 
 // 删除任务
 function confirmDelete(task: TaskGroupListView) {
-  ElMessageBox.confirm(
-    `确定要删除任务「${task.name}」吗？此操作不可撤销。`,
-    '确认删除',
-    {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
-    }
-  ).then(() => {
-    doDelete(task.id);
-  }).catch(() => {});
+  deleteConfirm.value = {
+    open: true,
+    loading: false,
+    task,
+  };
 }
 
-async function doDelete(taskId: number) {
+async function handleConfirmDelete() {
+  const target = deleteConfirm.value.task;
+  if (!target) return;
+  deleteConfirm.value.loading = true;
   try {
-    await TaskGroupAPI.deleteTaskGroup(taskId);
+    await TaskGroupAPI.deleteTaskGroup(target.id);
+    deleteConfirm.value.open = false;
+    deleteConfirm.value.task = null;
     triggerToast("任务已删除", "success");
     void loadTasks();
   } catch (err: any) {
     triggerToast(`删除失败: ${err?.message || err}`, "error");
+  } finally {
+    deleteConfirm.value.loading = false;
   }
+}
+
+function handleCancelDelete() {
+  deleteConfirm.value.open = false;
+  deleteConfirm.value.task = null;
 }
 
 // 关闭执行视图：仅解绑当前 run，不删除快照缓存

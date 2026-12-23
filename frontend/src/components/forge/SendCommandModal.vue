@@ -3,7 +3,9 @@ import { ref, computed } from "vue";
 import { CommandGroupAPI } from "../../services/api";
 import type { CommandGroup } from "../../services/api";
 import { getLogger } from '@/utils/logger'
-import { ElMessage } from 'element-plus'
+import { Badge, Alert, Button, Dialog, Input } from "@/shared/components/ui";
+import { toast } from "@/shared/composables/useToast";
+import { FolderOpen, Package, X } from "@lucide/vue";
 
 const logger = getLogger()
 
@@ -16,6 +18,11 @@ const emit = defineEmits<{
   close: [];
   success: [message: string, count: number, ids: string[]];
 }>();
+
+const dialogOpen = computed({
+  get: () => props.show,
+  set: () => emit("close"),
+});
 
 const saving = ref(false);
 const mode = ref<"merge" | "split">("merge");
@@ -94,12 +101,12 @@ const executeSend = async () => {
 
   const { name, description, tags } = form.value;
   if (!name.trim()) {
-    ElMessage.warning("请输入命令组名称");
+    toast.warning("请输入命令组名称");
     return;
   }
 
   if (props.outputBlocks.length === 0) {
-    ElMessage.warning("没有可发送的配置");
+    toast.warning("没有可发送的配置");
     return;
   }
 
@@ -165,9 +172,15 @@ const executeSend = async () => {
     }
 
     emit("close");
-  } catch (err: any) {
+  } catch (err: unknown) {
     logger.error("创建命令组失败", 'SendCommandModal', err);
-    ElMessage.error("创建失败: " + (err.message || err));
+    const message =
+      err !== null &&
+      (typeof err === "object" || typeof err === "function") &&
+      "message" in err
+        ? err.message || err
+        : err;
+    toast.error("创建失败: " + String(message));
   } finally {
     saving.value = false;
   }
@@ -178,167 +191,99 @@ defineExpose({ resetForm });
 </script>
 
 <template>
-  <el-dialog
-    :model-value="show"
-    @update:model-value="$emit('close')"
+  <Dialog
+    v-model:open="dialogOpen"
     title="发送到命令管理"
-    width="800px"
-    class="custom-dialog"
-    destroy-on-close
+    size="lg"
   >
     <div class="space-y-5">
+      <!-- 模式选择 -->
+      <div class="space-y-3">
+        <label class="text-sm font-medium text-text-primary">创建模式</label>
+        <div class="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            class="relative cursor-pointer rounded-xl border p-4 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            :class="mode === 'merge'
+              ? 'border-accent bg-accent/10 ring-1 ring-accent/20'
+              : 'border-border bg-bg-secondary/50 hover:border-accent/30 hover:bg-bg-secondary/80'"
+            :aria-pressed="mode === 'merge'"
+            @click="mode = 'merge'"
+          >
+            <Package class="mb-2 h-6 w-6 text-accent" aria-hidden="true" />
+            <span class="block text-sm font-semibold text-text-primary">合并为一个命令组</span>
+            <span class="mt-1 block text-xs text-text-muted">所有配置块合并</span>
+          </button>
+          <button
+            type="button"
+            class="relative cursor-pointer rounded-xl border p-4 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            :class="mode === 'split'
+              ? 'border-accent bg-accent/10 ring-1 ring-accent/20'
+              : 'border-border bg-bg-secondary/50 hover:border-accent/30 hover:bg-bg-secondary/80'"
+            :aria-pressed="mode === 'split'"
+            @click="mode = 'split'"
+          >
+            <FolderOpen class="mb-2 h-6 w-6 text-accent" aria-hidden="true" />
+            <span class="block text-sm font-semibold text-text-primary">分开创建多个命令组</span>
+            <span class="mt-1 block text-xs text-text-muted">每个配置块独立</span>
+          </button>
+        </div>
+      </div>
 
-          <!-- 模式选择 -->
-          <div class="space-y-3">
-            <label class="text-sm font-medium text-text-primary"
-              >创建模式</label
-            >
-            <div class="grid grid-cols-2 gap-3">
-              <div
-                class="mode-card"
-                :class="{ active: mode === 'merge' }"
-                @click="mode = 'merge'"
+      <!-- 基本信息 -->
+      <div class="space-y-4">
+        <div class="space-y-1.5">
+          <label class="text-sm font-medium text-text-primary">
+            {{ mode === "merge" ? "命令组名称" : "名称前缀" }}
+            <span class="text-error">*</span>
+          </label>
+          <Input v-model="form.name" class="w-full" />
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="text-sm font-medium text-text-primary">描述</label>
+          <Input v-model="form.description" class="w-full" />
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="text-sm font-medium text-text-primary">标签</label>
+          <div class="mb-2 flex flex-wrap gap-2">
+            <Badge v-for="(tag, idx) in form.tags" :key="idx" size="sm" class="gap-1">
+              {{ tag }}
+              <button
+                type="button"
+                :aria-label="`删除标签 ${tag}`"
+                class="inline-flex rounded-sm transition-colors hover:text-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                @click="removeTag(idx)"
               >
-                <div class="mode-icon">📦</div>
-                <div class="mode-title">合并为一个命令组</div>
-                <div class="mode-desc">所有配置块合并</div>
-              </div>
-              <div
-                class="mode-card"
-                :class="{ active: mode === 'split' }"
-                @click="mode = 'split'"
-              >
-                <div class="mode-icon">📂</div>
-                <div class="mode-title">分开创建多个命令组</div>
-                <div class="mode-desc">每个配置块独立</div>
-              </div>
-            </div>
+                <X class="h-3 w-3" aria-hidden="true" />
+              </button>
+            </Badge>
           </div>
-
-          <!-- 基本信息 -->
-          <div class="space-y-4">
-            <div class="space-y-1.5">
-              <label class="text-sm font-medium text-text-primary">
-                {{ mode === "merge" ? "命令组名称" : "名称前缀" }}
-                <span class="text-error">*</span>
-              </label>
-              <input
-                v-model="form.name"
-                type="text"
-                class="w-full px-4 py-2.5 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent/50"
-              />
-            </div>
-
-            <div class="space-y-1.5">
-              <label class="text-sm font-medium text-text-primary">描述</label>
-              <input
-                v-model="form.description"
-                type="text"
-                class="w-full px-4 py-2.5 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent/50"
-              />
-            </div>
-
-            <div class="space-y-1.5">
-              <label class="text-sm font-medium text-text-primary">标签</label>
-              <div class="flex flex-wrap gap-2 mb-2">
-                <span
-                  v-for="(tag, idx) in form.tags"
-                  :key="idx"
-                  class="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-full bg-accent/10 text-accent border border-accent/20"
-                >
-                  {{ tag }}
-                  <button
-                    @click="removeTag(idx)"
-                    class="hover:text-error transition-colors"
-                  >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      class="w-3 h-3"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="3"
-                    >
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
-                </span>
-              </div>
-              <div class="flex gap-2">
-                <input
-                  v-model="newTag"
-                  type="text"
-                  class="flex-1 px-3 py-2 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent/50"
-                  placeholder="添加标签"
-                  @keyup.enter="addTag"
-                />
-                <button
-                  @click="addTag"
-                  class="px-3 py-2 rounded-lg bg-accent/10 border border-accent/30 text-accent text-sm font-medium hover:bg-accent/20 transition-colors"
-                >
-                  添加
-                </button>
-              </div>
-            </div>
-
-            <div class="preview-box">
-              <div class="preview-icon">📊</div>
-              <div class="preview-content">
-                <span class="preview-text">{{ sendPreview.message }}</span>
-              </div>
-            </div>
+          <div class="flex gap-2">
+            <Input
+              v-model="newTag"
+              class="min-w-0 flex-1"
+              placeholder="添加标签"
+              @keyup.enter="addTag"
+            />
+            <Button variant="secondary" @click="addTag">添加</Button>
           </div>
+        </div>
+
+        <Alert variant="info" :title="sendPreview.message" />
+      </div>
     </div>
 
     <template #footer>
-      <el-button @click="$emit('close')">取消</el-button>
-      <el-button
-        type="primary"
+      <Button variant="secondary" @click="emit('close')">取消</Button>
+      <Button
+        variant="default"
         @click="executeSend"
         :loading="saving"
       >
         {{ saving ? "创建中..." : "确认创建" }}
-      </el-button>
+      </Button>
     </template>
-  </el-dialog>
+  </Dialog>
 </template>
-
-<style scoped lang="postcss">
-@reference "../../styles/index.css";
-
-/* 模式选择卡片 */
-.mode-card {
-  @apply relative p-4 rounded-xl border border-border bg-bg-secondary/50 
-         cursor-pointer transition-all duration-200;
-}
-.mode-card:hover {
-  @apply border-accent/30 bg-bg-secondary/80;
-}
-.mode-card.active {
-  @apply border-accent bg-accent/10 ring-1 ring-accent/20;
-}
-.mode-icon {
-  @apply text-2xl mb-2;
-}
-.mode-title {
-  @apply text-sm font-semibold text-text-primary;
-}
-.mode-desc {
-  @apply text-xs text-text-muted mt-1;
-}
-
-/* 预览信息框 */
-.preview-box {
-  @apply flex items-start gap-3 p-4 rounded-xl bg-info/10 border border-info/20;
-}
-.preview-icon {
-  @apply text-lg;
-}
-.preview-content {
-  @apply flex-1;
-}
-.preview-text {
-  @apply text-sm text-text-secondary;
-}
-</style>

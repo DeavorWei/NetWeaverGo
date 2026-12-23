@@ -12,14 +12,23 @@
         </p>
       </div>
       <div class="flex items-center gap-3">
-        <el-radio-group v-model="selectedVendor" size="small" @change="loadTemplates">
-          <el-radio-button label="huawei">华为 (Huawei)</el-radio-button>
-          <el-radio-button label="h3c">新华三 (H3C)</el-radio-button>
-          <el-radio-button label="cisco">思科 (Cisco)</el-radio-button>
-        </el-radio-group>
-        <el-button type="primary" size="small" @click="openCreateDialog">
+        <div class="inline-flex gap-1" role="group" aria-label="选择厂商">
+          <Button
+            v-for="vendor in [
+              { label: '华为 (Huawei)', value: 'huawei' },
+              { label: '新华三 (H3C)', value: 'h3c' },
+              { label: '思科 (Cisco)', value: 'cisco' },
+            ]"
+            :key="vendor.value"
+            :variant="selectedVendor === vendor.value ? 'default' : 'secondary'"
+            size="sm"
+            :aria-pressed="selectedVendor === vendor.value"
+            @click="selectedVendor = vendor.value; loadTemplates()"
+          >{{ vendor.label }}</Button>
+        </div>
+        <Button variant="default" size="sm" @click="openCreateDialog">
           + 新增解析模板
-        </el-button>
+        </Button>
       </div>
     </div>
 
@@ -48,27 +57,32 @@
     </div>
 
     <!-- 模板新增/编辑弹窗 (支持 groupIndex 编辑、清空 aggregate、M5 锁定、边改边测) -->
-    <el-dialog
-      v-model="dialogVisible"
+    <Dialog
+      v-model:open="dialogVisible"
       :title="isEdit ? '编辑解析模板' : '新建解析模板'"
-      width="960px"
-      destroy-on-close
-      top="5vh"
+      size="xl"
     >
-      <el-form :model="formData" label-width="110px" size="small">
-        <el-row :gutter="16">
-          <el-col :span="12">
-            <el-form-item label="厂商">
-              <el-select v-model="formData.vendor" class="w-full" :disabled="isEdit">
-                <el-option label="华为 (Huawei)" value="huawei" />
-                <el-option label="新华三 (H3C)" value="h3c" />
-                <el-option label="思科 (Cisco)" value="cisco" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="命令标识 (Key)">
-              <el-input
+      <div v-if="dialogVisible" class="space-y-4 text-sm">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label class="block space-y-1.5">
+              <span class="text-xs text-text-muted">厂商</span>
+              <Select
+                v-model="formData.vendor"
+                class="w-full"
+                :disabled="isEdit"
+                :options="[
+                  { label: '华为 (Huawei)', value: 'huawei' },
+                  { label: '新华三 (H3C)', value: 'h3c' },
+                  { label: '思科 (Cisco)', value: 'cisco' },
+                ]"
+              />
+            </label>
+          </div>
+          <div>
+            <label class="block space-y-1.5">
+              <span class="text-xs text-text-muted">命令标识 (Key)</span>
+              <Input
                 v-model="formData.commandKey"
                 placeholder="如 display_device、display_interface 等"
                 :disabled="isEdit"
@@ -76,51 +90,63 @@
               <span v-if="isEdit" class="text-[11px] text-text-muted">
                 * 模板唯一标识，已锁定不可篡改
               </span>
-            </el-form-item>
-          </el-col>
-        </el-row>
+            </label>
+          </div>
+        </div>
 
-        <el-row :gutter="16">
-          <el-col :span="12">
-            <el-form-item label="解析引擎">
-              <el-select v-model="formData.engine" class="w-full">
-                <el-option label="tree (二维规则树，推荐表格/分块型回显)" value="tree" />
-                <el-option label="regex (单条纯正则，支持命名捕获组)" value="regex" />
-                <el-option label="aggregate (多行状态机聚合)" value="aggregate" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="启用状态">
-              <el-switch v-model="formData.enabled" active-text="已启用" inactive-text="已停用" />
-            </el-form-item>
-          </el-col>
-        </el-row>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label class="block space-y-1.5">
+              <span class="text-xs text-text-muted">解析引擎</span>
+              <Select
+                v-model="formData.engine"
+                class="w-full"
+                :options="[
+                  { label: 'tree (二维规则树，推荐表格/分块型回显)', value: 'tree' },
+                  { label: 'regex (单条纯正则，支持命名捕获组)', value: 'regex' },
+                  { label: 'aggregate (多行状态机聚合)', value: 'aggregate' },
+                ]"
+              />
+            </label>
+          </div>
+          <div>
+            <label class="block space-y-1.5">
+              <span class="text-xs text-text-muted">启用状态</span>
+              <span class="flex items-center gap-2">
+                <Switch v-model="formData.enabled" />
+                <span>{{ formData.enabled ? '已启用' : '已停用' }}</span>
+              </span>
+            </label>
+          </div>
+        </div>
 
-        <el-form-item label="描述说明">
-          <el-input v-model="formData.description" placeholder="模板用途或版本说明" />
-        </el-form-item>
+        <label class="block space-y-1.5">
+          <span class="text-xs text-text-muted">描述说明</span>
+          <Input v-model="formData.description" placeholder="模板用途或版本说明" />
+        </label>
 
-        <el-row :gutter="16">
-          <el-col :span="12">
-            <el-form-item label="适用款型 (Models)">
-              <el-input
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label class="block space-y-1.5">
+              <span class="text-xs text-text-muted">适用款型 (Models)</span>
+              <Input
                 v-model="appliesToModelsInput"
                 placeholder="如 S57*, CE68*, NE40E (逗号分隔，留空适用全款型)"
                 clearable
               />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="适用版本 (Versions)">
-              <el-input
+            </label>
+          </div>
+          <div>
+            <label class="block space-y-1.5">
+              <span class="text-xs text-text-muted">适用版本 (Versions)</span>
+              <Input
                 v-model="appliesToVersionsInput"
                 placeholder="如 V200*, V300R019* (逗号分隔，留空适用全版本)"
                 clearable
               />
-            </el-form-item>
-          </el-col>
-        </el-row>
+            </label>
+          </div>
+        </div>
 
         <!-- Tree 规则树配置区（组件化，方案 §4.3.6） -->
         <div v-if="formData.engine === 'tree'" class="mb-3">
@@ -147,51 +173,49 @@
             <span class="font-medium text-xs text-text-primary">多行聚合状态机配置 (JSON)</span>
             <span class="text-[11px] text-text-muted">清空文本框并保存即可清除旧聚合配置</span>
           </div>
-          <el-form-item label="聚合 JSON" class="!mb-0">
-            <el-input
+          <label class="block space-y-1.5">
+            <span class="text-xs text-text-muted">聚合 JSON</span>
+            <Textarea
               v-model="aggregateJsonStr"
-              type="textarea"
               :rows="4"
               class="font-mono text-xs"
               placeholder='{\n  "recordStart": ["^Eth-Trunk"],\n  "captureRules": [\n    {"pattern": "Eth-Trunk(?P<trunkId>\\d+)", "mode": "set"}\n  ]\n}'
             />
-          </el-form-item>
+          </label>
         </div>
 
         <!-- 字段映射配置折叠区 -->
-        <el-collapse class="mb-3">
-          <el-collapse-item title="字段重命名映射 (Field Mapping, 可选)" name="fieldMapping">
+        <details class="mb-3">
+          <summary class="cursor-pointer py-2 text-sm text-text-primary">字段重命名映射 (Field Mapping, 可选)</summary>
             <div class="space-y-2 p-2 bg-bg-secondary/30 rounded">
               <div class="flex justify-between items-center text-xs text-text-muted">
                 <span>将提取的原始字段名重命名为标准字段名</span>
-                <el-button size="small" link type="primary" @click="addFieldMappingRow">+ 添加映射项</el-button>
+                <Button size="sm" variant="ghost" class="text-blue-400" @click="addFieldMappingRow">+ 添加映射项</Button>
               </div>
               <div v-for="(item, idx) in fieldMappingList" :key="idx" class="flex items-center gap-2">
-                <el-input v-model="item.src" size="small" placeholder="原始提取字段 (如 1 或 slotId)" class="flex-1" />
+                <Input v-model="item.src" size="sm" placeholder="原始提取字段 (如 1 或 slotId)" class="flex-1" />
                 <span class="text-text-muted">➔</span>
-                <el-input v-model="item.dest" size="small" placeholder="重命名输出 (如 slot_id)" class="flex-1" />
-                <el-button size="small" link type="danger" @click="removeFieldMappingRow(idx)">删</el-button>
+                <Input v-model="item.dest" size="sm" placeholder="重命名输出 (如 slot_id)" class="flex-1" />
+                <Button size="sm" variant="ghost" class="text-rose-400" @click="removeFieldMappingRow(idx)">删</Button>
               </div>
               <div v-if="fieldMappingList.length === 0" class="text-xs text-text-muted text-center py-1">
                 暂无映射配置，保持原始提取字段名输出。
               </div>
             </div>
-          </el-collapse-item>
-        </el-collapse>
+        </details>
 
         <!-- 边改边测 (Live Test) 折叠自测区 -->
-        <el-collapse>
-          <el-collapse-item title="🧪 边改边测 (无需保存，直接自测当前表单规则)" name="liveTest">
+        <details>
+          <summary class="cursor-pointer py-2 text-sm text-text-primary">🧪 边改边测 (无需保存，直接自测当前表单规则)</summary>
             <div class="space-y-2 p-2 bg-bg-secondary/30 rounded">
               <div class="flex justify-between items-center">
                 <span class="text-xs text-text-muted">粘贴测试回显：</span>
-                <el-button type="success" size="small" :loading="liveTesting" @click="runLiveTest">
+                <Button variant="default" size="sm" :loading="liveTesting" @click="runLiveTest">
                   ⚡ 立即测试当前规则
-                </el-button>
+                </Button>
               </div>
-              <el-input
+              <Textarea
                 v-model="liveTestInput"
-                type="textarea"
                 :rows="3"
                 placeholder="粘贴一段简短的 CLI 回显文本以验证上方编辑的规则..."
                 class="font-mono text-xs"
@@ -208,23 +232,32 @@
                 </div>
               </div>
             </div>
-          </el-collapse-item>
-        </el-collapse>
-      </el-form>
+        </details>
+      </div>
 
       <template #footer>
-        <span class="dialog-footer">
-          <el-button @click="dialogVisible = false">取消</el-button>
-          <el-button type="primary" :loading="saving" @click="handleSave">保存模板</el-button>
+        <span class="dialog-footer flex justify-end gap-2">
+          <Button variant="secondary" @click="dialogVisible = false">取消</Button>
+          <Button variant="default" :loading="saving" @click="handleSave">保存模板</Button>
         </span>
       </template>
-    </el-dialog>
+    </Dialog>
+    <ConfirmDialog
+      v-model:open="deleteDialogVisible"
+      title="删除确认"
+      :message="`确定要删除模板「${pendingDeleteTpl?.commandKey || ''}」吗？`"
+      confirm-text="删除"
+      variant="destructive"
+      :loading="deleting"
+      @confirm="confirmDelete"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { Button, Input, Textarea, Select, Switch, Dialog, ConfirmDialog } from '@/shared/components/ui';
+import { toast } from '@/shared/composables/useToast';
 import {
   ParseTemplateAPI,
   type UserParseTemplateVO,
@@ -250,6 +283,9 @@ const resultViewMode = ref<'table' | 'tree' | 'json' | 'highlight'>('table');
 const dialogVisible = ref(false);
 const isEdit = ref(false);
 const saving = ref(false);
+const deleteDialogVisible = ref(false);
+const pendingDeleteTpl = ref<UserParseTemplateVO | null>(null);
+const deleting = ref(false);
 
 // 保持底层原数据的副本，防止更新时字段被意外清空 (H1 修复)
 const originalEditingTpl = ref<UserParseTemplateVO | null>(null);
@@ -298,7 +334,7 @@ async function loadTemplates() {
       if (found) selectTemplate(found);
     }
   } catch (err: any) {
-    ElMessage.error(`加载模板列表失败: ${err.message || err}`);
+    toast.error(`加载模板列表失败: ${err.message || err}`);
   }
 }
 
@@ -496,7 +532,7 @@ function buildRequestPayload(): SaveParseTemplateRequest {
 
 async function handleSave() {
   if (!formData.value.commandKey) {
-    ElMessage.warning('请输入命令标识');
+    toast.warning('请输入命令标识');
     return;
   }
   saving.value = true;
@@ -504,44 +540,53 @@ async function handleSave() {
     const req = buildRequestPayload();
     if (isEdit.value && selectedTpl.value) {
       await ParseTemplateAPI.updateTemplate(selectedTpl.value.id, req);
-      ElMessage.success('模板更新成功并已同步加载到解析器快照！');
+      toast.success('模板更新成功并已同步加载到解析器快照！');
     } else {
       await ParseTemplateAPI.createTemplate(req);
-      ElMessage.success('模板创建成功并已热加载！');
+      toast.success('模板创建成功并已热加载！');
     }
     dialogVisible.value = false;
     await loadTemplates();
   } catch (err: any) {
-    ElMessage.error(`保存模板失败: ${err.message || err}`);
+    toast.error(`保存模板失败: ${err.message || err}`);
   } finally {
     saving.value = false;
   }
 }
 
-async function handleDelete(tpl: UserParseTemplateVO) {
+function handleDelete(tpl: UserParseTemplateVO) {
+  pendingDeleteTpl.value = tpl;
+  deleteDialogVisible.value = true;
+}
+
+async function confirmDelete() {
+  const tpl = pendingDeleteTpl.value;
+  if (!tpl || deleting.value) return;
+  deleting.value = true;
   try {
-    await ElMessageBox.confirm(`确定要删除模板 "${tpl.commandKey}" 吗？`, '删除确认', {
-      type: 'warning',
-    });
     await ParseTemplateAPI.deleteTemplate(tpl.id);
-    ElMessage.success('模板已删除');
+    toast.success('模板已删除');
     if (selectedTpl.value?.id === tpl.id) {
       selectedTpl.value = null;
     }
+    deleteDialogVisible.value = false;
+    pendingDeleteTpl.value = null;
     await loadTemplates();
-  } catch {
-    // 用户取消删除
+  } catch (err: any) {
+    toast.error(`删除模板失败: ${err.message || err}`);
+  } finally {
+    deleting.value = false;
   }
 }
 
 // 主界面测试：完整传递全部参数
 async function runTest() {
   if (!selectedTpl.value) {
-    ElMessage.warning('请先从左侧选择一个模板');
+    toast.warning('请先从左侧选择一个模板');
     return;
   }
   if (!rawEchoInput.value.trim()) {
-    ElMessage.warning('请粘贴原始 CLI 回显内容');
+    toast.warning('请粘贴原始 CLI 回显内容');
     return;
   }
   testing.value = true;
@@ -561,12 +606,12 @@ async function runTest() {
     });
     testResult.value = res;
     if (!res.success) {
-      ElMessage.error(`解析失败: ${res.error}`);
+      toast.error(`解析失败: ${res.error}`);
     } else {
-      ElMessage.success(`解析成功，生成 ${res.count} 行数据`);
+      toast.success(`解析成功，生成 ${res.count} 行数据`);
     }
   } catch (err: any) {
-    ElMessage.error(`测试执行异常: ${err.message || err}`);
+    toast.error(`测试执行异常: ${err.message || err}`);
   } finally {
     testing.value = false;
   }
@@ -575,7 +620,7 @@ async function runTest() {
 // 弹窗内边改边测
 async function runLiveTest() {
   if (!liveTestInput.value.trim()) {
-    ElMessage.warning('请先输入待测的回显文本');
+    toast.warning('请先输入待测的回显文本');
     return;
   }
   liveTesting.value = true;
@@ -596,9 +641,9 @@ async function runLiveTest() {
     });
     liveTestResult.value = res;
     if (res.success) {
-      ElMessage.success(`自测成功，得到 ${res.count} 行结果`);
+      toast.success(`自测成功，得到 ${res.count} 行结果`);
     } else {
-      ElMessage.warning(`自测失败: ${res.error}`);
+      toast.warning(`自测失败: ${res.error}`);
     }
   } catch (err: any) {
     liveTestResult.value = {

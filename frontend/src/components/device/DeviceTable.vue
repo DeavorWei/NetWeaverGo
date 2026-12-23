@@ -1,328 +1,410 @@
 <template>
-  <div class="bg-bg-panel border border-border rounded-xl shadow-card overflow-hidden flex flex-col">
+  <div class="flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card">
     <!-- 选中提示与批量操作 -->
     <div
       v-if="selectedCount > 0"
-      class="flex items-center justify-between px-5 py-2.5 bg-accent-bg border-b border-accent/20"
+      class="flex items-center justify-between border-b border-primary/20 bg-primary/10 px-5 py-2.5"
     >
       <div class="flex items-center gap-2">
-        <el-icon class="text-accent"><Select /></el-icon>
-        <span class="text-sm text-accent font-medium">
+        <CheckSquare class="size-4 text-primary" />
+        <span class="text-sm font-medium text-primary">
           已选中 <strong>{{ selectedCount }}</strong> 台设备
         </span>
-        <el-button link type="primary" size="small" @click="clearSelection">
+        <Button variant="link" size="sm" @click="clearSelection">
           清空选择
-        </el-button>
+        </Button>
       </div>
       <div class="flex items-center gap-2">
-        <el-button
-          type="warning"
-          size="small"
-          @click="$emit('batch-reset-ssh-key')"
-        >
+        <Button variant="outline" size="sm" @click="$emit('batch-reset-ssh-key')">
           重置主机SSH密钥
-        </el-button>
-        <el-button
-          type="danger"
-          size="small"
-          @click="$emit('batch-delete')"
-        >
+        </Button>
+        <Button variant="destructive" size="sm" @click="$emit('batch-delete')">
           批量删除
-        </el-button>
+        </Button>
       </div>
     </div>
 
     <!-- 表格区域 -->
-    <el-table
-      ref="tableRef"
-      :data="devices"
-      v-loading="loading"
-      row-key="id"
-      class="w-full flex-1"
-      height="calc(100vh - 280px)"
-      @selection-change="handleSelectionChange"
-    >
-      <el-table-column type="selection" width="50" reserve-selection />
-      
-      <el-table-column label="#" width="60">
-        <template #default="scope">
-          <span class="text-text-muted font-mono text-xs">
-            {{ (page - 1) * pageSize + scope.$index + 1 }}
-          </span>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="分组" min-width="120">
-        <template #header>
-          <div class="flex items-center gap-1">
-            分组
-            <BatchEditButton :disabled="selectedCount === 0" @click="$emit('batch-edit', 'group')" />
-          </div>
-        </template>
-        <template #default="{ row }">
-          <span class="text-text-secondary text-xs">{{ row.group || "-" }}</span>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="IP 地址" prop="ip" min-width="140">
-        <template #default="{ row }">
-          <span class="font-mono text-accent font-medium">{{ row.ip }}</span>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="厂商" width="100">
-        <template #default="{ row }">
-          <el-tag v-if="row.vendor" size="small" effect="plain" class="capitalize">
-            {{ row.vendor }}
-          </el-tag>
-          <span v-else class="text-text-muted/50">-</span>
-        </template>
-      </el-table-column>
+    <div class="relative flex-1 overflow-auto" style="max-height: calc(100vh - 280px)">
+      <div
+        v-if="loading"
+        class="absolute inset-0 z-10 flex items-center justify-center bg-background/60 backdrop-blur-[1px]"
+      >
+        <Loader2 class="size-6 animate-spin text-primary" />
+      </div>
 
-      <el-table-column label="款型 / 系列" min-width="140">
-        <template #default="{ row }">
-          <div class="flex flex-col">
-            <span class="text-xs font-medium text-text-primary">{{ row.model || "-" }}</span>
-            <span v-if="row.modelSeries" class="text-[11px] text-text-muted">系列: {{ row.modelSeries }}</span>
-          </div>
-        </template>
-      </el-table-column>
+      <table class="w-full border-collapse text-left text-sm">
+        <thead class="sticky top-0 z-[5] bg-muted/70 text-xs font-medium text-muted-foreground backdrop-blur">
+          <tr class="border-b border-border">
+            <th class="w-12 px-3 py-2.5">
+              <Checkbox
+                :model-value="headerCheckState"
+                aria-label="全选当前页"
+                @update:model-value="toggleAllCurrentPage"
+              />
+            </th>
+            <th class="w-14 px-2 py-2.5">#</th>
+            <th class="min-w-[120px] px-3 py-2.5">
+              <div class="flex items-center gap-1">
+                <span>分组</span>
+                <button
+                  type="button"
+                  :disabled="selectedCount === 0"
+                  :title="selectedCount === 0 ? '请先勾选设备' : '批量修改'"
+                  :class="batchBtnClass"
+                  @click="$emit('batch-edit', 'group')"
+                >
+                  <Pencil class="size-3.5" />
+                </button>
+              </div>
+            </th>
+            <th class="min-w-[140px] px-3 py-2.5">IP 地址</th>
+            <th class="w-24 px-3 py-2.5">厂商</th>
+            <th class="min-w-[140px] px-3 py-2.5">款型 / 系列</th>
+            <th class="min-w-[160px] px-3 py-2.5">版本 / 补丁</th>
+            <th class="w-24 px-3 py-2.5">
+              <div class="flex items-center gap-1">
+                <span>协议</span>
+                <button
+                  type="button"
+                  :disabled="selectedCount === 0"
+                  :title="selectedCount === 0 ? '请先勾选设备' : '批量修改'"
+                  :class="batchBtnClass"
+                  @click="$emit('batch-edit', 'protocol')"
+                >
+                  <Pencil class="size-3.5" />
+                </button>
+              </div>
+            </th>
+            <th class="w-24 px-3 py-2.5">
+              <div class="flex items-center gap-1">
+                <span>端口</span>
+                <button
+                  type="button"
+                  :disabled="selectedCount === 0"
+                  :title="selectedCount === 0 ? '请先勾选设备' : '批量修改'"
+                  :class="batchBtnClass"
+                  @click="$emit('batch-edit', 'port')"
+                >
+                  <Pencil class="size-3.5" />
+                </button>
+              </div>
+            </th>
+            <th class="min-w-[120px] px-3 py-2.5">
+              <div class="flex items-center gap-1">
+                <span>用户名</span>
+                <button
+                  type="button"
+                  :disabled="selectedCount === 0"
+                  :title="selectedCount === 0 ? '请先勾选设备' : '批量修改'"
+                  :class="batchBtnClass"
+                  @click="$emit('batch-edit', 'username')"
+                >
+                  <Pencil class="size-3.5" />
+                </button>
+              </div>
+            </th>
+            <th class="w-24 px-3 py-2.5">
+              <div class="flex items-center gap-1">
+                <span>密码</span>
+                <button
+                  type="button"
+                  :disabled="selectedCount === 0"
+                  :title="selectedCount === 0 ? '请先勾选设备' : '批量修改'"
+                  :class="batchBtnClass"
+                  @click="$emit('batch-edit', 'password')"
+                >
+                  <Pencil class="size-3.5" />
+                </button>
+              </div>
+            </th>
+            <th class="min-w-[150px] px-3 py-2.5">
+              <div class="flex items-center gap-1">
+                <span>Tag</span>
+                <button
+                  type="button"
+                  :disabled="selectedCount === 0"
+                  :title="selectedCount === 0 ? '请先勾选设备' : '批量修改'"
+                  :class="batchBtnClass"
+                  @click="$emit('batch-edit', 'tag')"
+                >
+                  <Pencil class="size-3.5" />
+                </button>
+              </div>
+            </th>
+            <th class="sticky right-0 w-40 bg-muted/90 px-3 py-2.5 text-center backdrop-blur">操作</th>
+          </tr>
+        </thead>
+        <tbody v-if="devices.length > 0" class="divide-y divide-border">
+          <tr
+            v-for="(row, index) in devices"
+            :key="row.id"
+            class="transition-colors hover:bg-muted/40"
+          >
+            <td class="px-3 py-2">
+              <Checkbox
+                :model-value="selectedIds.has(row.id)"
+                :aria-label="`选择 ${row.ip}`"
+                @update:model-value="toggleRow(row.id, Boolean($event))"
+              />
+            </td>
+            <td class="px-2 py-2 font-mono text-xs text-muted-foreground">
+              {{ (page - 1) * pageSize + index + 1 }}
+            </td>
+            <td class="px-3 py-2 text-xs text-muted-foreground">
+              {{ row.group || '-' }}
+            </td>
+            <td class="px-3 py-2 font-mono font-medium text-primary">
+              {{ row.ip }}
+            </td>
+            <td class="px-3 py-2">
+              <Badge v-if="row.vendor" variant="outline" size="sm" class="capitalize">
+                {{ row.vendor }}
+              </Badge>
+              <span v-else class="text-muted-foreground/50">-</span>
+            </td>
+            <td class="px-3 py-2">
+              <div class="flex flex-col">
+                <span class="text-xs font-medium text-foreground">{{ row.model || '-' }}</span>
+                <span v-if="row.modelSeries" class="text-[11px] text-muted-foreground">
+                  系列: {{ row.modelSeries }}
+                </span>
+              </div>
+            </td>
+            <td class="px-3 py-2">
+              <div class="flex flex-col">
+                <span class="text-xs text-muted-foreground">{{ row.version || '-' }}</span>
+                <span v-if="row.patchVersion" class="font-mono text-[11px] text-primary">
+                  补丁: {{ row.patchVersion }}
+                </span>
+              </div>
+            </td>
+            <td class="px-3 py-2">
+              <Badge :variant="getProtocolBadgeVariant(row.protocol)" size="sm">
+                {{ row.protocol }}
+              </Badge>
+            </td>
+            <td class="px-3 py-2 font-mono text-xs text-muted-foreground">
+              {{ row.port }}
+            </td>
+            <td class="px-3 py-2 text-xs text-muted-foreground">
+              {{ row.username || '-' }}
+            </td>
+            <td class="px-3 py-2 font-mono text-xs tracking-widest text-muted-foreground">-</td>
+            <td class="px-3 py-2">
+              <div class="flex flex-wrap gap-1">
+                <Badge v-for="tag in row.tags" :key="tag" variant="secondary" size="sm">
+                  {{ tag }}
+                </Badge>
+                <span v-if="!row.tags || row.tags.length === 0" class="text-muted-foreground/50">-</span>
+              </div>
+            </td>
+            <td class="sticky right-0 bg-card/95 px-3 py-2 backdrop-blur">
+              <div class="flex items-center justify-center gap-1">
+                <Tooltip content="发起巡检">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-7 text-warning hover:text-warning"
+                    @click="goToInspection(row.ip)"
+                  >
+                    <ClipboardCheck class="size-4" />
+                  </Button>
+                </Tooltip>
+                <Tooltip content="查看硬件清单">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-7 text-success hover:text-success"
+                    @click="goToHardware(row.ip)"
+                  >
+                    <Cpu class="size-4" />
+                  </Button>
+                </Tooltip>
+                <Tooltip content="编辑">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-7 text-primary hover:text-primary"
+                    @click="$emit('edit', row)"
+                  >
+                    <Pencil class="size-4" />
+                  </Button>
+                </Tooltip>
+                <Tooltip content="删除">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-7 text-destructive hover:text-destructive"
+                    @click="$emit('delete', row)"
+                  >
+                    <Trash2 class="size-4" />
+                  </Button>
+                </Tooltip>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
 
-      <el-table-column label="版本 / 补丁" min-width="160">
-        <template #default="{ row }">
-          <div class="flex flex-col">
-            <span class="text-xs text-text-secondary">{{ row.version || "-" }}</span>
-            <span v-if="row.patchVersion" class="text-[11px] text-accent font-mono">补丁: {{ row.patchVersion }}</span>
-          </div>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="协议" width="100">
-        <template #header>
-          <div class="flex items-center gap-1">
-            协议
-            <BatchEditButton :disabled="selectedCount === 0" @click="$emit('batch-edit', 'protocol')" />
-          </div>
-        </template>
-        <template #default="{ row }">
-          <el-tag size="small" :type="getProtocolTagType(row.protocol)" effect="light">
-            {{ row.protocol }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="端口" width="100">
-        <template #header>
-          <div class="flex items-center gap-1">
-            端口
-            <BatchEditButton :disabled="selectedCount === 0" @click="$emit('batch-edit', 'port')" />
-          </div>
-        </template>
-        <template #default="{ row }">
-          <span class="text-text-secondary font-mono">{{ row.port }}</span>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="用户名" min-width="120">
-        <template #header>
-          <div class="flex items-center gap-1">
-            用户名
-            <BatchEditButton :disabled="selectedCount === 0" @click="$emit('batch-edit', 'username')" />
-          </div>
-        </template>
-        <template #default="{ row }">
-          <span class="text-text-secondary">{{ row.username || "-" }}</span>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="密码" width="100">
-        <template #header>
-          <div class="flex items-center gap-1">
-            密码
-            <BatchEditButton :disabled="selectedCount === 0" @click="$emit('batch-edit', 'password')" />
-          </div>
-        </template>
-        <template #default>
-          <span class="font-mono text-text-muted tracking-widest text-xs">-</span>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="Tag" min-width="150">
-        <template #header>
-          <div class="flex items-center gap-1">
-            Tag
-            <BatchEditButton :disabled="selectedCount === 0" @click="$emit('batch-edit', 'tag')" />
-          </div>
-        </template>
-        <template #default="{ row }">
-          <div class="flex flex-wrap gap-1">
-            <el-tag
-              v-for="tag in row.tags"
-              :key="tag"
-              size="small"
-              type="info"
-              effect="plain"
-            >
-              {{ tag }}
-            </el-tag>
-            <span v-if="!row.tags || row.tags.length === 0" class="text-text-muted/50">-</span>
-          </div>
-        </template>
-      </el-table-column>
-      
-      <el-table-column label="操作" width="170" align="center" fixed="right">
-        <template #default="{ row }">
-          <div class="flex items-center justify-center gap-2">
-            <el-button link type="warning" :icon="DocumentChecked" @click="goToInspection(row.ip)" title="发起巡检" />
-            <el-button link type="success" :icon="Cpu" @click="goToHardware(row.ip)" title="查看硬件清单" />
-            <el-button link type="primary" :icon="Edit" @click="$emit('edit', row)" title="编辑" />
-            <el-button link type="danger" :icon="Delete" @click="$emit('delete', row)" title="删除" />
-          </div>
-        </template>
-      </el-table-column>
-      
-      <template #empty>
-        <el-empty description="暂无设备数据" />
-      </template>
-    </el-table>
+      <div v-if="!loading && devices.length === 0" class="py-12">
+        <EmptyState title="暂无设备数据" description="可点击上方按钮新增或批量导入设备资产" />
+      </div>
+    </div>
 
     <!-- 分页 -->
-    <div class="flex items-center justify-between px-5 py-3 border-t border-border bg-bg-panel">
-      <el-pagination
-        v-model:current-page="currentPage"
-        v-model:page-size="currentPageSize"
-        :total="total"
-        :page-sizes="[10, 20, 50, 100]"
-        layout="total, sizes, prev, pager, next, jumper"
-        @size-change="handleSizeChange"
-        @current-change="handleCurrentChange"
-      />
+    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-card px-5 py-3 text-xs text-muted-foreground">
+      <div class="flex items-center gap-3">
+        <span>共 {{ total }} 条</span>
+        <div class="flex items-center gap-1.5">
+          <span>每页</span>
+          <Select
+            :model-value="pageSize"
+            :options="pageSizeOptions"
+            size="sm"
+            class="w-20"
+            @update:model-value="handleSizeChange(Number($event))"
+          />
+          <span>条</span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="page <= 1"
+          @click="handleCurrentChange(page - 1)"
+        >
+          <ChevronLeft class="size-3.5" />
+          上一页
+        </Button>
+        <span class="px-2 font-mono text-foreground">
+          {{ page }} / {{ totalPages }}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="page >= totalPages"
+          @click="handleCurrentChange(page + 1)"
+        >
+          下一页
+          <ChevronRight class="size-3.5" />
+        </Button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { Edit, Delete, Select, Cpu, DocumentChecked } from '@element-plus/icons-vue'
-import type { DeviceAsset } from "@/services/api"
-import type { TableInstance } from 'element-plus'
-
-const router = useRouter()
-function goToHardware(ip: string) {
-  router.push(`/hardware-inventory?ip=${ip}`)
-}
-function goToInspection(ip: string) {
-  router.push(`/inspection?ip=${ip}`)
-}
+import {
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardCheck,
+  Cpu,
+  Loader2,
+  Pencil,
+  Trash2,
+} from '@lucide/vue'
+import { Badge, Button, Checkbox, EmptyState, Select, Tooltip } from '@/shared/components/ui'
+import type { DeviceAsset } from '@/services/api'
 
 interface Props {
-  devices: DeviceAsset[];
-  loading: boolean;
-  selectedIds: Set<number>;
-  selectedCount: number;
-  page: number;
-  total: number;
-  pageSize: number;
+  devices: DeviceAsset[]
+  loading: boolean
+  selectedIds: Set<number>
+  selectedCount: number
+  page: number
+  total: number
+  pageSize: number
 }
 
 const props = defineProps<Props>()
 
-interface Emits {
-  (e: "update-selection", ids: number[]): void;
-  (e: "edit", device: DeviceAsset): void;
-  (e: "delete", device: DeviceAsset): void;
-  (e: "batch-edit", field: string): void;
-  (e: "batch-reset-ssh-key"): void;
-  (e: "batch-delete"): void;
-  (e: "page-change", page: number): void;
-  (e: "size-change", size: number): void;
-}
+const emit = defineEmits<{
+  'update-selection': [ids: number[]]
+  edit: [device: DeviceAsset]
+  delete: [device: DeviceAsset]
+  'batch-edit': [field: string]
+  'batch-reset-ssh-key': []
+  'batch-delete': []
+  'page-change': [page: number]
+  'size-change': [size: number]
+}>()
 
-const emit = defineEmits<Emits>()
+const router = useRouter()
 
-const tableRef = ref<TableInstance>()
-const currentPage = ref(props.page)
-const currentPageSize = ref(props.pageSize)
+const pageSizeOptions = [
+  { label: '10', value: 10 },
+  { label: '20', value: 20 },
+  { label: '50', value: 50 },
+  { label: '100', value: 100 },
+]
 
-watch(() => props.page, (val) => {
-  currentPage.value = val
+const totalPages = computed(() => Math.max(1, Math.ceil(props.total / Math.max(1, props.pageSize))))
+
+const batchBtnClass = computed(() =>
+  props.selectedCount === 0
+    ? 'ml-1 inline-flex cursor-not-allowed items-center justify-center rounded p-0.5 text-muted-foreground/40'
+    : 'ml-1 inline-flex cursor-pointer items-center justify-center rounded p-0.5 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary',
+)
+
+const headerCheckState = computed<boolean | 'indeterminate'>(() => {
+  if (props.devices.length === 0) return false
+  const selectedOnPage = props.devices.filter((d) => props.selectedIds.has(d.id)).length
+  if (selectedOnPage === 0) return false
+  if (selectedOnPage === props.devices.length) return true
+  return 'indeterminate'
 })
 
-watch(() => props.pageSize, (val) => {
-  currentPageSize.value = val
-})
+function toggleRow(id: number, checked: boolean): void {
+  const next = new Set(props.selectedIds)
+  if (checked) next.add(id)
+  else next.delete(id)
+  emit('update-selection', Array.from(next))
+}
 
-// 当外部传来 selectedIds 清空等操作时，同步给 el-table
-watch(() => props.selectedIds, (newVal) => {
-  if (newVal.size === 0 && tableRef.value) {
-    tableRef.value.clearSelection()
+function toggleAllCurrentPage(checked: boolean | 'indeterminate'): void {
+  const next = new Set(props.selectedIds)
+  const shouldSelect = checked === true
+  for (const device of props.devices) {
+    if (shouldSelect) next.add(device.id)
+    else next.delete(device.id)
   }
-}, { deep: true })
-
-function handleSelectionChange(val: DeviceAsset[]) {
-  const ids = val.map(v => v.id)
-  emit("update-selection", ids)
+  emit('update-selection', Array.from(next))
 }
 
-function clearSelection() {
-  if (tableRef.value) {
-    tableRef.value.clearSelection()
+function clearSelection(): void {
+  emit('update-selection', [])
+}
+
+function handleCurrentChange(val: number): void {
+  if (val >= 1 && val <= totalPages.value) {
+    emit('page-change', val)
   }
 }
 
-function handleCurrentChange(val: number) {
-  emit("page-change", val)
+function handleSizeChange(val: number): void {
+  emit('size-change', val)
 }
 
-function handleSizeChange(val: number) {
-  emit("size-change", val)
+function goToHardware(ip: string): void {
+  router.push(`/hardware-inventory?ip=${ip}`)
 }
 
-function getProtocolTagType(protocol: string) {
-  const map: Record<string, string> = {
-    SSH: "success",
-    SNMP: "info",
-    TELNET: "warning"
+function goToInspection(ip: string): void {
+  router.push(`/inspection?ip=${ip}`)
+}
+
+function getProtocolBadgeVariant(protocol: string): 'success' | 'info' | 'warning' {
+  const map: Record<string, 'success' | 'info' | 'warning'> = {
+    SSH: 'success',
+    SNMP: 'info',
+    TELNET: 'warning',
   }
-  return map[protocol] || "info"
+  return map[protocol] ?? 'info'
 }
-</script>
-
-<script lang="ts">
-import { defineComponent, h } from "vue";
-import { ElIcon } from 'element-plus';
-import { EditPen as EditPenIcon } from '@element-plus/icons-vue';
-
-const BatchEditButton = defineComponent({
-  props: {
-    disabled: { type: Boolean, default: false },
-  },
-  emits: ["click"],
-  setup(props, { emit }) {
-    return () =>
-      h(
-        "button",
-        {
-          onClick: () => {
-            if (!props.disabled) emit("click");
-          },
-          class: [
-            "ml-1 p-0.5 inline-flex items-center justify-center transition-colors rounded",
-            props.disabled
-              ? "text-text-muted/40 cursor-not-allowed"
-              : "text-text-muted hover:text-accent hover:bg-accent/10 cursor-pointer",
-          ],
-          title: props.disabled ? "请先勾选设备" : "批量修改",
-        },
-        [
-          h(ElIcon, { size: 14 }, { default: () => h(EditPenIcon) })
-        ]
-      );
-  },
-});
-
-export default {
-  components: { BatchEditButton },
-};
 </script>

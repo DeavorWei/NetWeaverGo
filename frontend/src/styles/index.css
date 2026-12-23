@@ -20,9 +20,6 @@
 /* 第三层：基础重置样式 (Base Reset) */
 @import "./foundation/_reset.css";
 
-/* 第四层：组件样式 (Component Styles) */
-@import "./components/_element-plus.css";
-
 /* 第五层：工具类 (Utility Classes) */
 @import "./utilities/_index.css";
 
@@ -50,6 +47,24 @@
    变量的实际值在 themes/_variables.css 的 :root 中定义
    ============================================ */
 @theme {
+  /* shadcn-vue semantic colors */
+  --color-background: var(--color-bg-primary);
+  --color-foreground: var(--color-text-primary);
+  --color-card: var(--color-bg-tertiary);
+  --color-card-foreground: var(--color-text-primary);
+  --color-popover: var(--color-bg-secondary);
+  --color-popover-foreground: var(--color-text-primary);
+  --color-primary: var(--color-accent-primary);
+  --color-primary-foreground: var(--color-text-inverse);
+  --color-secondary: var(--color-bg-secondary);
+  --color-secondary-foreground: var(--color-text-primary);
+  --color-muted: var(--color-bg-tertiary);
+  --color-muted-foreground: var(--color-text-muted);
+  --color-destructive: var(--color-error);
+  --color-destructive-foreground: var(--color-text-inverse);
+  --color-input: var(--color-border-default);
+  --color-ring: var(--color-border-focus);
+
   /* 背景色 */
   --color-bg-primary: var(--color-bg-primary);
   --color-bg-secondary: var(--color-bg-secondary);

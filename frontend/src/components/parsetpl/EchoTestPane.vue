@@ -4,13 +4,14 @@
       <div class="flex items-center gap-2">
         <span class="font-medium text-sm text-text-primary">回显测试面板 (Echo Test Pane)</span>
         <span v-if="selectedTpl" class="text-xs text-text-muted">
-          当前载入: <span class="font-mono text-blue-400">{{ selectedTpl.commandKey }}</span>
+          当前载入: <Badge size="sm" class="font-mono">{{ selectedTpl.commandKey }}</Badge>
           ({{ selectedTpl.engine }})
         </span>
       </div>
-      <el-button type="success" size="small" :loading="testing" @click="$emit('run', raw)">
-        ▶ 运行解析测试
-      </el-button>
+      <Button variant="default" size="sm" :loading="testing" :disabled="testing" @click="$emit('run', raw)">
+        <Play :size="14" aria-hidden="true" />
+        运行解析测试
+      </Button>
     </div>
 
     <div class="grid grid-rows-2 gap-3 flex-1 min-h-0 mt-3">
@@ -19,33 +20,39 @@
           <span>原始 CLI 回显文本 (Raw Echo)</span>
           <span class="text-text-muted/60 text-[11px]">粘贴设备真实回显进行验证</span>
         </div>
-        <textarea
+        <Textarea
           v-model="raw"
-          class="flex-1 w-full bg-bg-primary text-text-primary p-2.5 rounded border border-border font-mono text-xs focus:outline-none focus:border-blue-500 resize-none"
+          class="flex-1 min-h-0 w-full resize-none font-mono text-xs"
           placeholder="在此粘贴设备的命令原始回显文本，例如 display device、display interface 等..."
-        ></textarea>
+        />
       </div>
 
       <div class="flex flex-col min-h-0 border border-border rounded bg-bg-primary p-3">
         <div class="flex items-center justify-between pb-2 border-b border-border/50 text-xs">
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-3">
             <span class="font-medium text-text-primary">
               解析结果
-              <span v-if="result && result.success" class="text-blue-400 font-mono">
+              <Badge v-if="result && result.success" size="sm" class="font-mono">
                 ({{ result.count }} 行)
-              </span>
+              </Badge>
             </span>
-            <el-radio-group :model-value="viewMode" @update:model-value="$emit('update:viewMode', $event)" size="small">
-              <el-radio-button label="table">📊 表格</el-radio-button>
-              <el-radio-button label="tree">🌲 树状</el-radio-button>
-              <el-radio-button label="json">📄 JSON</el-radio-button>
-              <el-radio-button label="highlight">🎯 高亮</el-radio-button>
-            </el-radio-group>
+            <div role="group" aria-label="解析结果视图" class="flex flex-wrap items-center gap-1">
+              <Button
+                v-for="mode in viewModes"
+                :key="mode.value"
+                :variant="viewMode === mode.value ? 'default' : 'ghost'"
+                size="sm"
+                :aria-pressed="viewMode === mode.value"
+                @click="viewMode !== mode.value && $emit('update:viewMode', mode.value)"
+              >
+                <component :is="mode.icon" :size="14" aria-hidden="true" />
+                {{ mode.label }}
+              </Button>
+            </div>
           </div>
-          <span v-if="result?.error" class="text-rose-400 truncate max-w-sm text-xs" :title="result.error">
-            ⚠ {{ result.error }}
-          </span>
         </div>
+
+        <Alert v-if="result?.error" variant="destructive" :title="result.error" class="mt-2 shrink-0" />
 
         <div class="flex-1 overflow-auto mt-2">
           <!-- 表格视图 -->
@@ -68,47 +75,52 @@
 
           <!-- 树状折叠视图 -->
           <div v-else-if="viewMode === 'tree' && result && result.results.length > 0" class="space-y-2 p-1">
-            <el-collapse>
-              <el-collapse-item v-for="(row, idx) in result.results" :key="idx" :name="idx">
-                <template #title>
-                  <div class="flex items-center gap-2 font-mono text-xs">
-                    <span class="px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-400 font-bold">#{{ idx + 1 }}</span>
-                    <span class="text-text-primary font-medium">{{ rowPrimarySummary(row) }}</span>
-                    <span class="text-text-muted text-[11px]">({{ Object.keys(row).length }} 字段)</span>
-                  </div>
-                </template>
+            <Card v-for="(row, idx) in result.results" :key="idx" :padded="false" class="overflow-hidden">
+              <details class="group">
+                <summary class="flex cursor-pointer list-none items-center gap-2 p-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border [&::-webkit-details-marker]:hidden">
+                  <ChevronRight :size="14" class="shrink-0 text-text-muted transition-transform group-open:rotate-90" aria-hidden="true" />
+                  <Badge size="sm" class="font-bold">#{{ idx + 1 }}</Badge>
+                  <span class="text-text-primary font-medium">{{ rowPrimarySummary(row) }}</span>
+                  <span class="text-text-muted text-[11px]">({{ Object.keys(row).length }} 字段)</span>
+                </summary>
                 <div class="grid grid-cols-2 gap-2 p-2 bg-bg-secondary/40 rounded text-xs font-mono">
                   <div v-for="(val, key) in row" :key="key" class="flex items-center justify-between border-b border-border/20 py-1">
                     <span class="text-text-muted">{{ key }}:</span>
-                    <span class="text-emerald-400 font-semibold">{{ val || '-' }}</span>
+                    <span class="text-text-primary font-semibold">{{ val || '-' }}</span>
                   </div>
                 </div>
-              </el-collapse-item>
-            </el-collapse>
+              </details>
+            </Card>
           </div>
 
           <!-- JSON 格式化视图 -->
           <pre
             v-else-if="viewMode === 'json' && result && result.results.length > 0"
-            class="h-full bg-bg-secondary/60 p-3 rounded text-xs font-mono overflow-auto text-emerald-400 select-text"
+            class="h-full bg-bg-secondary/60 p-3 rounded text-xs font-mono overflow-auto text-text-primary select-text"
           >{{ JSON.stringify(result.results, null, 2) }}</pre>
 
           <!-- 匹配高亮视图 -->
           <div v-else-if="viewMode === 'highlight'" class="text-xs font-mono">
-            <div v-if="!result || !result.matches || result.matches.length === 0" class="text-text-muted py-8 text-center">
-              当前模板未产出命中区间（regex/aggregate 引擎或无匹配）。
-            </div>
+            <EmptyState
+              v-if="!result || !result.matches || result.matches.length === 0"
+              title="暂无匹配区间"
+              description="当前模板未产出命中区间（regex/aggregate 引擎或无匹配）。"
+              class="py-8"
+            />
             <pre v-else class="whitespace-pre-wrap break-all leading-relaxed"><span
                 v-for="(seg, i) in highlightSegments"
                 :key="i"
-                :class="seg.hit ? 'bg-emerald-500/30 text-emerald-300 rounded px-0.5' : 'text-text-secondary'"
+                :class="seg.hit ? 'bg-bg-hover text-text-primary rounded px-0.5 font-semibold ring-1 ring-border' : 'text-text-secondary'"
               >{{ seg.text }}</span></pre>
           </div>
 
           <!-- 空状态 -->
-          <div v-else-if="!testing && (!result || result.results.length === 0)" class="h-full flex items-center justify-center text-xs text-text-muted">
-            点击上方"运行解析测试"查看解析结果。
-          </div>
+          <EmptyState
+            v-else-if="!testing && (!result || result.results.length === 0)"
+            title="暂无解析结果"
+            description="点击上方&quot;运行解析测试&quot;查看解析结果。"
+            class="h-full"
+          />
         </div>
       </div>
     </div>
@@ -117,6 +129,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { ChevronRight, FileJson, Highlighter, ListTree, Play, Table2 } from '@lucide/vue'
+import { Alert, Badge, Button, Card, EmptyState, Textarea } from '@/shared/components/ui'
 import type { UserParseTemplateVO, TestParseTemplateResult } from '@/services/parseTemplateApi'
 
 const props = defineProps<{
@@ -134,6 +148,13 @@ defineEmits<{
 
 const raw = defineModel<string>('raw', { default: '' })
 
+const viewModes = [
+  { value: 'table', label: '表格', icon: Table2 },
+  { value: 'tree', label: '树状', icon: ListTree },
+  { value: 'json', label: 'JSON', icon: FileJson },
+  { value: 'highlight', label: '高亮', icon: Highlighter },
+] as const
+
 const highlightSegments = computed(() => {
   const text = raw.value
   const matches = props.result?.matches ?? []
@@ -150,7 +171,7 @@ const highlightSegments = computed(() => {
   return segs
 })
 
-function rowPrimarySummary(row: Record<string, any>): string {
+function rowPrimarySummary(row: Record<string, unknown>) {
   const keys = Object.keys(row)
   const first = keys[0]
   if (!first) return '(空)'

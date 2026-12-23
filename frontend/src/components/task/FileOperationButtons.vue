@@ -2,60 +2,38 @@
   <div class="inline-flex items-center gap-1.5">
     <template v-if="hasFile">
       <!-- 打开文件按钮 -->
-      <button
-        class="btn-file"
-        :class="{
-          'btn-file-sm': size === 'small',
-          'btn-file-lg': size === 'large',
-        }"
-        :title="`打开${fileTypeText}`"
-        @click="handleOpenFile"
-        :disabled="!exists"
-      >
-        <svg
-          viewBox="0 0 24 24"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <path
-            d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"
-          ></path>
-          <polyline points="15 3 21 3 21 9"></polyline>
-          <line x1="10" y1="14" x2="21" y2="3"></line>
-        </svg>
-        <span v-if="showText">打开</span>
-      </button>
+      <Tooltip :content="`打开${fileTypeText}`">
+        <span class="inline-flex">
+          <Button
+            variant="ghost"
+            :size="buttonSize"
+            class="gap-1.5"
+            :aria-label="`打开${fileTypeText}`"
+            :disabled="!exists"
+            @click="handleOpenFile"
+          >
+            <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+            <span v-if="showText">打开</span>
+          </Button>
+        </span>
+      </Tooltip>
 
       <!-- 打开文件夹按钮 -->
-      <button
-        class="btn-file"
-        :class="{
-          'btn-file-sm': size === 'small',
-          'btn-file-lg': size === 'large',
-        }"
-        :title="`打开${fileTypeText}所在文件夹`"
-        @click="handleOpenFolder"
-        :disabled="!exists"
-      >
-        <svg
-          viewBox="0 0 24 24"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <path
-            d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
-          ></path>
-          <line x1="12" y1="11" x2="12" y2="17"></line>
-          <line x1="9" y1="14" x2="15" y2="14"></line>
-        </svg>
-        <span v-if="showText">文件夹</span>
-      </button>
+      <Tooltip :content="`打开${fileTypeText}所在文件夹`">
+        <span class="inline-flex">
+          <Button
+            variant="ghost"
+            :size="buttonSize"
+            class="gap-1.5"
+            :aria-label="`打开${fileTypeText}所在文件夹`"
+            :disabled="!exists"
+            @click="handleOpenFolder"
+          >
+            <FolderOpen class="size-3.5 shrink-0" aria-hidden="true" />
+            <span v-if="showText">文件夹</span>
+          </Button>
+        </span>
+      </Tooltip>
     </template>
 
     <!-- 文件不存在提示 -->
@@ -72,8 +50,10 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
+import { ExternalLink, FolderOpen } from "@lucide/vue";
+import { Button, Tooltip } from "@/shared/components/ui";
+import { toast } from "@/shared/composables/useToast";
 import { ExecutionHistoryAPI } from "../../services/api";
-import { ElMessage } from "element-plus";
 import type { FileType } from "../../types/executionHistory";
 
 const props = defineProps<{
@@ -85,6 +65,12 @@ const props = defineProps<{
   size?: "small" | "medium" | "large";
   showText?: boolean;
 }>();
+
+const buttonSize = computed(() => {
+  if (props.size === "small") return "sm";
+  if (props.size === "large") return "lg";
+  return undefined;
+});
 
 const fileTypeText = computed(() => {
   const textMap: Record<string, string> = {
@@ -107,10 +93,10 @@ const handleOpenFile = async () => {
     });
 
     if (result && !result.success) {
-      ElMessage.error(result.message || "打开文件失败");
+      toast.error(result.message || "打开文件失败");
     }
-  } catch (error) {
-    ElMessage.error(`打开${fileTypeText.value}失败: ${error}`);
+  } catch (error: unknown) {
+    toast.error(`打开${fileTypeText.value}失败: ${String(error)}`);
   }
 };
 
@@ -124,16 +110,10 @@ const handleOpenFolder = async () => {
     });
 
     if (result && !result.success) {
-      ElMessage.error(result.message || "打开文件夹失败");
+      toast.error(result.message || "打开文件夹失败");
     }
-  } catch (error) {
-    ElMessage.error(`打开文件夹失败: ${error}`);
+  } catch (error: unknown) {
+    toast.error(`打开文件夹失败: ${String(error)}`);
   }
 };
 </script>
-
-<style scoped lang="postcss">
-@reference "../../styles/index.css";
-
-/* 组件已完全使用 index.css 中的类，无需额外样式 */
-</style>

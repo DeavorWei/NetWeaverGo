@@ -3,6 +3,7 @@
  * @description 提供类型安全的 API 调用包装和错误处理
  */
 
+import { toast } from '@/shared/composables/useToast'
 import { getLogger } from './logger'
 
 /** 错误处理选项 */
@@ -105,10 +106,7 @@ export async function safeCall<T>(
     getLogger().error(errorMessage, 'API', errorObj)
     
     if (showToast) {
-      // 动态导入 Toast 服务避免循环依赖
-      import('element-plus').then(({ ElMessage }) => {
-        ElMessage.error(errorMessage)
-      })
+      toast.error(errorMessage)
     }
     
     if (onError) {

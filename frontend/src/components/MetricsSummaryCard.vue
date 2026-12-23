@@ -1,11 +1,12 @@
 <template>
-  <el-card v-if="parsed" shadow="never" :body-style="{ padding: '16px' }">
+  <Card v-if="parsed">
     <template #header>
-      <div class="flex items-center justify-between">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="text-sm font-semibold text-text-primary">本次运行指标</span>
-        <span class="text-xs text-text-muted">
-          计数器 {{ counterEntries.length }} 项 / 标签 {{ labelEntries.length }} 组
-        </span>
+        <div class="flex flex-wrap items-center gap-2">
+          <Badge variant="secondary" size="sm">计数器 {{ counterEntries.length }} 项</Badge>
+          <Badge variant="outline" size="sm">标签 {{ labelEntries.length }} 组</Badge>
+        </div>
       </div>
     </template>
 
@@ -39,11 +40,12 @@
         </div>
       </div>
     </div>
-  </el-card>
+  </Card>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Badge, Card } from '@/shared/components/ui'
 import { parseMetrics, metricLabel } from '@/utils/metrics'
 
 const props = defineProps<{ metricsJson?: string | null }>()

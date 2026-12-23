@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { Link2, X } from "@lucide/vue";
+import { Alert, Badge, Button, Dialog, Input } from "@/shared/components/ui";
+import { toast } from "@/shared/composables/useToast";
 import { TaskGroupAPI, DeviceAPI } from "../../services/api";
-import { getLogger } from '@/utils/logger'
-import { ElMessage } from 'element-plus'
+import { getLogger } from "@/utils/logger";
 
-const logger = getLogger()
+const logger = getLogger();
 
 const props = defineProps<{
   show: boolean;
@@ -17,6 +19,11 @@ const emit = defineEmits<{
   close: [];
   success: [message: string, count: number];
 }>();
+
+const dialogOpen = computed({
+  get: () => props.show,
+  set: () => emit("close"),
+});
 
 const saving = ref(false);
 const name = ref("");
@@ -57,19 +64,21 @@ const removeTag = (index: number) => {
 const executeSend = async () => {
   if (saving.value) return;
   if (!name.value.trim()) {
-    ElMessage.warning("请输入任务名称");
+    toast.warning("请输入任务名称");
     return;
   }
   if (props.bindingPreview.length === 0) {
-    ElMessage.warning("没有可发送的绑定配置");
+    toast.warning("没有可发送的绑定配置");
     return;
   }
 
   saving.value = true;
   try {
     // 获取设备映射
-    const devices = await DeviceAPI.listDevices();
-    const deviceMap = new Map(devices.map((d: any) => [d.ip, d.id]));
+    const devices: { ip: string; id: number }[] = await DeviceAPI.listDevices();
+    const deviceMap = new Map(
+      devices.map((device) => [device.ip, device.id] as const),
+    );
 
     const items = props.bindingPreview.map(
       (b: { ip: string; commands: string }) => {
@@ -83,7 +92,7 @@ const executeSend = async () => {
             .split("\n")
             .map((l: string) => l.trim())
             .filter((l: string) => l !== ""),
-          deviceIDs: [deviceID as number],
+          deviceIDs: [deviceID],
         };
       },
     );
@@ -124,9 +133,13 @@ const executeSend = async () => {
       props.bindingPreview.length,
     );
     emit("close");
-  } catch (err: any) {
-    logger.error("发送到任务执行失败", 'SendTaskModal', err);
-    ElMessage.error("发送失败: " + (err.message || err));
+  } catch (err: unknown) {
+    logger.error("发送到任务执行失败", "SendTaskModal", err);
+    const errorMessage =
+      typeof err === "object" && err !== null && "message" in err
+        ? err.message || err
+        : err;
+    toast.error("发送失败: " + errorMessage);
   } finally {
     saving.value = false;
   }
@@ -137,170 +150,105 @@ defineExpose({ resetForm });
 </script>
 
 <template>
-  <el-dialog
-    :model-value="show"
-    @update:model-value="$emit('close')"
+  <Dialog
+    v-model:open="dialogOpen"
     title="发送到任务执行"
-    width="800px"
-    class="custom-dialog"
-    destroy-on-close
+    size="xl"
   >
     <div class="space-y-5">
-
-          <!-- 无效 IP 警告 -->
-          <div
-            v-if="hasInvalidIP"
-            class="flex items-start gap-3 p-4 rounded-xl bg-error/10 border border-error/30"
+      <!-- 无效 IP 警告 -->
+      <Alert
+        v-if="hasInvalidIP"
+        variant="destructive"
+        title="检测到无效 IP 地址"
+      >
+        <p class="text-xs text-text-muted">
+          以下 IP 格式无效，将被过滤：{{ invalidIPs.slice(0, 3).join(", ")
+          }}{{ invalidIPs.length > 3 ? ` 等 ${invalidIPs.length} 个` : "" }}
+        </p>
+      </Alert>
+      <!-- 名称 -->
+      <div class="space-y-1.5">
+        <label class="text-sm font-medium text-text-primary">
+          任务名称 <span class="text-error">*</span>
+        </label>
+        <Input v-model="name" class="w-full" />
+      </div>
+      <!-- 描述 -->
+      <div class="space-y-1.5">
+        <label class="text-sm font-medium text-text-primary">描述</label>
+        <Input v-model="description" class="w-full" />
+      </div>
+      <!-- 标签 -->
+      <div class="space-y-1.5">
+        <label class="text-sm font-medium text-text-primary">标签</label>
+        <div class="mb-2 flex flex-wrap gap-2">
+          <Badge
+            v-for="(tag, idx) in tags"
+            :key="idx"
+            size="sm"
+            class="gap-1 border-accent/20 bg-accent/10 text-accent"
           >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="h-5 w-5 text-error mt-0.5 shrink-0"
-              viewBox="0 0 20 20"
-              fill="currentColor"
+            {{ tag }}
+            <Button
+              variant="ghost"
+              size="sm"
+              class="size-4 p-0 hover:text-error"
+              :aria-label="`移除标签 ${tag}`"
+              @click="removeTag(idx)"
             >
-              <path
-                fill-rule="evenodd"
-                d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z"
-                clip-rule="evenodd"
-              />
-            </svg>
-            <div class="flex-1">
-              <p class="text-sm font-medium text-error">检测到无效 IP 地址</p>
-              <p class="text-xs text-text-muted mt-1">
-                以下 IP 格式无效，将被过滤：{{
-                  invalidIPs.slice(0, 3).join(", ")
-                }}{{
-                  invalidIPs.length > 3 ? ` 等 ${invalidIPs.length} 个` : ""
-                }}
-              </p>
-            </div>
-          </div>
-          <!-- 名称 -->
-          <div class="space-y-1.5">
-            <label class="text-sm font-medium text-text-primary"
-              >任务名称 <span class="text-error">*</span></label
+              <X class="size-3" aria-hidden="true" />
+            </Button>
+          </Badge>
+        </div>
+        <div class="flex gap-2">
+          <Input
+            v-model="newTag"
+            class="min-w-0 flex-1"
+            placeholder="添加标签"
+            @keyup.enter="addTag"
+          />
+          <Button variant="secondary" @click="addTag">添加</Button>
+        </div>
+      </div>
+      <!-- 绑定预览 -->
+      <div
+        class="flex items-start gap-3 rounded-xl border border-info/20 bg-info/10 p-4"
+      >
+        <Link2 class="mt-0.5 size-5 shrink-0 text-info" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <span class="text-sm text-text-secondary">
+            共
+            <strong class="text-warning">{{ bindingPreview.length }}</strong>
+            台设备的 IP 绑定任务
+          </span>
+          <div class="scrollbar-custom mt-2 max-h-32 space-y-1 overflow-auto">
+            <div
+              v-for="(b, i) in bindingPreview.slice(0, 5)"
+              :key="i"
+              class="flex items-center gap-2 text-xs"
             >
-            <input
-              v-model="name"
-              type="text"
-              class="w-full px-4 py-2.5 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent/50"
-            />
-          </div>
-          <!-- 描述 -->
-          <div class="space-y-1.5">
-            <label class="text-sm font-medium text-text-primary">描述</label>
-            <input
-              v-model="description"
-              type="text"
-              class="w-full px-4 py-2.5 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent/50"
-            />
-          </div>
-          <!-- 标签 -->
-          <div class="space-y-1.5">
-            <label class="text-sm font-medium text-text-primary">标签</label>
-            <div class="flex flex-wrap gap-2 mb-2">
-              <span
-                v-for="(tag, idx) in tags"
-                :key="idx"
-                class="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-full bg-accent/10 text-accent border border-accent/20"
-              >
-                {{ tag }}
-                <button
-                  @click="removeTag(idx)"
-                  class="hover:text-error transition-colors"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    class="w-3 h-3"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="3"
-                  >
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
+              <span class="font-mono text-warning">{{ b.ip }}</span>
+              <span class="text-text-muted">→</span>
+              <span class="truncate text-text-secondary">
+                {{ b.commands.split("\n").length }} 行命令
               </span>
             </div>
-            <div class="flex gap-2">
-              <input
-                v-model="newTag"
-                type="text"
-                class="flex-1 px-3 py-2 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent/50"
-                placeholder="添加标签"
-                @keyup.enter="addTag"
-              />
-              <button
-                @click="addTag"
-                class="px-3 py-2 rounded-lg bg-accent/10 border border-accent/30 text-accent text-sm font-medium hover:bg-accent/20 transition-colors"
-              >
-                添加
-              </button>
+            <div
+              v-if="bindingPreview.length > 5"
+              class="text-xs text-text-muted"
+            >
+              +{{ bindingPreview.length - 5 }} 台设备...
             </div>
           </div>
-          <!-- 绑定预览 -->
-          <div class="preview-box">
-            <div class="preview-icon">🔗</div>
-            <div class="preview-content">
-              <span class="preview-text"
-                >共
-                <strong class="text-warning">{{
-                  bindingPreview.length
-                }}</strong>
-                台设备的 IP 绑定任务</span
-              >
-              <div
-                class="mt-2 space-y-1 max-h-32 overflow-auto scrollbar-custom"
-              >
-                <div
-                  v-for="(b, i) in bindingPreview.slice(0, 5)"
-                  :key="i"
-                  class="flex items-center gap-2 text-xs"
-                >
-                  <span class="font-mono text-warning">{{ b.ip }}</span>
-                  <span class="text-text-muted">→</span>
-                  <span class="text-text-secondary truncate"
-                    >{{ b.commands.split("\n").length }} 行命令</span
-                  >
-                </div>
-                <div
-                  v-if="bindingPreview.length > 5"
-                  class="text-xs text-text-muted"
-                >
-                  +{{ bindingPreview.length - 5 }} 台设备...
-                </div>
-              </div>
-            </div>
-          </div>
+        </div>
+      </div>
     </div>
     <template #footer>
-      <el-button @click="$emit('close')">取消</el-button>
-      <el-button
-        type="primary"
-        @click="executeSend"
-        :loading="saving"
-      >
+      <Button variant="secondary" @click="emit('close')">取消</Button>
+      <Button variant="default" :loading="saving" @click="executeSend">
         {{ saving ? "发送中..." : "确认发送" }}
-      </el-button>
+      </Button>
     </template>
-  </el-dialog>
+  </Dialog>
 </template>
-
-<style scoped lang="postcss">
-@reference "../../styles/index.css";
-
-/* 预览信息框 */
-.preview-box {
-  @apply flex items-start gap-3 p-4 rounded-xl bg-info/10 border border-info/20;
-}
-.preview-icon {
-  @apply text-lg;
-}
-.preview-content {
-  @apply flex-1;
-}
-.preview-text {
-  @apply text-sm text-text-secondary;
-}
-</style>

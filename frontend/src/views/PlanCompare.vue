@@ -8,11 +8,11 @@
       </div>
 
       <!-- 1. 数据准备 -->
-      <el-card shadow="never" class="border-border">
+      <Card class="border-border">
         <template #header>
           <div class="flex items-center justify-between">
             <div class="text-sm font-medium flex items-center gap-2">
-              <el-icon><Document /></el-icon>
+              <FileText class="w-4 h-4" />
               1. 数据准备
             </div>
           </div>
@@ -20,239 +20,344 @@
         <div class="flex flex-col gap-3">
           <div class="text-xs text-text-muted">请先下载模板，填写后一键导入系统：</div>
           <div class="flex items-center gap-2">
-            <el-button @click="downloadTemplate" :icon="Download" class="flex-1 !ml-0">
+            <Button variant="secondary" @click="downloadTemplate" class="flex-1">
+              <Download class="w-4 h-4" />
               下载模板
-            </el-button>
-            <el-button type="primary" @click="selectAndImportCSV" :icon="FolderOpened" :loading="importing" class="flex-1 !ml-0">
+            </Button>
+            <Button variant="default" @click="selectAndImportCSV" :loading="importing" class="flex-1">
+              <FolderOpen class="w-4 h-4" />
               导入数据
-            </el-button>
-            <el-button @click="showManageDialog = true" :icon="Setting" class="flex-1 !ml-0">
+            </Button>
+            <Button variant="secondary" @click="showManageDialog = true" class="flex-1">
+              <Settings class="w-4 h-4" />
               管理文件
-            </el-button>
+            </Button>
           </div>
         </div>
-      </el-card>
+      </Card>
 
       <!-- 2. 比对参数 -->
-      <el-card shadow="never" class="border-border">
+      <Card class="border-border">
         <template #header>
           <div class="text-sm font-medium flex items-center gap-2">
-            <el-icon><Filter /></el-icon>
+            <Filter class="w-4 h-4" />
             2. 比对参数
           </div>
         </template>
         <div class="flex flex-col gap-4">
           <div>
             <div class="text-xs text-text-muted mb-1">选择拓扑运行任务（实际数据）：</div>
-            <el-select
-              v-model="selectedRunId"
+            <Select
+              :model-value="selectedRunId"
+              @update:model-value="(val) => { selectedRunId = String(val); }"
               placeholder="请选择拓扑运行记录"
               class="w-full"
-              clearable
-            >
-              <el-option
-                v-for="run in topologyRuns"
-                :key="run.runId"
-                :label="`[${formatTime(run.startedAt)}] ${run.taskName || run.runId.slice(0, 8)} - ${run.status} (${run.successUnits}/${run.totalUnits})`"
-                :value="run.runId"
-              />
-            </el-select>
+              :options="topologyRunOptions"
+            />
           </div>
           <div>
             <div class="text-xs text-text-muted mb-1">选择规划文件（期望数据）：</div>
-            <el-select
-              v-model="selectedPlanID"
+            <Select
+              :model-value="selectedPlanID"
+              @update:model-value="(val) => { selectedPlanID = String(val); }"
               placeholder="请选择规划文件"
               class="w-full"
-              clearable
-            >
-              <el-option
-                v-for="plan in plans"
-                :key="plan.id"
-                :label="`[${formatTime(plan.importedAt)}] ${formatFileName(plan.fileName)} (${plan.totalLinks})`"
-                :value="plan.id"
-              />
-            </el-select>
+              :options="planOptions"
+            />
           </div>
         </div>
-      </el-card>
+      </Card>
 
       <!-- 3. 执行与导出 -->
-      <el-card shadow="never" class="border-border bg-fill-lighter">
+      <Card class="border-border bg-fill-lighter">
         <div class="flex flex-col gap-4">
-          <el-button
-            type="primary"
-            size="large"
+          <Button
+            variant="default"
+            size="lg"
             class="w-full shadow-md font-medium"
-            :icon="DataLine"
             @click="compareNow"
             :disabled="!selectedRunId || !selectedPlanID"
             :loading="comparing"
           >
+            <ChartLine class="w-4 h-4" />
             开始比对
-          </el-button>
+          </Button>
 
           <div class="flex items-center justify-between gap-3">
             <span class="text-xs text-text-muted">比对完成后可导出报告</span>
-            <el-dropdown trigger="click" @command="exportReport" :disabled="!compareResult.reportId">
-              <el-button :disabled="!compareResult.reportId" plain>
-                导出报告<el-icon class="el-icon--right"><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="html">导出为 HTML</el-dropdown-item>
-                  <el-dropdown-item command="csv">导出为 CSV</el-dropdown-item>
-                  <el-dropdown-item command="json">导出为 JSON</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <details class="relative">
+              <summary
+                class="inline-flex items-center list-none rounded-md border border-border px-3 py-2 text-sm"
+                :class="compareResult.reportId ? 'cursor-pointer hover:bg-fill-light' : 'cursor-not-allowed opacity-50'"
+                :aria-disabled="!compareResult.reportId"
+                @click="!compareResult.reportId && $event.preventDefault()"
+              >
+                导出报告<ChevronDown class="w-4 h-4 ml-1" />
+              </summary>
+              <div
+                v-if="compareResult.reportId"
+                class="absolute right-0 z-10 mt-1 w-40 rounded-md border border-border bg-fill-lighter p-1 shadow-lg"
+                @click="($event.currentTarget as HTMLElement).closest('details')?.removeAttribute('open')"
+              >
+                <Button variant="ghost" class="w-full justify-start" @click="exportReport('html')">导出为 HTML</Button>
+                <Button variant="ghost" class="w-full justify-start" @click="exportReport('csv')">导出为 CSV</Button>
+                <Button variant="ghost" class="w-full justify-start" @click="exportReport('json')">导出为 JSON</Button>
+              </div>
+            </details>
           </div>
           <div v-if="lastExportPath" class="text-xs text-success break-all">
             已导出: {{ lastExportPath }}
           </div>
         </div>
-      </el-card>
+      </Card>
     </div>
 
     <!-- 右侧结果展示区 -->
     <div class="flex-1 min-w-0 flex flex-col gap-4">
       <!-- 统计指标 -->
       <div class="grid grid-cols-4 gap-4 flex-shrink-0">
-        <el-card shadow="never" :body-style="{ padding: '20px' }" class="border-border relative overflow-hidden">
-          <div class="absolute right-[-10px] top-[-10px] opacity-5 text-6xl"><el-icon><Document /></el-icon></div>
+        <Card class="border-border relative overflow-hidden">
+          <div class="absolute right-[-10px] top-[-10px] opacity-5 text-6xl"><FileText class="w-16 h-16" /></div>
           <div class="text-sm text-text-muted mb-2">规划链路</div>
           <div class="text-3xl font-bold text-text-primary">{{ compareResult.totalPlanned }}</div>
-        </el-card>
-        <el-card shadow="never" :body-style="{ padding: '20px' }" class="border-border relative overflow-hidden">
-          <div class="absolute right-[-10px] top-[-10px] opacity-5 text-6xl"><el-icon><Connection /></el-icon></div>
+        </Card>
+        <Card class="border-border relative overflow-hidden">
+          <div class="absolute right-[-10px] top-[-10px] opacity-5 text-6xl"><Cable class="w-16 h-16" /></div>
           <div class="text-sm text-text-muted mb-2">实际链路</div>
           <div class="text-3xl font-bold text-text-primary">{{ compareResult.totalActual }}</div>
-        </el-card>
-        <el-card shadow="never" :body-style="{ padding: '20px' }" class="border-border border-l-4 border-l-success relative overflow-hidden">
-          <div class="absolute right-[-10px] top-[-10px] opacity-5 text-6xl text-success"><el-icon><Check /></el-icon></div>
+        </Card>
+        <Card class="border-border border-l-4 border-l-success relative overflow-hidden">
+          <div class="absolute right-[-10px] top-[-10px] opacity-5 text-6xl text-success"><Check class="w-16 h-16" /></div>
           <div class="text-sm text-text-muted mb-2">完全匹配</div>
           <div class="text-3xl font-bold text-success">{{ compareResult.matched }}</div>
-        </el-card>
-        <el-card shadow="never" :body-style="{ padding: '20px' }" class="border-border border-l-4 border-l-error relative overflow-hidden">
-          <div class="absolute right-[-10px] top-[-10px] opacity-5 text-6xl text-error"><el-icon><Warning /></el-icon></div>
+        </Card>
+        <Card class="border-border border-l-4 border-l-error relative overflow-hidden">
+          <div class="absolute right-[-10px] top-[-10px] opacity-5 text-6xl text-error"><TriangleAlert class="w-16 h-16" /></div>
           <div class="text-sm text-text-muted mb-2">差异总数</div>
           <div class="text-3xl font-bold text-error">{{ totalDiff }}</div>
-        </el-card>
+        </Card>
       </div>
 
       <!-- 差异明细表格 -->
-      <el-card shadow="never" class="flex-1 min-h-0 flex flex-col border-border" :body-style="{ padding: '0', flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }">
+      <Card
+        :padded="false"
+        class="flex-1 min-h-0 flex flex-col border-border [&>div]:flex-1 [&>div]:min-h-0 [&>div]:flex [&>div]:flex-col"
+      >
         <template #header>
-          <div class="text-sm font-medium flex items-center gap-2">
-            <el-icon><List /></el-icon>
+          <div class="px-4 py-3 text-sm font-medium flex items-center gap-2">
+            <List class="w-4 h-4" />
             差异明细
           </div>
         </template>
-        <div v-if="allDiffItems.length === 0 && !compareResult.reportId" class="h-full flex flex-col items-center justify-center text-text-muted p-10">
-          <el-icon class="text-6xl mb-4 opacity-20"><DataAnalysis /></el-icon>
-          <p>请在左侧配置参数并执行比对，结果将显示在这里</p>
-        </div>
-        <el-table
-          v-else
-          :data="allDiffItems"
-          style="width: 100%; height: 100%"
-          height="100%"
-          empty-text="完美匹配，暂无差异 🎉"
-        >
-          <el-table-column label="差异类型" width="160">
-            <template #default="{ row }">
-              <el-tag
-                size="small"
-                effect="light"
-                :type="diffTagType(row.diffType)"
+        <EmptyState
+          v-if="allDiffItems.length === 0 && !compareResult.reportId"
+          :icon="ChartColumn"
+          title="等待执行比对"
+          description="请在左侧配置参数并执行比对，结果将显示在这里"
+          class="flex-1"
+        />
+        <EmptyState
+          v-else-if="allDiffItems.length === 0"
+          :icon="Check"
+          title="完美匹配，暂无差异 🎉"
+          class="flex-1"
+        />
+        <div v-else class="flex-1 min-h-0 overflow-auto">
+          <table class="w-full border-collapse text-left text-sm">
+            <thead class="sticky top-0 z-10 border-b border-border bg-muted/80 text-xs font-medium text-muted-foreground backdrop-blur-sm">
+              <tr>
+                <th class="w-[160px] px-4 py-2.5 font-medium">差异类型</th>
+                <th class="min-w-[140px] px-4 py-2.5 font-medium">源设备IP</th>
+                <th class="min-w-[140px] px-4 py-2.5 font-medium">源接口</th>
+                <th class="min-w-[140px] px-4 py-2.5 font-medium">目标设备IP</th>
+                <th class="min-w-[140px] px-4 py-2.5 font-medium">目标接口</th>
+                <th class="min-w-[250px] px-4 py-2.5 font-medium">原因说明</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-border">
+              <tr
+                v-for="(row, idx) in allDiffItems"
+                :key="`${row.diffType}-${row.aMgmtIp}-${row.aIf}-${row.bMgmtIp}-${row.bIf}-${idx}`"
+                class="transition-colors hover:bg-muted/40"
               >
-                {{ row.diffType }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="源设备IP" min-width="140">
-            <template #default="{ row }">
-              <div class="font-mono text-sm text-text-primary bg-fill-light px-2 py-1 rounded inline-block break-all whitespace-normal">
-                {{ formatDeviceIP(row.aMgmtIp, row.aDeviceName) }}
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="源接口" min-width="140">
-            <template #default="{ row }">
-              <div class="font-mono text-sm text-text-primary bg-fill-light px-2 py-1 rounded inline-block break-all whitespace-normal">
-                {{ row.aIf }}
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="目标设备IP" min-width="140">
-            <template #default="{ row }">
-              <div class="font-mono text-sm text-text-primary bg-fill-light px-2 py-1 rounded inline-block break-all whitespace-normal">
-                {{ formatDeviceIP(row.bMgmtIp, row.bDeviceName) }}
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="目标接口" min-width="140">
-            <template #default="{ row }">
-              <div class="font-mono text-sm text-text-primary bg-fill-light px-2 py-1 rounded inline-block break-all whitespace-normal">
-                {{ row.bIf }}
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="原因说明" min-width="250">
-            <template #default="{ row }">
-              <div class="whitespace-pre-wrap">{{ row.reason }}</div>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-card>
+                <td class="px-4 py-2.5 align-top">
+                  <Badge size="sm" :variant="diffBadgeVariant(row.diffType)">
+                    {{ row.diffType }}
+                  </Badge>
+                </td>
+                <td class="px-4 py-2.5 align-top">
+                  <div class="font-mono text-sm text-text-primary bg-fill-light px-2 py-1 rounded inline-block break-all whitespace-normal">
+                    {{ formatDeviceIP(row.aMgmtIp, row.aDeviceName) }}
+                  </div>
+                </td>
+                <td class="px-4 py-2.5 align-top">
+                  <div class="font-mono text-sm text-text-primary bg-fill-light px-2 py-1 rounded inline-block break-all whitespace-normal">
+                    {{ row.aIf }}
+                  </div>
+                </td>
+                <td class="px-4 py-2.5 align-top">
+                  <div class="font-mono text-sm text-text-primary bg-fill-light px-2 py-1 rounded inline-block break-all whitespace-normal">
+                    {{ formatDeviceIP(row.bMgmtIp, row.bDeviceName) }}
+                  </div>
+                </td>
+                <td class="px-4 py-2.5 align-top">
+                  <div class="font-mono text-sm text-text-primary bg-fill-light px-2 py-1 rounded inline-block break-all whitespace-normal">
+                    {{ row.bIf }}
+                  </div>
+                </td>
+                <td class="px-4 py-2.5 align-top">
+                  <div class="whitespace-pre-wrap">{{ row.reason }}</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </Card>
     </div>
 
     <!-- 管理弹窗 -->
-    <el-dialog v-model="showManageDialog" title="规划文件管理" width="800px">
-      <div class="mb-4">
-        <el-button type="danger" :disabled="selectedFiles.length === 0" @click="batchDelete">批量删除</el-button>
+    <Dialog v-model:open="showManageDialog" title="规划文件管理" size="xl">
+      <div class="mb-4 flex items-center justify-between">
+        <Button variant="destructive" size="sm" :disabled="selectedFiles.length === 0" @click="batchDelete">
+          批量删除
+        </Button>
+        <span v-if="selectedFiles.length > 0" class="text-xs text-muted-foreground">
+          已选择 {{ selectedFiles.length }} 项
+        </span>
       </div>
-      <el-table
-        :data="plans"
-        style="width: 100%"
-        @selection-change="handleSelectionChange"
-        max-height="400"
-      >
-        <el-table-column type="selection" width="55" />
-        <el-table-column prop="fileName" label="文件名" min-width="200" />
-        <el-table-column prop="totalLinks" label="链路数" width="100" />
-        <el-table-column prop="importedAt" label="导入时间" width="180">
-          <template #default="{ row }">
-            {{ new Date(row.importedAt).toLocaleString() }}
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="previewPlan(row)">预览</el-button>
-            <el-button link type="danger" size="small" @click="deletePlan(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-dialog>
+      <div class="max-h-[400px] overflow-auto rounded-md border border-border">
+        <EmptyState
+          v-if="plans.length === 0"
+          title="暂无规划文件"
+          description="请先在主界面导入 CSV 规划文件"
+        />
+        <table v-else class="w-full border-collapse text-left text-sm">
+          <thead class="sticky top-0 z-10 border-b border-border bg-muted/80 text-xs font-medium text-muted-foreground backdrop-blur-sm">
+            <tr>
+              <th class="w-12 px-3 py-2.5">
+                <Checkbox
+                  :model-value="selectAllState"
+                  aria-label="全选规划文件"
+                  @update:model-value="toggleSelectAll"
+                />
+              </th>
+              <th class="min-w-[200px] px-3 py-2.5 font-medium">文件名</th>
+              <th class="w-[100px] px-3 py-2.5 font-medium">链路数</th>
+              <th class="w-[180px] px-3 py-2.5 font-medium">导入时间</th>
+              <th class="w-[140px] px-3 py-2.5 font-medium">操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border">
+            <tr
+              v-for="row in plans"
+              :key="row.id"
+              class="transition-colors hover:bg-muted/40"
+            >
+              <td class="px-3 py-2.5">
+                <Checkbox
+                  :model-value="isFileSelected(row.id)"
+                  :aria-label="`选择 ${row.fileName}`"
+                  @update:model-value="(checked) => toggleFileSelection(row.id, checked)"
+                />
+              </td>
+              <td class="px-3 py-2.5 break-all">{{ row.fileName }}</td>
+              <td class="px-3 py-2.5">{{ row.totalLinks }}</td>
+              <td class="px-3 py-2.5 whitespace-nowrap">{{ new Date(row.importedAt).toLocaleString() }}</td>
+              <td class="px-3 py-2.5 whitespace-nowrap">
+                <div class="flex items-center gap-2">
+                  <Button variant="link" size="sm" class="px-1" @click="previewPlan(row)">预览</Button>
+                  <Button variant="link" size="sm" class="px-1 text-destructive hover:text-destructive/80" @click="deletePlan(row)">删除</Button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </Dialog>
 
     <!-- 预览弹窗 -->
-    <el-dialog v-model="showPreviewDialog" :title="`预览: ${previewTitle}`" width="900px">
-      <el-table :data="previewData" style="width: 100%" height="400" v-loading="previewLoading">
-        <el-table-column prop="aMgmtIp" label="源设备IP" min-width="140" />
-        <el-table-column prop="aIf" label="源接口" min-width="120" />
-        <el-table-column prop="bMgmtIp" label="目标设备IP" min-width="140" />
-        <el-table-column prop="bIf" label="目标接口" min-width="120" />
-        <el-table-column prop="linkType" label="类型" width="100" />
-      </el-table>
-    </el-dialog>
+    <Dialog v-model:open="showPreviewDialog" :title="`预览: ${previewTitle}`" size="xl">
+      <div class="h-[400px] overflow-auto rounded-md border border-border">
+        <div v-if="previewLoading" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 class="size-5 animate-spin" aria-hidden="true" />
+          <span>正在加载预览数据...</span>
+        </div>
+        <EmptyState
+          v-else-if="previewData.length === 0"
+          title="暂无预览数据"
+          class="h-full"
+        />
+        <table v-else class="w-full border-collapse text-left text-sm">
+          <thead class="sticky top-0 z-10 border-b border-border bg-muted/80 text-xs font-medium text-muted-foreground backdrop-blur-sm">
+            <tr>
+              <th class="min-w-[140px] px-3 py-2.5 font-medium">源设备IP</th>
+              <th class="min-w-[120px] px-3 py-2.5 font-medium">源接口</th>
+              <th class="min-w-[140px] px-3 py-2.5 font-medium">目标设备IP</th>
+              <th class="min-w-[120px] px-3 py-2.5 font-medium">目标接口</th>
+              <th class="w-[100px] px-3 py-2.5 font-medium">类型</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border">
+            <tr
+              v-for="(row, idx) in previewData"
+              :key="`${row.aMgmtIp}-${row.aIf}-${row.bMgmtIp}-${row.bIf}-${idx}`"
+              class="transition-colors hover:bg-muted/40"
+            >
+              <td class="px-3 py-2 font-mono">{{ row.aMgmtIp }}</td>
+              <td class="px-3 py-2 font-mono">{{ row.aIf }}</td>
+              <td class="px-3 py-2 font-mono">{{ row.bMgmtIp }}</td>
+              <td class="px-3 py-2 font-mono">{{ row.bIf }}</td>
+              <td class="px-3 py-2">{{ row.linkType }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </Dialog>
+
+    <!-- 删除确认弹窗 -->
+    <ConfirmDialog
+      v-model:open="confirmDialogOpen"
+      :title="confirmDialogTitle"
+      :message="confirmDialogMessage"
+      confirm-text="确定"
+      cancel-text="取消"
+      variant="destructive"
+      :loading="confirmDialogLoading"
+      @confirm="handleConfirmAction"
+      @cancel="handleConfirmCancel"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { Download, Setting, Document, Filter, DataLine, ArrowDown, Connection, Check, Warning, List, DataAnalysis, FolderOpened } from '@element-plus/icons-vue';
-import { Dialogs } from '@wailsio/runtime';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import {
+  Cable,
+  ChartColumn,
+  ChartLine,
+  Check,
+  ChevronDown,
+  Download,
+  FileText,
+  Filter,
+  FolderOpen,
+  List,
+  Loader2,
+  Settings,
+  TriangleAlert,
+} from "@lucide/vue";
+import { Dialogs } from "@wailsio/runtime";
+import {
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  ConfirmDialog,
+  Dialog,
+  EmptyState,
+  Select,
+} from "@/shared/components/ui";
+import { toast } from "@/shared/composables/useToast";
 import {
   PlanCompareAPI,
   type CompareResult,
@@ -266,13 +371,13 @@ const taskexecStore = useTaskexecStore();
 function formatTime(timeStr?: string) {
   if (!timeStr) return "";
   const d = new Date(timeStr);
-  const pad = (n: number) => n.toString().padStart(2, '0');
+  const pad = (n: number) => n.toString().padStart(2, "0");
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function formatFileName(fileName: string) {
   if (!fileName) return "";
-  return fileName.replace(/^\d{8}_\d{6}_/, '');
+  return fileName.replace(/^\d{8}_\d{6}_/, "");
 }
 
 const importPath = ref("");
@@ -286,10 +391,16 @@ const plans = ref<PlanUploadView[]>([]);
 
 const showManageDialog = ref(false);
 const showPreviewDialog = ref(false);
-const selectedFiles = ref<PlanUploadView[]>([]);
-const previewData = ref<any[]>([]);
+const selectedFileIds = ref<Set<string>>(new Set());
+const previewData = ref<Awaited<ReturnType<typeof PlanCompareAPI.getPlanFilePreview>>>([]);
 const previewTitle = ref("");
 const previewLoading = ref(false);
+
+const confirmDialogOpen = ref(false);
+const confirmDialogTitle = ref("提示");
+const confirmDialogMessage = ref("");
+const confirmDialogLoading = ref(false);
+const pendingConfirmAction = ref<(() => Promise<void>) | null>(null);
 
 // 从统一运行时获取拓扑运行记录
 const topologyRuns = computed(() => {
@@ -297,6 +408,54 @@ const topologyRuns = computed(() => {
     (run) => run.runKind === "topology" && run.status !== "running"
   );
 });
+
+const topologyRunOptions = computed(() => [
+  { label: "请选择拓扑运行记录", value: "" },
+  ...topologyRuns.value.map((run) => ({
+    label: `[${formatTime(run.startedAt)}] ${run.taskName || run.runId.slice(0, 8)} - ${run.status} (${run.successUnits}/${run.totalUnits})`,
+    value: run.runId,
+  })),
+]);
+
+const planOptions = computed(() => [
+  { label: "请选择规划文件", value: "" },
+  ...plans.value.map((plan) => ({
+    label: `[${formatTime(plan.importedAt)}] ${formatFileName(plan.fileName)} (${plan.totalLinks})`,
+    value: plan.id,
+  })),
+]);
+
+const selectedFiles = computed(() => {
+  return plans.value.filter((plan) => selectedFileIds.value.has(plan.id));
+});
+
+const selectAllState = computed<boolean | "indeterminate">(() => {
+  if (plans.value.length === 0 || selectedFileIds.value.size === 0) return false;
+  if (selectedFileIds.value.size === plans.value.length) return true;
+  return "indeterminate";
+});
+
+function isFileSelected(id: string): boolean {
+  return selectedFileIds.value.has(id);
+}
+
+function toggleFileSelection(id: string, checked: boolean | "indeterminate") {
+  const next = new Set(selectedFileIds.value);
+  if (checked === true) {
+    next.add(id);
+  } else {
+    next.delete(id);
+  }
+  selectedFileIds.value = next;
+}
+
+function toggleSelectAll(checked: boolean | "indeterminate") {
+  if (checked === true) {
+    selectedFileIds.value = new Set(plans.value.map((plan) => plan.id));
+  } else {
+    selectedFileIds.value = new Set();
+  }
+}
 
 const compareResult = ref<CompareResult>({
   reportId: "",
@@ -318,9 +477,9 @@ const allDiffItems = computed<DiffItem[]>(() => {
 
 const totalDiff = computed(() => allDiffItems.value.length);
 
-function diffTagType(diffType: string) {
+function diffBadgeVariant(diffType: string): "destructive" | "warning" | "info" {
   if (diffType.includes("missing") || diffType.includes("mismatch")) {
-    return "danger";
+    return "destructive";
   }
   if (diffType.includes("unexpected") || diffType.includes("one_side")) {
     return "warning";
@@ -329,9 +488,9 @@ function diffTagType(diffType: string) {
 }
 
 function formatDeviceIP(ip?: string, name?: string) {
-  let val = ip || name || '';
+  let val = ip || name || "";
   // 移除结尾的空格和多余的 .
-  val = val.replace(/[\s.]+$/, '');
+  val = val.replace(/[\s.]+$/, "");
   // 移除可能存在的设备类型前缀 (如 endpoint:192.168.1.1 -> 192.168.1.1)
   const match = val.match(/^[a-zA-Z]+:(.*)$/);
   if (match) {
@@ -346,6 +505,12 @@ async function loadBaseData() {
     taskexecStore.loadRunHistory(50), // 加载统一运行时历史
   ]);
   plans.value = planList || [];
+  const validIds = new Set(plans.value.map((plan) => plan.id));
+  const nextSelected = new Set<string>();
+  for (const id of selectedFileIds.value) {
+    if (validIds.has(id)) nextSelected.add(id);
+  }
+  selectedFileIds.value = nextSelected;
 }
 
 async function selectAndImportCSV() {
@@ -365,8 +530,8 @@ async function selectAndImportCSV() {
       }
     }
   } catch (err: any) {
-    console.error('导入数据异常:', err);
-    ElMessage.error(err.message || String(err));
+    console.error("导入数据异常:", err);
+    toast.error(err.message || String(err));
   }
 }
 
@@ -377,49 +542,51 @@ async function importPlan() {
     const result = await PlanCompareAPI.importPlanCSV(importPath.value);
     if (result?.planFileId) {
       selectedPlanID.value = result.planFileId;
-      ElMessage.success(`导入成功，共 ${result.totalLinks} 条链路`);
+      toast.success(`导入成功，共 ${result.totalLinks} 条链路`);
     }
     await loadBaseData();
   } catch (error: any) {
-    console.error('导入规划文件失败:', error);
-    ElMessage.error(error?.message || '导入失败，请检查文件路径和格式');
+    console.error("导入规划文件失败:", error);
+    toast.error(error?.message || "导入失败，请检查文件路径和格式");
   } finally {
     importing.value = false;
   }
 }
 
 async function downloadTemplate() {
-  const header = ['源设备IP', '源接口', '目标设备IP', '目标接口'];
-  const csvContent = "\uFEFF" + header.join(',') + '\n';
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const fileName = '规划导入模板.csv';
+  const header = ["源设备IP", "源接口", "目标设备IP", "目标接口"];
+  const csvContent = "\uFEFF" + header.join(",") + "\n";
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const fileName = "规划导入模板.csv";
 
   try {
-    if ('showSaveFilePicker' in window) {
+    if ("showSaveFilePicker" in window) {
       const handle = await (window as any).showSaveFilePicker({
         suggestedName: fileName,
-        types: [{
-          description: 'CSV 文件',
-          accept: { 'text/csv': ['.csv'] },
-        }],
+        types: [
+          {
+            description: "CSV 文件",
+            accept: { "text/csv": [".csv"] },
+          },
+        ],
       });
       const writable = await handle.createWritable();
       await writable.write(blob);
       await writable.close();
     } else {
       const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.setAttribute('href', url);
-      link.setAttribute('download', fileName);
-      link.style.visibility = 'hidden';
+      const link = document.createElement("a");
+      link.setAttribute("href", url);
+      link.setAttribute("download", fileName);
+      link.style.visibility = "hidden";
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
     }
   } catch (err: any) {
-    if (err.name !== 'AbortError') {
-      console.error('下载模板失败:', err);
+    if (err.name !== "AbortError") {
+      console.error("下载模板失败:", err);
     }
   }
 }
@@ -431,11 +598,11 @@ async function compareNow() {
     const result = await PlanCompareAPI.compare(selectedRunId.value, selectedPlanID.value);
     if (result) {
       compareResult.value = result;
-      ElMessage.success(`比对完成，匹配 ${result.matched} 条链路`);
+      toast.success(`比对完成，匹配 ${result.matched} 条链路`);
     }
   } catch (error: any) {
-    console.error('比对失败:', error);
-    ElMessage.error(error?.message || '比对失败，请重试');
+    console.error("比对失败:", error);
+    toast.error(error?.message || "比对失败，请重试");
   } finally {
     comparing.value = false;
   }
@@ -443,68 +610,93 @@ async function compareNow() {
 
 async function exportReport(format: "json" | "csv" | "html") {
   if (!compareResult.value.reportId) return;
-  
-  const defaultExt = format === 'html' ? 'html' : format;
+
+  const defaultExt = format === "html" ? "html" : format;
   try {
     const savePath = await Dialogs.SaveFile({
       Title: "导出报告",
       Filename: `规划比对差异_${compareResult.value.reportId.slice(5, 13)}.${defaultExt}`,
       Filters: [{ DisplayName: `${format.toUpperCase()} 文件`, Pattern: `*.${defaultExt}` }],
     });
-    
+
     if (!savePath) return; // 用户取消
-    
-    lastExportPath.value = await PlanCompareAPI.exportDiffReport(compareResult.value.reportId, format, savePath);
-    ElMessage.success("报告导出成功");
+
+    lastExportPath.value = await PlanCompareAPI.exportDiffReport(
+      compareResult.value.reportId,
+      format,
+      savePath
+    );
+    toast.success("报告导出成功");
   } catch (err: any) {
     const errMsg = err.message || String(err);
-    if (errMsg === 'cancel' || errMsg.includes('cancelled by user')) {
-      ElMessage.info("用户已取消");
+    if (errMsg === "cancel" || errMsg.includes("cancelled by user")) {
+      toast.info("用户已取消");
     } else {
-      console.error('导出报告失败:', err);
-      ElMessage.error(errMsg || "导出报告失败");
+      console.error("导出报告失败:", err);
+      toast.error(errMsg || "导出报告失败");
     }
   }
 }
 
-function handleSelectionChange(val: PlanUploadView[]) {
-  selectedFiles.value = val;
+function openConfirmDialog(title: string, message: string, action: () => Promise<void>) {
+  confirmDialogTitle.value = title;
+  confirmDialogMessage.value = message;
+  pendingConfirmAction.value = action;
+  confirmDialogOpen.value = true;
 }
 
-async function batchDelete() {
+function handleConfirmCancel() {
+  pendingConfirmAction.value = null;
+}
+
+async function handleConfirmAction() {
+  if (!pendingConfirmAction.value || confirmDialogLoading.value) return;
+  confirmDialogLoading.value = true;
+  try {
+    await pendingConfirmAction.value();
+    confirmDialogOpen.value = false;
+    pendingConfirmAction.value = null;
+  } finally {
+    confirmDialogLoading.value = false;
+  }
+}
+
+function batchDelete() {
   if (selectedFiles.value.length === 0) return;
-  try {
-    await ElMessageBox.confirm(`确定删除选中的 ${selectedFiles.value.length} 个文件吗？`, '提示', { type: 'warning' });
-    const ids = selectedFiles.value.map(f => f.id);
-    await PlanCompareAPI.deletePlanFiles(ids);
-    ElMessage.success('批量删除成功');
-    if (ids.includes(selectedPlanID.value)) {
-      selectedPlanID.value = "";
+  const ids = selectedFiles.value.map((f) => f.id);
+  openConfirmDialog("提示", `确定删除选中的 ${ids.length} 个文件吗？`, async () => {
+    try {
+      await PlanCompareAPI.deletePlanFiles(ids);
+      toast.success("批量删除成功");
+      if (ids.includes(selectedPlanID.value)) {
+        selectedPlanID.value = "";
+      }
+      selectedFileIds.value = new Set();
+      await loadBaseData();
+    } catch (e) {
+      console.error("删除失败:", e);
+      toast.error("批量删除失败");
     }
-    await loadBaseData();
-  } catch (e) {
-    if (e !== 'cancel') {
-      console.error('删除失败:', e);
-      ElMessage.error('批量删除失败');
-    }
-  }
+  });
 }
 
-async function deletePlan(row: PlanUploadView) {
-  try {
-    await ElMessageBox.confirm(`确定删除文件 ${row.fileName} 吗？`, '提示', { type: 'warning' });
-    await PlanCompareAPI.deletePlanFiles([row.id]);
-    ElMessage.success('删除成功');
-    if (selectedPlanID.value === row.id) {
-      selectedPlanID.value = "";
+function deletePlan(row: PlanUploadView) {
+  openConfirmDialog("提示", `确定删除文件 ${row.fileName} 吗？`, async () => {
+    try {
+      await PlanCompareAPI.deletePlanFiles([row.id]);
+      toast.success("删除成功");
+      if (selectedPlanID.value === row.id) {
+        selectedPlanID.value = "";
+      }
+      const next = new Set(selectedFileIds.value);
+      next.delete(row.id);
+      selectedFileIds.value = next;
+      await loadBaseData();
+    } catch (e) {
+      console.error("删除失败:", e);
+      toast.error("删除失败");
     }
-    await loadBaseData();
-  } catch (e) {
-    if (e !== 'cancel') {
-      console.error('删除失败:', e);
-      ElMessage.error('删除失败');
-    }
-  }
+  });
 }
 
 async function previewPlan(row: PlanUploadView) {
@@ -512,10 +704,10 @@ async function previewPlan(row: PlanUploadView) {
   showPreviewDialog.value = true;
   previewLoading.value = true;
   try {
-    previewData.value = await PlanCompareAPI.getPlanFilePreview(row.id, 100);
+    previewData.value = (await PlanCompareAPI.getPlanFilePreview(row.id, 100)) || [];
   } catch (e) {
-    console.error('预览失败:', e);
-    ElMessage.error('获取预览数据失败');
+    console.error("预览失败:", e);
+    toast.error("获取预览数据失败");
   } finally {
     previewLoading.value = false;
   }

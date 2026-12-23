@@ -2,35 +2,39 @@
   <div class="flex items-center justify-between">
     <!-- 搜索组件 -->
     <div class="flex items-center gap-2">
-      <el-select v-model="localSearchType" style="width: 120px;">
-        <el-option
-          v-for="opt in searchOptions"
-          :key="opt.value"
-          :label="opt.label"
-          :value="opt.value"
-        />
-      </el-select>
-      
-      <el-input
-        v-model="localSearchQuery"
-        :placeholder="'搜索' + currentSearchLabel + '...'"
-        clearable
-        @clear="handleReset"
-        :prefix-icon="Search"
-        style="width: 260px;"
+      <Select
+        v-model="localSearchType"
+        :options="searchOptions"
+        class="w-30"
       />
+
+      <div class="relative w-65 [&_input]:pl-9">
+        <Search
+          class="pointer-events-none absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <Input
+          v-model="localSearchQuery"
+          :placeholder="'搜索' + currentSearchLabel + '...'"
+          clearable
+          class="w-full"
+          @clear="handleReset"
+        />
+      </div>
     </div>
 
     <!-- 新增按钮 -->
-    <el-button type="primary" :icon="Plus" @click="$emit('add')">
+    <Button variant="default" class="gap-2" @click="$emit('add')">
+      <Plus class="size-4" aria-hidden="true" />
       新增设备
-    </el-button>
+    </Button>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
-import { Search, Plus } from "@element-plus/icons-vue";
+import { Search, Plus } from "@lucide/vue";
+import { Button, Input, Select } from "@/shared/components/ui";
 import type { SearchType, SearchOption } from "@/composables/useDeviceSearch";
 
 // Props

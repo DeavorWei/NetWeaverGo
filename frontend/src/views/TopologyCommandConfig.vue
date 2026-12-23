@@ -9,42 +9,40 @@
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <el-button
-          :icon="RefreshRight"
+        <Button
+          variant="secondary"
           :disabled="loadingConfig"
           @click="refreshCurrentVendor"
           class="!rounded-lg"
         >
+          <RefreshCw class="w-4 h-4" />
           刷新
-        </el-button>
-        <el-button
-          type="warning"
-          plain
+        </Button>
+        <Button
+          variant="secondary"
           :disabled="!selectedVendor || loadingConfig || resetting"
           @click="resetVendor"
-          class="!rounded-lg"
+          class="!rounded-lg text-warning"
         >
           {{ resetting ? "重置中..." : "重置为默认" }}
-        </el-button>
-        <el-button
-          type="primary"
+        </Button>
+        <Button
+          variant="default"
           :disabled="!canSave"
-          :loading="saving"
           @click="saveVendor"
           class="!rounded-lg shadow-sm"
         >
+          <Loader2 v-if="saving" class="w-4 h-4 animate-spin" />
           保存配置
-        </el-button>
+        </Button>
       </div>
     </div>
 
     <!-- 异常状态提示 -->
-    <el-alert
+    <Alert
       v-if="invalidCount > 0"
-      type="error"
-      :closable="false"
+      variant="destructive"
       class="flex-shrink-0 !rounded-lg"
-      show-icon
       :title="`存在 ${invalidCount} 条无效配置（启用但命令为空，或超时时间小于等于 0），请修正后再保存。`"
     />
 
@@ -57,14 +55,13 @@
         <div class="p-4 border-b border-border space-y-4 bg-bg-secondary/40">
           <div class="space-y-1.5">
             <span class="text-[11px] font-semibold text-text-muted tracking-wider uppercase">厂商设备系列</span>
-            <el-select
+            <Select
               v-model="selectedVendor"
+              :options="vendors.map(vendor => ({ label: vendor, value: vendor }))"
               placeholder="请选择厂商"
               class="w-full"
               :disabled="loadingVendors || loadingConfig"
-            >
-              <el-option v-for="vendor in vendors" :key="vendor" :label="vendor" :value="vendor" />
-            </el-select>
+            />
           </div>
           
           <!-- 统计指标小磁贴 -->
@@ -82,20 +79,27 @@
 
         <!-- 字段快速检索 -->
         <div class="px-4 py-3 border-b border-border bg-bg-secondary/20" v-if="selectedVendor">
-          <el-input
+          <Input
             v-model="searchQuery"
             placeholder="搜索字段或 Key..."
             clearable
-            size="default"
           >
             <template #prefix>
-              <el-icon class="text-text-muted"><Search /></el-icon>
+              <Search class="w-4 h-4 text-text-muted" />
             </template>
-          </el-input>
+          </Input>
         </div>
 
         <!-- 字段导航列表 -->
-        <div class="flex-1 overflow-y-auto p-3 space-y-2 bg-bg-secondary/10" v-loading="loadingConfig">
+        <div
+          class="flex-1 overflow-y-auto p-3 space-y-2 bg-bg-secondary/10"
+          :class="{ 'pointer-events-none opacity-60': loadingConfig }"
+          :aria-busy="loadingConfig"
+        >
+          <div v-if="loadingConfig" class="flex items-center justify-center gap-2 py-3 text-xs text-text-muted" role="status">
+            <Loader2 class="w-4 h-4 animate-spin" />
+            正在加载配置...
+          </div>
           <div
             v-for="item in filteredCommands"
             :key="item.fieldKey"
@@ -129,28 +133,24 @@
 
             <!-- 状态标签 -->
             <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
-              <el-tag
+              <Badge
                 v-if="item.required"
-                type="warning"
-                effect="light"
-                size="small"
+                variant="warning"
                 class="!px-1.5 !h-4.5 !line-height-4.5 !rounded-md"
               >
                 必填
-              </el-tag>
-              <el-tag
+              </Badge>
+              <Badge
                 v-if="isRowDirty(item.fieldKey)"
-                type="danger"
-                effect="light"
-                size="small"
+                variant="destructive"
                 class="!px-1.5 !h-4.5 !line-height-4.5 !rounded-md"
               >
                 已修改
-              </el-tag>
+              </Badge>
             </div>
           </div>
           
-          <div v-if="filteredCommands.length === 0" class="text-center py-8 text-xs text-text-muted">
+          <div v-if="!loadingConfig && filteredCommands.length === 0" class="text-center py-8 text-xs text-text-muted">
             {{ selectedVendor ? '未找到匹配字段' : '请先选择厂商' }}
           </div>
         </div>
@@ -172,20 +172,19 @@
               </p>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0">
-              <el-tag v-if="currentField.required" type="warning" effect="dark" size="default" class="!rounded-md">
+              <Badge v-if="currentField.required" variant="warning" class="!rounded-md">
                 必填字段
-              </el-tag>
-              <el-button
+              </Badge>
+              <Button
                 v-if="isRowDirty(currentField.fieldKey)"
-                type="info"
-                plain
-                size="small"
-                :icon="RefreshLeft"
+                variant="secondary"
+                size="sm"
                 @click="resetRow(currentField.fieldKey)"
                 class="!rounded-lg"
               >
+                <RotateCcw class="w-3.5 h-3.5" />
                 撤销修改
-              </el-button>
+              </Button>
             </div>
           </div>
 
@@ -195,7 +194,7 @@
             <div class="space-y-2 flex flex-col">
               <div class="flex items-center justify-between">
                 <label class="text-xs font-semibold text-text-muted uppercase tracking-wider flex items-center gap-1.5">
-                  <el-icon><Cpu /></el-icon>
+                  <Cpu class="w-4 h-4" />
                   采集命令 (CLI Command)
                 </label>
                 <span class="text-[11px] text-text-muted font-mono bg-bg-panel px-2 py-0.5 rounded border border-border/60">
@@ -225,17 +224,22 @@
                 <div class="space-y-2">
                   <div class="flex items-center justify-between">
                     <label class="text-xs font-medium text-text-primary">采集超时时间 (秒)</label>
-                    <el-tooltip content="设置此命令执行的最大等待秒数，超时将自动终止" placement="top">
-                      <el-icon class="text-text-muted cursor-pointer"><QuestionFilled /></el-icon>
-                    </el-tooltip>
+                    <span
+                      title="设置此命令执行的最大等待秒数，超时将自动终止"
+                      aria-label="设置此命令执行的最大等待秒数，超时将自动终止"
+                      tabindex="0"
+                      class="inline-flex text-text-muted cursor-help"
+                    >
+                      <CircleHelp class="w-4 h-4" />
+                    </span>
                   </div>
-                  <el-input-number
-                    v-model="currentField.timeoutSec"
+                  <Input
+                    v-model.number="currentField.timeoutSec"
+                    type="number"
                     :min="1"
                     :max="3600"
                     class="w-full"
-                    controls-position="right"
-                    @change="markDirty"
+                    @update:model-value="markDirty"
                   />
                 </div>
 
@@ -243,12 +247,10 @@
                 <div class="space-y-2">
                   <label class="text-xs font-medium text-text-primary block">启用状态</label>
                   <div class="flex items-center gap-3 py-1 px-3 bg-bg-panel border border-border/60 rounded-lg h-[32px]">
-                    <el-switch
+                    <Switch
                       v-model="currentField.enabled"
-                      inline-prompt
-                      active-text="启用"
-                      inactive-text="停用"
-                      @change="markDirty"
+                      aria-label="启用字段采集"
+                      @update:model-value="markDirty"
                     />
                     <span class="text-xs text-text-muted">
                       {{ currentField.enabled ? '在任务采集时执行此命令' : '跳过此字段采集' }}
@@ -259,10 +261,10 @@
                 <!-- 备注信息 -->
                 <div class="space-y-2 md:col-span-2">
                   <label class="text-xs font-medium text-text-primary">字段备注</label>
-                  <el-input
+                  <Input
                     v-model="currentField.notes"
                     placeholder="填写关于此配置的补充说明..."
-                    @input="markDirty"
+                    @update:model-value="markDirty"
                     clearable
                   />
                 </div>
@@ -271,9 +273,9 @@
                 <div class="space-y-2 md:col-span-2">
                   <label class="text-xs font-medium text-text-primary block">配置来源</label>
                   <div class="flex items-center gap-2 p-3 bg-bg-panel border border-border/60 rounded-lg">
-                    <el-tag size="small" :type="sourceType(currentField.source)" effect="dark" class="!rounded-md">
+                    <Badge :variant="sourceType(currentField.source)" class="!rounded-md">
                       {{ sourceLabel(currentField.source) }}
-                    </el-tag>
+                    </Badge>
                     <span class="text-[11px] text-text-muted">
                       {{ getSourceDesc(currentField.source) }}
                     </span>
@@ -286,7 +288,7 @@
         
         <!-- 空白缺省状态 -->
         <div v-else class="flex-1 flex flex-col items-center justify-center p-8 text-center bg-bg-secondary/10">
-          <el-empty :description="selectedVendor ? '请在左侧列表中选择一个字段以开始编辑' : '请先选择一个厂商'" />
+          <EmptyState :title="selectedVendor ? '请在左侧列表中选择一个字段以开始编辑' : '请先选择一个厂商'" />
         </div>
       </div>
     </div>
@@ -300,8 +302,9 @@ import {
   type TopologyVendorCommandItemView,
   type TopologyVendorCommandSaveRequest,
 } from "@/services/api";
-import { ElMessage } from "element-plus";
-import { RefreshRight, Search, Cpu, QuestionFilled, RefreshLeft } from "@element-plus/icons-vue";
+import { Button, Input, Select, Switch, Badge, Alert, EmptyState } from '@/shared/components/ui';
+import { toast } from '@/shared/composables/useToast';
+import { RefreshCw, Search, Cpu, CircleHelp, RotateCcw, Loader2 } from '@lucide/vue';
 import { getLogger } from '@/utils/logger'
 
 const logger = getLogger()
@@ -402,7 +405,7 @@ async function loadVendors() {
       commands.value = [];
       baselineCommands.value = [];
       selectedFieldKey.value = "";
-      ElMessage.warning("当前没有可用的拓扑厂商");
+      toast.warning("当前没有可用的拓扑厂商");
       return;
     }
     if (!vendors.value.includes(selectedVendor.value)) {
@@ -410,7 +413,7 @@ async function loadVendors() {
     }
   } catch (err: any) {
     logger.error('加载厂商列表失败', 'TopologyCommandConfig', err);
-    ElMessage.error(`加载厂商列表失败: ${err?.message || err}`);
+    toast.error(`加载厂商列表失败: ${err?.message || err}`);
   } finally {
     loadingVendors.value = false;
   }
@@ -437,7 +440,7 @@ async function loadVendorConfig(vendor: string) {
     commands.value = [];
     baselineCommands.value = [];
     selectedFieldKey.value = "";
-    ElMessage.error(`加载 ${vendor} 配置失败: ${err?.message || err}`);
+    toast.error(`加载 ${vendor} 配置失败: ${err?.message || err}`);
   } finally {
     loadingConfig.value = false;
   }
@@ -468,10 +471,10 @@ async function saveVendor() {
     const normalized = normalizeCommands(saved?.commands || []);
     commands.value = normalized;
     baselineCommands.value = cloneCommands(normalized);
-    ElMessage.success(`厂商 ${selectedVendor.value} 配置保存成功`);
+    toast.success(`厂商 ${selectedVendor.value} 配置保存成功`);
   } catch (err: any) {
     logger.error('保存厂商配置失败', 'TopologyCommandConfig', err);
-    ElMessage.error(`保存失败: ${err?.message || err}`);
+    toast.error(`保存失败: ${err?.message || err}`);
   } finally {
     saving.value = false;
   }
@@ -495,10 +498,10 @@ async function resetVendor() {
       selectedFieldKey.value = "";
     }
 
-    ElMessage.success(`已重置 ${selectedVendor.value} 为系统默认配置`);
+    toast.success(`已重置 ${selectedVendor.value} 为系统默认配置`);
   } catch (err: any) {
     logger.error('重置厂商配置失败', 'TopologyCommandConfig', err);
-    ElMessage.error(`重置失败: ${err?.message || err}`);
+    toast.error(`重置失败: ${err?.message || err}`);
   } finally {
     resetting.value = false;
   }

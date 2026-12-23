@@ -4,7 +4,7 @@ import { Events } from '@wailsio/runtime'
 import * as TracertService from '@/bindings/github.com/NetWeaverGo/core/internal/ui/tracertservice'
 import type { TracertConfig, TracertProgress, TracertHopUpdate, TracertHopResult } from '@/bindings/github.com/NetWeaverGo/core/internal/icmp/models'
 import type { TracertRequest } from '@/bindings/github.com/NetWeaverGo/core/internal/ui/models'
-import { ElMessage } from 'element-plus'
+import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 import TracertSettingsModal from '@/components/tools/TracertSettingsModal.vue'
 
@@ -99,7 +99,7 @@ const loadColumnConfig = () => {
 const saveColumnConfig = () => {
   localStorage.setItem('tracertColumns', JSON.stringify(columns.value))
   showColumnConfig.value = false
-  ElMessage.success('列配置已保存')
+  toast.success('列配置已保存')
 }
 
 const resetColumnConfig = () => {
@@ -245,7 +245,8 @@ const applyHopUpdate = (update: TracertHopUpdate) => {
   triggerRef(progress)
 }
 
-const handleProgressEvent = (ev: { name: string; data: TracertProgress }) => {
+const handleProgressEvent = (ev: { name: string; data: TracertProgress | null }) => {
+  if (!ev.data) return
   lastProgressTime = Date.now()
 
   const incoming = ev.data
@@ -415,7 +416,7 @@ const stopPolling = () => {
 // Methods
 const startTracert = async () => {
   if (!target.value.trim()) {
-    ElMessage.error('请输入目标地址')
+    toast.error('请输入目标地址')
     return
   }
 
@@ -431,11 +432,11 @@ const startTracert = async () => {
     progress.value = result
     lastProgressTime = Date.now()
     startPolling()
-    ElMessage.success('路径探测已启动')
+    toast.success('路径探测已启动')
   } catch (err: any) {
     logger.error('Failed to start tracert', 'Tracert', err)
     const errorMsg = err?.message || err?.toString() || '启动失败'
-    ElMessage.error(`启动失败: ${errorMsg}`)
+    toast.error(`启动失败: ${errorMsg}`)
   }
 }
 
@@ -443,10 +444,10 @@ const stopTracert = async () => {
   try {
     await TracertService.StopTracert()
     stopPolling()
-    ElMessage.info('正在停止...')
+    toast.info('正在停止...')
   } catch (err: any) {
     logger.error('Failed to stop tracert', 'Tracert', err)
-    ElMessage.error(`停止失败: ${err?.message || '未知错误'}`)
+    toast.error(`停止失败: ${err?.message || '未知错误'}`)
   }
 }
 
@@ -454,14 +455,14 @@ const exportCSV = async () => {
   try {
     const result = await TracertService.ExportTracertResultCSV()
     if (!result || !result.content) {
-      ElMessage.warning('没有可导出的数据')
+      toast.warning('没有可导出的数据')
       return
     }
     downloadFile(result.content, result.fileName || 'tracert_result.csv')
-    ElMessage.success('CSV 导出成功')
+    toast.success('CSV 导出成功')
   } catch (err: any) {
     logger.error('Failed to export CSV', 'Tracert', err)
-    ElMessage.error(`导出失败: ${err?.message || '未知错误'}`)
+    toast.error(`导出失败: ${err?.message || '未知错误'}`)
   }
 }
 
@@ -469,14 +470,14 @@ const exportTXT = async () => {
   try {
     const result = await TracertService.ExportTracertResultTXT()
     if (!result || !result.content) {
-      ElMessage.warning('没有可导出的数据')
+      toast.warning('没有可导出的数据')
       return
     }
     downloadFile(result.content, result.fileName || 'tracert_result.txt')
-    ElMessage.success('TXT 导出成功')
+    toast.success('TXT 导出成功')
   } catch (err: any) {
     logger.error('Failed to export TXT', 'Tracert', err)
-    ElMessage.error(`导出失败: ${err?.message || '未知错误'}`)
+    toast.error(`导出失败: ${err?.message || '未知错误'}`)
   }
 }
 

@@ -1,14 +1,13 @@
 <template>
-  <el-dialog
-    v-model="dialogVisible"
+  <Dialog
+    v-model:open="dialogVisible"
     title="执行详情"
-    width="800px"
-    @closed="closeModal"
-    destroy-on-close
+    size="xl"
   >
-    <div v-if="record" class="flex flex-col gap-4 -mt-4">
+    <div v-if="dialogVisible && record" class="flex flex-col gap-4">
       <!-- 基本信息 -->
-      <div class="grid grid-cols-2 gap-4 p-4 bg-bg-panel rounded-lg">
+      <Card>
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div class="text-sm">
           <span class="text-text-muted mr-2 inline-block w-16">任务名称</span>
           <span class="text-text-primary font-medium">{{ record.taskName }}</span>
@@ -19,9 +18,9 @@
         </div>
         <div class="text-sm flex items-center">
           <span class="text-text-muted mr-2 inline-block w-16">执行状态</span>
-          <el-tag size="small" :type="getStatusType(record.status)">
+          <Badge size="sm" :variant="getStatusVariant(record.status)">
             {{ getStatusText(record.status) }}
-          </el-tag>
+          </Badge>
         </div>
         <div class="text-sm">
           <span class="text-text-muted mr-2 inline-block w-16">执行时长</span>
@@ -35,21 +34,24 @@
           <span class="text-text-muted mr-2 inline-block w-16">结束时间</span>
           <span class="text-text-primary">{{ formatTime(record.finishedAt) }}</span>
         </div>
-        <div class="text-sm col-span-2 flex items-center gap-2" v-if="record.reportPath">
-          <span class="text-text-muted mr-2 inline-block w-16 flex-shrink-0">报告文件</span>
+        <div class="flex min-w-0 items-center gap-2 text-sm sm:col-span-2" v-if="record.reportPath">
+          <span class="text-text-muted mr-2 inline-block w-16 shrink-0">报告文件</span>
           <span class="font-mono text-[11px] text-text-primary truncate" :title="record.reportPath">
             {{ record.reportPath }}
           </span>
-          <el-button size="small" type="primary" plain @click="openReportFile" class="ml-2">
+          <Button size="sm" variant="secondary" @click="openReportFile" class="ml-2 shrink-0">
+            <ExternalLink class="size-3.5" aria-hidden="true" />
             打开报告
-          </el-button>
+          </Button>
         </div>
-      </div>
+        </div>
+      </Card>
 
       <!-- 统计信息 -->
-      <div class="flex items-center gap-6 bg-bg-panel rounded-lg p-3">
+      <Card>
+        <div class="flex flex-wrap items-center gap-6">
         <h4 class="text-sm font-semibold text-text-primary m-0 border-r border-border pr-6">执行统计</h4>
-        <div class="flex items-center gap-6">
+        <div class="flex flex-wrap items-center gap-6">
           <div class="flex items-baseline gap-2">
             <span class="text-xs text-text-muted">设备总数</span>
             <span class="text-base font-semibold text-text-primary">{{ record.totalDevices }}</span>
@@ -71,27 +73,30 @@
             <span class="text-base font-semibold text-info">{{ record.warningCount || 0 }}</span>
           </div>
         </div>
-      </div>
+        </div>
+      </Card>
 
       <!-- 设备执行进度列表 -->
       <div class="min-h-0 flex flex-col h-[400px]">
-        <div class="flex justify-between items-center mb-3 flex-shrink-0">
+        <div class="flex justify-between items-center mb-3 shrink-0">
           <h4 class="text-sm font-semibold text-text-primary">设备执行进度</h4>
           <span class="text-xs text-text-secondary">{{ deviceDetails.length }} 台设备</span>
         </div>
-        <div class="flex-1 overflow-auto border border-border rounded-lg bg-bg-panel">
+        <Card :padded="false" class="min-h-0 flex-1 overflow-auto">
           <DeviceExecutionProgressList
             :run-id="record.id"
             :devices="deviceDetails"
             :loading="loadingDevices"
             @select="handleDeviceSelect"
           />
-        </div>
+        </Card>
       </div>
 
       <!-- 选中设备的文件操作 -->
-      <div v-if="selectedDevice" class="bg-bg-panel border border-border rounded-lg p-4">
-        <h4 class="text-sm font-semibold text-text-primary mb-3">{{ selectedDevice.deviceIp }} - 文件操作</h4>
+      <Card v-if="selectedDevice">
+        <template #header>
+          <h4 class="text-sm font-semibold text-text-primary">{{ selectedDevice.deviceIp }} - 文件操作</h4>
+        </template>
         <div class="flex flex-wrap gap-4">
           <!-- 详细日志 -->
           <div class="flex items-center gap-2">
@@ -142,10 +147,11 @@
             />
           </div>
         </div>
-      </div>
+      </Card>
 
       <!-- 报告文件操作 -->
-      <div v-if="reportPath" class="bg-bg-panel border border-border rounded-lg p-4 flex justify-between items-center">
+      <Card v-if="reportPath">
+        <div class="flex flex-wrap items-center justify-between gap-3">
         <h4 class="text-sm font-semibold text-text-primary m-0">执行报告</h4>
         <FileOperationButtons
           :run-id="record.id"
@@ -155,19 +161,27 @@
           size="medium"
           show-text
         />
-      </div>
+        </div>
+      </Card>
     </div>
-  </el-dialog>
+    <EmptyState
+      v-else-if="dialogVisible"
+      title="暂无执行记录"
+      description="请选择一条执行记录查看详情"
+    />
+  </Dialog>
 </template>
 
 <script setup lang="ts">
 import { ref, watch, computed } from "vue";
+import { ExternalLink } from "@lucide/vue";
+import { Badge, Button, Card, Dialog, EmptyState } from "@/shared/components/ui";
+import { toast } from "@/shared/composables/useToast";
 import { ExecutionHistoryAPI } from "../../services/api";
 import type {
   ExecutionHistoryRecord,
   DeviceExecutionView,
 } from "../../types/executionHistory";
-import { ElMessage } from "element-plus";
 import DeviceExecutionProgressList from "./DeviceExecutionProgressList.vue";
 import FileOperationButtons from "./FileOperationButtons.vue";
 import { getLogger } from '@/utils/logger'
@@ -200,6 +214,15 @@ const closeModal = () => {
   emit("update:modelValue", false);
   emit("close");
 };
+
+watch(
+  () => props.modelValue,
+  (visible, wasVisible) => {
+    if (wasVisible && !visible) {
+      closeModal();
+    }
+  },
+);
 
 // 加载设备详情
 const loadDeviceDetails = async () => {
@@ -265,10 +288,10 @@ const openReportFile = async () => {
       fileType: "report",
     });
     if (result && !result.success) {
-      ElMessage.error(result.message || "打开报告文件失败");
+      toast.error(result.message || "打开报告文件失败");
     }
   } catch (error) {
-    ElMessage.error(`打开报告文件失败: ${error}`);
+    toast.error(`打开报告文件失败: ${error}`);
   }
 };
 
@@ -306,11 +329,11 @@ const getStatusText = (status: string) => {
   return statusMap[status] || status;
 };
 
-const getStatusType = (status: string) => {
-  const typeMap: Record<string, "success" | "warning" | "danger" | "info"> = {
+const getStatusVariant = (status: string) => {
+  const typeMap: Record<string, "success" | "warning" | "destructive" | "info"> = {
     completed: "success",
     partial: "warning",
-    failed: "danger",
+    failed: "destructive",
     cancelled: "info",
   };
   return typeMap[status] || "info";
@@ -327,6 +350,3 @@ const getModeText = (mode: string) => {
   return modeMap[mode] || mode;
 };
 </script>
-
-<style scoped>
-</style>

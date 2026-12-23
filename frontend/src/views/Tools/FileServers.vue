@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { Events, Dialogs } from '@wailsio/runtime'
-import { ElMessage } from 'element-plus'
+import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 import * as FileServerService from '@/bindings/github.com/NetWeaverGo/core/internal/ui/fileserverservice'
 import { FileServerConfig } from '@/bindings/github.com/NetWeaverGo/core/internal/models/models'
@@ -132,9 +132,9 @@ async function saveConfig() {
   if (!currentConfig.value) return
   try {
     await FileServerService.SaveServerConfig(currentConfig.value)
-    ElMessage.success('配置已保存')
+    toast.success('配置已保存')
   } catch (error) {
-    ElMessage.error('保存配置失败')
+    toast.error('保存配置失败')
   }
 }
 
@@ -157,18 +157,18 @@ async function toggleServer() {
       }
     }
     
-    ElMessage.success(start ? `${activeProtocol.value.toUpperCase()} 服务器已启动` : `${activeProtocol.value.toUpperCase()} 服务器已停止`)
+    toast.success(start ? `${activeProtocol.value.toUpperCase()} 服务器已启动` : `${activeProtocol.value.toUpperCase()} 服务器已停止`)
   } catch (error) {
-    ElMessage.error(`操作失败: ${error}`)
+    toast.error(`操作失败: ${error}`)
   }
 }
 
 async function disconnectAll() {
   try {
     await FileServerService.DisconnectAll(activeProtocol.value)
-    ElMessage.success('所有连接已断开')
+    toast.success('所有连接已断开')
   } catch (error) {
-    ElMessage.error('断开连接失败')
+    toast.error('断开连接失败')
   }
 }
 

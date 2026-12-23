@@ -1,203 +1,274 @@
 <template>
-  <div class="risk-command-panel">
-    <div class="mb-4 p-4 rounded-xl bg-bg-card border border-border shadow-card">
-      <div class="flex items-center justify-between mb-2">
+  <div class="w-full space-y-4">
+    <div class="rounded-xl border border-border bg-card p-4 shadow-card">
+      <div class="mb-2 flex items-center justify-between">
         <div class="flex items-center gap-2">
-          <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 text-danger" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            <line x1="12" y1="8" x2="12" y2="12"/>
-            <line x1="12" y1="16" x2="12.01" y2="16"/>
-          </svg>
-          <h3 class="text-sm font-semibold text-text-primary">高危风险命令拦截体系</h3>
+          <ShieldAlert class="size-5 text-destructive" />
+          <h3 class="text-sm font-semibold text-foreground">高危风险命令拦截体系</h3>
         </div>
         <div class="flex items-center gap-2">
-          <el-button size="small" :icon="Refresh" @click="fetchRules" :loading="loading">
+          <Button variant="outline" size="sm" :loading="loading" @click="fetchRules">
+            <RefreshCw class="size-3.5" />
             刷新规则
-          </el-button>
-          <el-button size="small" type="primary" plain @click="savePolicySettings" :loading="savingPolicy">
+          </Button>
+          <Button variant="secondary" size="sm" :loading="savingPolicy" @click="savePolicySettings">
             保存安全门禁配置
-          </el-button>
+          </Button>
         </div>
       </div>
-      <p class="text-xs text-text-muted">
+      <p class="text-xs text-muted-foreground">
         命令下发前会由执行引擎（StreamEngine）进行实时安全校验，防止格式化、清空启动配置、核心进程意外删除等灾难性故障。
       </p>
 
       <!-- 灰度策略与安全开关配置区 -->
-      <div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 mt-4 p-3 rounded-lg bg-bg-panel/40 border border-border/50">
+      <div class="mt-4 grid grid-cols-1 gap-4 rounded-lg border border-border/50 bg-muted/30 p-3 md:grid-cols-3 lg:grid-cols-5">
         <div>
-          <label class="block text-xs font-medium text-text-secondary mb-1.5">拦截灰度模式</label>
-          <el-select v-model="policySettings.riskCommandMode" size="small" class="w-full">
-            <el-option label="灰度告警 (warn - 默认)" value="warn" />
-            <el-option label="严格拦截 (enforce)" value="enforce" />
-            <el-option label="关闭校验 (off)" value="off" />
-          </el-select>
+          <label class="mb-1.5 block text-xs font-medium text-muted-foreground">拦截灰度模式</label>
+          <Select
+            v-model="policySettings.riskCommandMode"
+            :options="riskModeOptions"
+            size="sm"
+          />
         </div>
         <div>
-          <label class="block text-xs font-medium text-text-secondary mb-1.5">交互确认策略 [Y/N]</label>
-          <el-select v-model="policySettings.confirmPolicy" size="small" class="w-full">
-            <el-option label="人工挂起审批 (ask_user - 默认)" value="ask_user" />
-            <el-option label="自动确认 (auto_yes)" value="auto_yes" />
-            <el-option label="自动取消 (auto_no)" value="auto_no" />
-            <el-option label="关闭自动应答 (off)" value="off" />
-          </el-select>
+          <label class="mb-1.5 block text-xs font-medium text-muted-foreground">交互确认策略 [Y/N]</label>
+          <Select
+            v-model="policySettings.confirmPolicy"
+            :options="confirmPolicyOptions"
+            size="sm"
+          />
         </div>
         <div>
-          <label class="block text-xs font-medium text-text-secondary mb-1.5">解析引擎灰度模式</label>
-          <el-select v-model="policySettings.parserEngineMode" size="small" class="w-full">
-            <el-option label="自适应 (auto - 默认)" value="auto" />
-            <el-option label="强制 tree 引擎 (tree_only)" value="tree_only" />
-            <el-option label="应急回退 legacy (legacy_only)" value="legacy_only" />
-          </el-select>
+          <label class="mb-1.5 block text-xs font-medium text-muted-foreground">解析引擎灰度模式</label>
+          <Select
+            v-model="policySettings.parserEngineMode"
+            :options="parserModeOptions"
+            size="sm"
+          />
         </div>
         <div>
-          <label class="block text-xs font-medium text-text-secondary mb-1.5">单设备命令缓存</label>
-          <div class="flex items-center h-8">
-            <el-switch v-model="policySettings.commandCacheEnabled" inline-prompt active-text="启用" inactive-text="禁用" />
-            <span class="text-xs text-text-muted ml-2">命中复用回显</span>
+          <label class="mb-1.5 block text-xs font-medium text-muted-foreground">单设备命令缓存</label>
+          <div class="flex h-7 items-center gap-2">
+            <Switch v-model="policySettings.commandCacheEnabled" />
+            <span class="text-xs text-muted-foreground">命中复用回显</span>
           </div>
         </div>
         <div>
-          <label class="block text-xs font-medium text-text-secondary mb-1.5">单命令内存防爆上限</label>
-          <div class="flex items-center gap-1">
-            <el-input-number v-model="policySettings.rawBufferLimitMB" :min="1" :max="64" size="small" class="w-full" />
-            <span class="text-xs text-text-muted">MB</span>
+          <label class="mb-1.5 block text-xs font-medium text-muted-foreground">单命令内存防爆上限</label>
+          <div class="flex items-center gap-1.5">
+            <Input
+              v-model="policySettings.rawBufferLimitMB"
+              type="number"
+              min="1"
+              max="64"
+              size="sm"
+            />
+            <span class="text-xs text-muted-foreground">MB</span>
           </div>
         </div>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
-        <div class="p-2.5 rounded-lg bg-danger/10 border border-danger/20 text-xs">
-          <span class="font-bold text-danger">阻断 (Block)：</span>
-          <span class="text-text-secondary">拒绝物理下发并降为单命令失败，不终止整机 Run，遵循 ContinueOnCmdError。</span>
+      <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div class="rounded-lg border border-destructive/20 bg-destructive/10 p-2.5 text-xs">
+          <span class="font-bold text-destructive">阻断 (Block)：</span>
+          <span class="text-muted-foreground">拒绝物理下发并降为单命令失败，不终止整机 Run，遵循 ContinueOnCmdError。</span>
         </div>
-        <div class="p-2.5 rounded-lg bg-warning/10 border border-warning/20 text-xs">
+        <div class="rounded-lg border border-warning/20 bg-warning-bg p-2.5 text-xs">
           <span class="font-bold text-warning">确认 (Confirm)：</span>
-          <span class="text-text-secondary">挂起任务触发工程师人工审批，如重启设备、关闭接口、删除核心协议。</span>
+          <span class="text-muted-foreground">挂起任务触发工程师人工审批，如重启设备、关闭接口、删除核心协议。</span>
         </div>
-        <div class="p-2.5 rounded-lg bg-info/10 border border-info/20 text-xs">
+        <div class="rounded-lg border border-info/20 bg-info-bg p-2.5 text-xs">
           <span class="font-bold text-info">告警 (Warn)：</span>
-          <span class="text-text-secondary">输出高危审计警告日志后放行，如全局调试 (debugging) 等。</span>
+          <span class="text-muted-foreground">输出高危审计警告日志后放行，如全局调试 (debugging) 等。</span>
         </div>
       </div>
     </div>
 
     <!-- 规则表格 -->
-    <div class="bg-bg-card border border-border rounded-xl p-4 shadow-card">
-      <div class="flex items-center justify-between mb-3">
-        <h4 class="text-sm font-semibold text-text-primary">风险命令规则清单（{{ rules.length }} 条）</h4>
+    <div class="rounded-xl border border-border bg-card p-4 shadow-card">
+      <div class="mb-3 flex items-center justify-between">
+        <h4 class="text-sm font-semibold text-foreground">风险命令规则清单（{{ rules.length }} 条）</h4>
         <div class="flex items-center gap-2">
-          <el-button size="small" type="primary" :icon="Plus" @click="openCreateDialog">新建规则</el-button>
-          <el-button size="small" :icon="RefreshLeft" @click="resetBuiltinRules" :loading="resetting">
+          <Button size="sm" @click="openCreateDialog">
+            <Plus class="size-3.5" />
+            新建规则
+          </Button>
+          <Button variant="outline" size="sm" :loading="resetting" @click="confirmResetOpen = true">
+            <RotateCcw class="size-3.5" />
             重置内置
-          </el-button>
+          </Button>
         </div>
       </div>
 
-      <el-table :data="rules" v-loading="loading" stripe style="width: 100%" class="custom-table">
-        <el-table-column prop="id" label="ID" width="60" align="center" />
-        <el-table-column prop="vendor" label="适用厂商" width="110">
-          <template #default="{ row }">
-            <el-tag :type="row.vendor === '*' ? 'info' : 'primary'" size="small">
-              {{ row.vendor === '*' ? '全局通用 (*)' : row.vendor.toUpperCase() }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="pattern" label="匹配正则 (Pattern)" min-width="220">
-          <template #default="{ row }">
-            <code class="px-1.5 py-0.5 rounded bg-bg-panel text-xs text-accent font-mono">{{ row.pattern }}</code>
-          </template>
-        </el-table-column>
-        <el-table-column prop="action" label="拦截动作" width="100" align="center">
-          <template #default="{ row }">
-            <el-tag
-              :type="row.action === 'block' ? 'danger' : row.action === 'confirm' ? 'warning' : 'info'"
-              size="small"
-              effect="dark"
-            >
-              {{ row.action === 'block' ? '阻断' : row.action === 'confirm' ? '人工审批' : '告警' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="reason" label="拦截说明 / 风险理由" min-width="240" show-overflow-tooltip />
-        <el-table-column prop="enabled" label="启用" width="80" align="center">
-          <template #default="{ row }">
-            <el-switch v-model="row.enabled" size="small" @change="(v: boolean) => toggleEnabled(row, v)" />
-          </template>
-        </el-table-column>
-        <el-table-column prop="builtin" label="属性" width="90" align="center">
-          <template #default="{ row }">
-            <el-tag :type="row.builtin ? 'success' : ''" size="small">
-              {{ row.builtin ? '内置种子' : '自定义' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="130" align="center" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openEditDialog(row)">编辑</el-button>
-            <el-button link type="danger" size="small" :disabled="row.builtin" @click="removeRule(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <div class="relative overflow-x-auto rounded-lg border border-border">
+        <div
+          v-if="loading"
+          class="absolute inset-0 z-10 flex items-center justify-center bg-background/60"
+        >
+          <Loader2 class="size-5 animate-spin text-primary" />
+        </div>
+        <table class="w-full border-collapse text-left text-sm">
+          <thead class="border-b border-border bg-muted/60 text-xs font-medium text-muted-foreground">
+            <tr>
+              <th class="w-14 px-3 py-2 text-center">ID</th>
+              <th class="w-28 px-3 py-2">适用厂商</th>
+              <th class="min-w-[220px] px-3 py-2">匹配正则 (Pattern)</th>
+              <th class="w-24 px-3 py-2 text-center">拦截动作</th>
+              <th class="min-w-[220px] px-3 py-2">拦截说明 / 风险理由</th>
+              <th class="w-20 px-3 py-2 text-center">启用</th>
+              <th class="w-24 px-3 py-2 text-center">属性</th>
+              <th class="w-28 px-3 py-2 text-center">操作</th>
+            </tr>
+          </thead>
+          <tbody v-if="rules.length > 0" class="divide-y divide-border">
+            <tr v-for="row in rules" :key="row.id" class="transition-colors hover:bg-muted/40">
+              <td class="px-3 py-2 text-center font-mono text-xs text-muted-foreground">{{ row.id }}</td>
+              <td class="px-3 py-2">
+                <Badge :variant="row.vendor === '*' ? 'secondary' : 'info'" size="sm">
+                  {{ row.vendor === '*' ? '全局通用 (*)' : row.vendor.toUpperCase() }}
+                </Badge>
+              </td>
+              <td class="px-3 py-2">
+                <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-primary">{{ row.pattern }}</code>
+              </td>
+              <td class="px-3 py-2 text-center">
+                <Badge
+                  :variant="row.action === 'block' ? 'destructive' : row.action === 'confirm' ? 'warning' : 'info'"
+                  size="sm"
+                >
+                  {{ row.action === 'block' ? '阻断' : row.action === 'confirm' ? '人工审批' : '告警' }}
+                </Badge>
+              </td>
+              <td class="max-w-xs truncate px-3 py-2 text-xs text-muted-foreground" :title="row.reason">
+                {{ row.reason || '-' }}
+              </td>
+              <td class="px-3 py-2 text-center">
+                <Switch
+                  :model-value="row.enabled"
+                  @update:model-value="toggleEnabled(row, $event)"
+                />
+              </td>
+              <td class="px-3 py-2 text-center">
+                <Badge :variant="row.builtin ? 'success' : 'outline'" size="sm">
+                  {{ row.builtin ? '内置种子' : '自定义' }}
+                </Badge>
+              </td>
+              <td class="px-3 py-2 text-center">
+                <div class="flex items-center justify-center gap-1">
+                  <Button variant="link" size="sm" @click="openEditDialog(row)">编辑</Button>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="text-destructive"
+                    :disabled="row.builtin"
+                    @click="requestRemoveRule(row)"
+                  >
+                    删除
+                  </Button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="!loading && rules.length === 0" class="py-8">
+          <EmptyState title="暂无风险命令规则" />
+        </div>
+      </div>
     </div>
 
     <!-- 规则编辑弹窗 -->
-    <el-dialog v-model="dialogVisible" :title="editingRule.id ? '编辑风险命令规则' : '新建风险命令规则'" width="560px" destroy-on-close>
-      <el-form :model="editingRule" label-width="110px">
-        <el-form-item label="适用厂商">
-          <el-select
-            v-model="editingRule.vendor"
-            class="w-full"
-            filterable
-            allow-create
-            default-first-option
-            placeholder="* 表示全局通用"
-          >
-            <el-option label="* (全局通用)" value="*" />
-            <el-option label="HUAWEI" value="huawei" />
-            <el-option label="H3C" value="h3c" />
-            <el-option label="CISCO" value="cisco" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="产品分类">
-          <el-input v-model="editingRule.category" placeholder="如 s / ce / ar / fw / wlan / *（可留空）" />
-        </el-form-item>
-        <el-form-item label="匹配正则">
-          <el-input
+    <Dialog
+      v-model:open="dialogVisible"
+      :title="editingRule.id ? '编辑风险命令规则' : '新建风险命令规则'"
+      size="md"
+    >
+      <div class="space-y-3">
+        <div>
+          <label class="mb-1 block text-xs font-medium text-muted-foreground">适用厂商（支持输入自定义厂商或 *）</label>
+          <div class="flex gap-2">
+            <Select
+              :model-value="vendorPresetValue"
+              :options="vendorPresetOptions"
+              size="sm"
+              class="w-40 shrink-0"
+              @update:model-value="applyVendorPreset(String($event))"
+            />
+            <Input
+              v-model="editingRule.vendor"
+              placeholder="* 表示全局通用，如 huawei / h3c / cisco"
+              size="sm"
+            />
+          </div>
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-medium text-muted-foreground">产品分类</label>
+          <Input v-model="editingRule.category" placeholder="如 s / ce / ar / fw / wlan / *（可留空）" size="sm" />
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-medium text-muted-foreground">匹配正则</label>
+          <Textarea
             v-model="editingRule.pattern"
-            type="textarea"
             :rows="2"
             placeholder="如 (?i)^\s*undo\s+ipsec\s+policy\b"
           />
-        </el-form-item>
-        <el-form-item label="拦截动作">
-          <el-select v-model="editingRule.action" class="w-full">
-            <el-option label="阻断 (block)" value="block" />
-            <el-option label="人工审批 (confirm)" value="confirm" />
-            <el-option label="告警 (warn)" value="warn" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="风险理由">
-          <el-input v-model="editingRule.reason" type="textarea" :rows="2" placeholder="面向工程师的拦截理由与处置建议" />
-        </el-form-item>
-        <el-form-item label="启用">
-          <el-switch v-model="editingRule.enabled" />
-        </el-form-item>
-      </el-form>
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-medium text-muted-foreground">拦截动作</label>
+          <Select v-model="editingRule.action" :options="actionOptions" size="sm" />
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-medium text-muted-foreground">风险理由</label>
+          <Textarea v-model="editingRule.reason" :rows="2" placeholder="面向工程师的拦截理由与处置建议" />
+        </div>
+        <div class="flex items-center gap-2 pt-1">
+          <Switch v-model="editingRule.enabled" />
+          <span class="text-xs text-foreground">启用该规则</span>
+        </div>
+      </div>
 
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="savingRule" @click="submitRule">保存</el-button>
+        <Button variant="outline" @click="dialogVisible = false">取消</Button>
+        <Button :loading="savingRule" @click="submitRule">保存</Button>
       </template>
-    </el-dialog>
+    </Dialog>
+
+    <ConfirmDialog
+      v-model:open="confirmDeleteOpen"
+      title="删除确认"
+      :message="pendingDeleteRule ? `确认删除自定义规则「${pendingDeleteRule.pattern}」？` : ''"
+      confirm-text="删除"
+      variant="destructive"
+      @confirm="confirmRemoveRule"
+    />
+
+    <ConfirmDialog
+      v-model:open="confirmResetOpen"
+      title="重置内置规则"
+      message="将清空并恢复全部内置风险命令种子规则（自定义规则不受影响），确认继续？"
+      confirm-text="重置"
+      variant="destructive"
+      :loading="resetting"
+      @confirm="resetBuiltinRules"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Call } from '@wailsio/runtime'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, RefreshLeft } from '@element-plus/icons-vue'
+import { Loader2, Plus, RefreshCw, RotateCcw, ShieldAlert } from '@lucide/vue'
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  Dialog,
+  EmptyState,
+  Input,
+  Select,
+  Switch,
+  Textarea,
+} from '@/shared/components/ui'
+import { toast } from '@/shared/composables/useToast'
 
 interface RiskCommand {
   id: number
@@ -210,6 +281,46 @@ interface RiskCommand {
   builtin: boolean
 }
 
+interface SettingsPayload extends Record<string, unknown> {
+  riskCommandMode?: string
+  confirmPolicy?: string
+  parserEngineMode?: string
+  commandCacheEnabled?: boolean
+  rawBufferLimitMB?: number
+}
+
+const riskModeOptions = [
+  { label: '灰度告警 (warn - 默认)', value: 'warn' },
+  { label: '严格拦截 (enforce)', value: 'enforce' },
+  { label: '关闭校验 (off)', value: 'off' },
+]
+
+const confirmPolicyOptions = [
+  { label: '人工挂起审批 (ask_user - 默认)', value: 'ask_user' },
+  { label: '自动确认 (auto_yes)', value: 'auto_yes' },
+  { label: '自动取消 (auto_no)', value: 'auto_no' },
+  { label: '关闭自动应答 (off)', value: 'off' },
+]
+
+const parserModeOptions = [
+  { label: '自适应 (auto - 默认)', value: 'auto' },
+  { label: '强制 tree 引擎 (tree_only)', value: 'tree_only' },
+  { label: '应急回退 legacy (legacy_only)', value: 'legacy_only' },
+]
+
+const vendorPresetOptions = [
+  { label: '* (全局通用)', value: '*' },
+  { label: 'HUAWEI', value: 'huawei' },
+  { label: 'H3C', value: 'h3c' },
+  { label: 'CISCO', value: 'cisco' },
+]
+
+const actionOptions = [
+  { label: '阻断 (block)', value: 'block' },
+  { label: '人工审批 (confirm)', value: 'confirm' },
+  { label: '告警 (warn)', value: 'warn' },
+]
+
 const rules = ref<RiskCommand[]>([])
 const loading = ref(false)
 const savingPolicy = ref(false)
@@ -220,62 +331,92 @@ const policySettings = ref({
   confirmPolicy: 'ask_user',
   parserEngineMode: 'auto',
   commandCacheEnabled: false,
-  rawBufferLimitMB: 8
+  rawBufferLimitMB: 8,
 })
 
-// 规则编辑弹窗状态
 const dialogVisible = ref(false)
 const savingRule = ref(false)
-const editingRule = ref<Partial<RiskCommand>>({})
+const editingRule = ref<RiskCommand>({
+  id: 0,
+  vendor: '*',
+  category: '',
+  pattern: '',
+  action: 'warn',
+  reason: '',
+  enabled: true,
+  builtin: false,
+})
 
-const fetchPolicySettings = async () => {
+const confirmDeleteOpen = ref(false)
+const pendingDeleteRule = ref<RiskCommand | null>(null)
+const confirmResetOpen = ref(false)
+
+const vendorPresetValue = computed(() => {
+  const known = vendorPresetOptions.find((item) => item.value === editingRule.value.vendor)
+  return known ? known.value : '*'
+})
+
+function applyVendorPreset(value: string): void {
+  editingRule.value.vendor = value
+}
+
+function getErrMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
+const fetchPolicySettings = async (): Promise<void> => {
   try {
-    const raw = await Call.ByName('ui.SettingsService.LoadSettings') as any
+    const raw = (await Call.ByName('ui.SettingsService.LoadSettings')) as SettingsPayload | null
     if (raw) {
       if (raw.riskCommandMode) policySettings.value.riskCommandMode = raw.riskCommandMode
       if (raw.confirmPolicy) policySettings.value.confirmPolicy = raw.confirmPolicy
       if (raw.parserEngineMode) policySettings.value.parserEngineMode = raw.parserEngineMode
-      if (typeof raw.commandCacheEnabled === 'boolean') policySettings.value.commandCacheEnabled = raw.commandCacheEnabled
-      if (typeof raw.rawBufferLimitMB === 'number' && raw.rawBufferLimitMB > 0) policySettings.value.rawBufferLimitMB = raw.rawBufferLimitMB
+      if (typeof raw.commandCacheEnabled === 'boolean') {
+        policySettings.value.commandCacheEnabled = raw.commandCacheEnabled
+      }
+      if (typeof raw.rawBufferLimitMB === 'number' && raw.rawBufferLimitMB > 0) {
+        policySettings.value.rawBufferLimitMB = raw.rawBufferLimitMB
+      }
     }
-  } catch (err: any) {
-    // 静默兜底
+  } catch {
+    // 静默兜底使用默认值
   }
 }
 
-const savePolicySettings = async () => {
+const savePolicySettings = async (): Promise<void> => {
   savingPolicy.value = true
   try {
-    const raw = (await Call.ByName('ui.SettingsService.LoadSettings')) as any || {}
+    const raw = ((await Call.ByName('ui.SettingsService.LoadSettings')) as SettingsPayload | null) ?? {}
     raw.riskCommandMode = policySettings.value.riskCommandMode
     raw.confirmPolicy = policySettings.value.confirmPolicy
     raw.parserEngineMode = policySettings.value.parserEngineMode
     raw.commandCacheEnabled = policySettings.value.commandCacheEnabled
-    raw.rawBufferLimitMB = policySettings.value.rawBufferLimitMB
+    raw.rawBufferLimitMB = Math.min(64, Math.max(1, Number(policySettings.value.rawBufferLimitMB) || 8))
     await Call.ByName('ui.SettingsService.SaveSettings', raw)
-    ElMessage.success('安全门禁与灰度策略配置已保存并即时生效')
-  } catch (err: any) {
-    ElMessage.error('保存策略配置失败: ' + (err?.message || err))
+    toast.success('安全门禁与灰度策略配置已保存并即时生效')
+  } catch (err: unknown) {
+    toast.error(`保存策略配置失败: ${getErrMessage(err)}`)
   } finally {
     savingPolicy.value = false
   }
 }
 
-const fetchRules = async () => {
+const fetchRules = async (): Promise<void> => {
   loading.value = true
   try {
-    const res = await Call.ByName('ui.SettingsService.GetRiskCommands') as RiskCommand[]
+    const res = (await Call.ByName('ui.SettingsService.GetRiskCommands')) as RiskCommand[] | null
     if (Array.isArray(res)) {
       rules.value = res
     }
-  } catch (err: any) {
-    ElMessage.error('获取风险命令规则列表失败: ' + (err?.message || err))
+  } catch (err: unknown) {
+    toast.error(`获取风险命令规则列表失败: ${getErrMessage(err)}`)
   } finally {
     loading.value = false
   }
 }
 
-const openCreateDialog = () => {
+const openCreateDialog = (): void => {
   editingRule.value = {
     id: 0,
     vendor: '*',
@@ -284,100 +425,86 @@ const openCreateDialog = () => {
     action: 'warn',
     reason: '',
     enabled: true,
-    builtin: false
+    builtin: false,
   }
   dialogVisible.value = true
 }
 
-const openEditDialog = (row: RiskCommand) => {
+const openEditDialog = (row: RiskCommand): void => {
   editingRule.value = { ...row }
   dialogVisible.value = true
 }
 
-const submitRule = async () => {
+const submitRule = async (): Promise<void> => {
   const rule = editingRule.value
-  if (!rule.pattern || !rule.pattern.trim()) {
-    ElMessage.warning('匹配正则为必填项')
+  if (!rule.pattern.trim()) {
+    toast.warning('匹配正则为必填项')
     return
   }
-  if (!rule.vendor) {
+  if (!rule.vendor.trim()) {
     rule.vendor = '*'
-  }
-  if (!rule.action) {
-    rule.action = 'warn'
   }
   savingRule.value = true
   try {
     await Call.ByName('ui.SettingsService.SaveRiskCommand', rule)
-    ElMessage.success('风险命令规则已保存并热重载')
+    toast.success('风险命令规则已保存并热重载')
     dialogVisible.value = false
     await fetchRules()
-  } catch (err: any) {
-    ElMessage.error('保存风险命令规则失败: ' + (err?.message || err))
+  } catch (err: unknown) {
+    toast.error(`保存风险命令规则失败: ${getErrMessage(err)}`)
   } finally {
     savingRule.value = false
   }
 }
 
-const toggleEnabled = async (row: RiskCommand, value: boolean) => {
+const toggleEnabled = async (row: RiskCommand, value: boolean): Promise<void> => {
+  const prev = row.enabled
+  row.enabled = value
   try {
     await Call.ByName('ui.SettingsService.SaveRiskCommand', { ...row, enabled: value })
-    ElMessage.success(value ? '规则已启用' : '规则已停用')
-  } catch (err: any) {
-    row.enabled = !value
-    ElMessage.error('切换规则状态失败: ' + (err?.message || err))
+    toast.success(value ? '规则已启用' : '规则已停用')
+  } catch (err: unknown) {
+    row.enabled = prev
+    toast.error(`切换规则状态失败: ${getErrMessage(err)}`)
   }
 }
 
-const removeRule = async (row: RiskCommand) => {
-  try {
-    await ElMessageBox.confirm(`确认删除自定义规则「${row.pattern}」？`, '删除确认', {
-      type: 'warning',
-      confirmButtonText: '删除',
-      cancelButtonText: '取消'
-    })
-  } catch {
-    return
-  }
+const requestRemoveRule = (row: RiskCommand): void => {
+  pendingDeleteRule.value = row
+  confirmDeleteOpen.value = true
+}
+
+const confirmRemoveRule = async (): Promise<void> => {
+  const row = pendingDeleteRule.value
+  confirmDeleteOpen.value = false
+  if (!row) return
   try {
     await Call.ByName('ui.SettingsService.DeleteRiskCommand', row.id)
-    ElMessage.success('规则已删除')
+    toast.success('规则已删除')
     await fetchRules()
-  } catch (err: any) {
-    ElMessage.error('删除规则失败: ' + (err?.message || err))
+  } catch (err: unknown) {
+    toast.error(`删除规则失败: ${getErrMessage(err)}`)
+  } finally {
+    pendingDeleteRule.value = null
   }
 }
 
-const resetBuiltinRules = async () => {
-  try {
-    await ElMessageBox.confirm('将清空并恢复全部内置风险命令种子规则（自定义规则不受影响），确认继续？', '重置内置规则', {
-      type: 'warning',
-      confirmButtonText: '重置',
-      cancelButtonText: '取消'
-    })
-  } catch {
-    return
-  }
+const resetBuiltinRules = async (): Promise<void> => {
   resetting.value = true
   try {
     await Call.ByName('ui.SettingsService.ResetRiskCommandRules')
-    ElMessage.success('内置风险命令规则已重置')
+    toast.success('内置风险命令规则已重置')
+    confirmResetOpen.value = false
     await fetchRules()
-  } catch (err: any) {
-    ElMessage.error('重置内置规则失败: ' + (err?.message || err))
+  } catch (err: unknown) {
+    toast.error(`重置内置规则失败: ${getErrMessage(err)}`)
   } finally {
     resetting.value = false
   }
 }
 
 onMounted(() => {
-  fetchRules()
-  fetchPolicySettings()
+  void fetchRules()
+  void fetchPolicySettings()
 })
 </script>
-
-<style scoped>
-.risk-command-panel {
-  width: 100%;
-}
-</style>

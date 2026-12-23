@@ -5,7 +5,7 @@
       <div>
         <div class="flex items-center gap-3">
           <h1 class="text-xl font-bold text-text-primary tracking-tight">自动化设备巡检与合流工作台</h1>
-          <el-tag type="primary" effect="plain" size="small" class="font-mono">P4 Complete</el-tag>
+          <Badge variant="info" size="sm" class="font-mono">P4 Complete</Badge>
         </div>
         <p class="text-xs text-text-muted mt-1">
           指标采集与外置阈值判定 · 前置项优先编排 · 专家处置指导 · 统一交付合流矩阵
@@ -13,43 +13,39 @@
       </div>
       <div class="flex items-center gap-3">
         <!-- 运行实例切换 -->
-        <el-select
-          v-model="selectedRunID"
+        <Select
+          :model-value="selectedRunID"
           placeholder="选择巡检执行记录"
-          size="default"
-          style="width: 260px"
-          @change="handleRunChange"
-        >
-          <el-option label="全局最新巡检结果" value="" />
-          <el-option
-            v-for="run in recentRuns"
-            :key="run.id"
-            :label="`${run.name} (${formatTime(run.createdAt)})`"
-            :value="run.id"
-          />
-        </el-select>
+          class="w-[260px]"
+          :options="runOptions"
+          @update:model-value="handleRunSelect"
+        />
 
-        <el-button type="primary" :icon="VideoPlay" @click="openLaunchModal">
+        <Button variant="default" @click="openLaunchModal">
+          <Play class="size-4" aria-hidden="true" />
           发起巡检
-        </el-button>
+        </Button>
 
-        <el-dropdown trigger="click" @command="handleExportCommand">
-          <el-button :icon="Download">
-            导出报告 <el-icon class="el-icon--right"><ArrowDown /></el-icon>
-          </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="csv:zh">导出为 CSV（中文，含 UTF-8 BOM）</el-dropdown-item>
-              <el-dropdown-item command="csv:en">Export as CSV (English)</el-dropdown-item>
-              <el-dropdown-item command="json:zh">导出为 JSON（中文结构化数据）</el-dropdown-item>
-              <el-dropdown-item command="json:en">Export as JSON (English)</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <details class="relative" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
+          <summary class="list-none cursor-pointer inline-flex h-8 items-center gap-2 rounded-md border border-border bg-bg-panel px-3 text-sm font-medium text-text-primary hover:bg-bg-hover focus-visible:outline focus-visible:outline-accent">
+            <Download class="size-4" aria-hidden="true" />
+            导出报告 <ChevronDown class="size-4" aria-hidden="true" />
+          </summary>
+          <div
+            class="absolute right-0 top-full z-30 mt-2 min-w-max rounded-lg border border-border bg-bg-panel p-1 shadow-card"
+            @click="($event.currentTarget as HTMLElement).closest('details')?.removeAttribute('open')"
+          >
+            <button type="button" class="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover" @click="handleExportCommand('csv:zh')">导出为 CSV（中文，含 UTF-8 BOM）</button>
+            <button type="button" class="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover" @click="handleExportCommand('csv:en')">Export as CSV (English)</button>
+            <button type="button" class="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover" @click="handleExportCommand('json:zh')">导出为 JSON（中文结构化数据）</button>
+            <button type="button" class="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover" @click="handleExportCommand('json:en')">Export as JSON (English)</button>
+          </div>
+        </details>
 
-        <el-button :icon="Refresh" @click="handleRefreshAll" :loading="loading">
+        <Button variant="outline" :loading="loading" @click="handleRefreshAll">
+          <RefreshCw v-if="!loading" class="size-4" aria-hidden="true" />
           刷新
-        </el-button>
+        </Button>
       </div>
     </div>
 
@@ -91,71 +87,88 @@
 
     <!-- 核心标签页区域 -->
     <div class="flex-1 min-h-0 bg-bg-panel border border-border rounded-xl shadow-card flex flex-col overflow-hidden">
-      <el-tabs v-model="activeTab" class="h-full flex flex-col custom-tabs" @tab-change="handleTabChange">
+      <div class="h-full flex flex-col min-h-0">
+        <div class="flex shrink-0 items-center gap-2 px-6 py-3 border-b border-border" role="tablist" aria-label="巡检工作区">
+          <Button
+            id="inspection-matrix-tab"
+            role="tab"
+            :aria-selected="activeTab === 'matrix'"
+            aria-controls="inspection-matrix-panel"
+            :variant="activeTab === 'matrix' ? 'default' : 'ghost'"
+            size="sm"
+            @click="switchTab('matrix')"
+          >
+            巡检报告与明细矩阵
+          </Button>
+          <Button
+            id="inspection-templates-tab"
+            role="tab"
+            :aria-selected="activeTab === 'templates'"
+            aria-controls="inspection-templates-panel"
+            :variant="activeTab === 'templates' ? 'default' : 'ghost'"
+            size="sm"
+            @click="switchTab('templates')"
+          >
+            巡检模板与规则库
+          </Button>
+        </div>
+
         <!-- 标签页 1: 巡检结果与矩阵 -->
-        <el-tab-pane label="巡检报告与明细矩阵" name="matrix" class="h-full">
+        <div
+          v-show="activeTab === 'matrix'"
+          id="inspection-matrix-panel"
+          role="tabpanel"
+          aria-labelledby="inspection-matrix-tab"
+          class="flex-1 min-h-0"
+        >
           <div class="h-full flex flex-col p-4 space-y-3">
             <!-- 过滤筛选栏 -->
             <div class="flex items-center justify-between gap-3 flex-wrap bg-bg-secondary/40 p-3 rounded-lg border border-border/50">
               <div class="flex items-center gap-2.5 flex-wrap">
-                <el-input
-                  v-model="searchFilter.deviceIP"
-                  placeholder="搜索设备 IP..."
-                  :prefix-icon="Search"
-                  clearable
-                  size="small"
-                  style="width: 170px"
-                  @change="loadResults"
-                />
-                <el-select
-                  v-model="searchFilter.status"
+                <div class="w-[170px]">
+                  <Input
+                    :model-value="searchFilter.deviceIP"
+                    placeholder="搜索设备 IP..."
+                    clearable
+                    size="sm"
+                    @update:model-value="handleDeviceIPUpdate"
+                    @change="loadResults"
+                    @keyup.enter="loadResults"
+                  />
+                </div>
+                <Select
+                  :model-value="searchFilter.status"
                   placeholder="结果状态"
-                  clearable
-                  size="small"
-                  style="width: 130px"
-                  @change="loadResults"
-                >
-                  <el-option label="通过 (PASS)" value="TEST_PASS" />
-                  <el-option label="失败 (FAIL)" value="TEST_FAIL" />
-                  <el-option label="告警 (WARNING)" value="TEST_WARNING" />
-                  <el-option label="异常 (EXCEPT)" value="TEST_EXCEPT" />
-                </el-select>
-                <el-select
-                  v-model="searchFilter.severity"
-                  placeholder="严重度"
-                  clearable
-                  size="small"
-                  style="width: 120px"
-                  @change="loadResults"
-                >
-                  <el-option label="Blocker (致命)" value="blocker" />
-                  <el-option label="Major (严重)" value="major" />
-                  <el-option label="Minor (一般)" value="minor" />
-                  <el-option label="Info (提示)" value="info" />
-                </el-select>
-                <el-select
-                  v-model="searchFilter.category"
-                  placeholder="分类"
-                  clearable
-                  size="small"
-                  style="width: 120px"
-                  @change="filterLocalResults"
-                >
-                  <el-option label="系统基础" value="system" />
-                  <el-option label="运行环境" value="environment" />
-                  <el-option label="性能负载" value="performance" />
-                  <el-option label="接口链路" value="interface" />
-                  <el-option label="路由协议" value="routing" />
-                  <el-option label="安全合规" value="security" />
-                </el-select>
-                <el-input
-                  v-model="searchFilter.keyword"
-                  placeholder="关键词 (项名/命令/建议)..."
-                  clearable
-                  size="small"
-                  style="width: 200px"
-                  @input="filterLocalResults"
+                  size="sm"
+                  class="w-[140px]"
+                  :options="statusFilterOptions"
+                  @update:model-value="handleStatusFilterChange"
                 />
+                <Select
+                  :model-value="searchFilter.severity"
+                  placeholder="严重度"
+                  size="sm"
+                  class="w-[130px]"
+                  :options="severityFilterOptions"
+                  @update:model-value="handleSeverityFilterChange"
+                />
+                <Select
+                  :model-value="searchFilter.category"
+                  placeholder="分类"
+                  size="sm"
+                  class="w-[130px]"
+                  :options="categoryFilterOptions"
+                  @update:model-value="handleCategoryFilterChange"
+                />
+                <div class="w-[200px]">
+                  <Input
+                    :model-value="searchFilter.keyword"
+                    placeholder="关键词 (项名/命令/建议)..."
+                    clearable
+                    size="sm"
+                    @update:model-value="handleKeywordUpdate"
+                  />
+                </div>
               </div>
               <div class="text-xs text-text-muted">
                 共 <span class="font-mono font-semibold text-text-primary">{{ filteredResults.length }}</span> 条检查记录
@@ -163,119 +176,128 @@
             </div>
 
             <!-- 结果列表表格 -->
-            <div class="flex-1 overflow-hidden border border-border rounded-lg">
-              <el-table
-                :data="filteredResults"
-                height="100%"
-                stripe
-                size="small"
-                v-loading="loading"
+            <div class="relative flex-1 min-h-0 overflow-auto border border-border rounded-lg scrollbar-custom">
+              <div
+                v-if="loading"
+                class="absolute inset-0 z-20 flex items-center justify-center bg-background/70 backdrop-blur-[1px]"
               >
-                <el-table-column label="设备 IP" prop="deviceIp" width="135">
-                  <template #default="{ row }">
-                    <span class="font-mono font-semibold text-accent">{{ row.deviceIp }}</span>
-                  </template>
-                </el-table-column>
+                <div class="flex items-center gap-2 text-xs text-text-muted">
+                  <Loader2 class="size-4 animate-spin text-accent" aria-hidden="true" />
+                  <span>正在加载巡检结果...</span>
+                </div>
+              </div>
 
-                <el-table-column label="检查项" min-width="170">
-                  <template #default="{ row }">
-                    <div class="flex flex-col">
-                      <span class="font-medium text-text-primary">{{ row.itemName }}</span>
-                      <span class="font-mono text-[10px] text-text-muted">{{ row.itemCode }}</span>
-                    </div>
-                  </template>
-                </el-table-column>
-
-                <el-table-column label="分类" prop="category" width="95">
-                  <template #default="{ row }">
-                    <el-tag size="small" effect="plain" class="capitalize text-[11px]">
-                      {{ formatCategory(row.category) }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-
-                <el-table-column label="判定状态" width="110" align="center">
-                  <template #default="{ row }">
-                    <el-tag
-                      size="small"
-                      :type="getResultTagType(row.status)"
-                      effect="dark"
-                      class="font-mono font-bold text-[11px]"
-                    >
-                      {{ row.status }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-
-                <el-table-column label="严重度" width="95" align="center">
-                  <template #default="{ row }">
-                    <el-tag
-                      size="small"
-                      :type="getSeverityTagType(row.severity)"
-                      effect="light"
-                      class="capitalize text-[11px]"
-                    >
-                      {{ row.severity }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-
-                <el-table-column label="实际采集值 / 判定基准" min-width="160">
-                  <template #default="{ row }">
-                    <div class="flex flex-col text-xs">
-                      <div class="flex items-center gap-1">
-                        <span class="text-text-muted">采集值:</span>
-                        <span class="font-mono font-semibold text-text-primary">{{ row.actualValue || '-' }}</span>
+              <table v-if="filteredResults.length > 0" class="w-full border-collapse text-left text-xs">
+                <thead class="sticky top-0 z-10 bg-bg-secondary text-text-secondary border-b border-border">
+                  <tr>
+                    <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[135px]">设备 IP</th>
+                    <th class="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[170px]">检查项</th>
+                    <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[95px]">分类</th>
+                    <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[115px] text-center">判定状态</th>
+                    <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[95px] text-center">严重度</th>
+                    <th class="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[160px]">实际采集值 / 判定基准</th>
+                    <th class="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[220px]">问题描述与修复建议</th>
+                    <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[100px] text-center sticky right-0 bg-bg-secondary">操作</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-border/60">
+                  <tr
+                    v-for="row in filteredResults"
+                    :key="row.id || `${row.deviceIp}-${row.itemCode}`"
+                    class="odd:bg-bg-panel even:bg-bg-secondary/25 hover:bg-bg-hover/70 transition-colors"
+                  >
+                    <td class="px-3 py-2.5 align-middle whitespace-nowrap">
+                      <span class="font-mono font-semibold text-accent">{{ row.deviceIp }}</span>
+                    </td>
+                    <td class="px-3 py-2.5 align-middle">
+                      <div class="flex flex-col">
+                        <span class="font-medium text-text-primary">{{ row.itemName }}</span>
+                        <span class="font-mono text-[10px] text-text-muted">{{ row.itemCode }}</span>
                       </div>
-                      <div class="text-[11px] text-text-muted truncate" :title="row.thresholdHit">
-                        基准: {{ row.thresholdHit || '无阈值要求' }}
+                    </td>
+                    <td class="px-3 py-2.5 align-middle whitespace-nowrap">
+                      <Badge variant="outline" size="sm" class="capitalize text-[11px]">
+                        {{ formatCategory(row.category) }}
+                      </Badge>
+                    </td>
+                    <td class="px-3 py-2.5 align-middle text-center whitespace-nowrap">
+                      <Badge
+                        :variant="getResultBadgeVariant(row.status)"
+                        size="sm"
+                        class="font-mono font-bold text-[11px]"
+                      >
+                        {{ row.status }}
+                      </Badge>
+                    </td>
+                    <td class="px-3 py-2.5 align-middle text-center whitespace-nowrap">
+                      <Badge
+                        :variant="getSeverityBadgeVariant(row.severity)"
+                        size="sm"
+                        class="capitalize text-[11px]"
+                      >
+                        {{ row.severity }}
+                      </Badge>
+                    </td>
+                    <td class="px-3 py-2.5 align-middle max-w-[240px]">
+                      <div class="flex flex-col text-xs">
+                        <div class="flex items-center gap-1">
+                          <span class="text-text-muted shrink-0">采集值:</span>
+                          <span class="font-mono font-semibold text-text-primary truncate">{{ row.actualValue || '-' }}</span>
+                        </div>
+                        <div class="text-[11px] text-text-muted truncate" :title="row.thresholdHit">
+                          基准: {{ row.thresholdHit || '无阈值要求' }}
+                        </div>
                       </div>
-                    </div>
-                  </template>
-                </el-table-column>
+                    </td>
+                    <td class="px-3 py-2.5 align-middle max-w-[320px]">
+                      <div class="flex flex-col text-xs space-y-0.5">
+                        <div v-if="row.problem" class="text-danger truncate" :title="row.problem">
+                          {{ row.problem }}
+                        </div>
+                        <div v-if="row.advice" class="text-text-muted truncate" :title="row.advice">
+                          💡 {{ row.advice }}
+                        </div>
+                        <div v-if="!row.problem && !row.advice" class="text-success text-[11px]">
+                          指标正常，无需处理
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 align-middle text-center whitespace-nowrap sticky right-0 bg-inherit">
+                      <Button variant="link" size="sm" class="h-auto px-1 py-0" @click="openEvidenceDrawer(row)">
+                        举证详情
+                      </Button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
 
-                <el-table-column label="问题描述与修复建议" min-width="220">
-                  <template #default="{ row }">
-                    <div class="flex flex-col text-xs space-y-0.5">
-                      <div v-if="row.problem" class="text-danger truncate" :title="row.problem">
-                        {{ row.problem }}
-                      </div>
-                      <div v-if="row.advice" class="text-text-muted truncate" :title="row.advice">
-                        💡 {{ row.advice }}
-                      </div>
-                      <div v-if="!row.problem && !row.advice" class="text-success text-[11px]">
-                        指标正常，无需处理
-                      </div>
-                    </div>
-                  </template>
-                </el-table-column>
-
-                <el-table-column label="操作" width="100" align="center" fixed="right">
-                  <template #default="{ row }">
-                    <el-button link type="primary" size="small" @click="openEvidenceDrawer(row)">
-                      举证详情
-                    </el-button>
-                  </template>
-                </el-table-column>
-
-                <template #empty>
-                  <el-empty description="暂无巡检结果数据，请先选择设备发起巡检" />
-                </template>
-              </el-table>
+              <EmptyState
+                v-else-if="!loading"
+                title="暂无巡检结果数据"
+                description="请先选择设备发起巡检，或调整上方筛选条件"
+                class="h-full"
+              />
             </div>
           </div>
-        </el-tab-pane>
+        </div>
 
         <!-- 标签页 2: 巡检模板与规则库 -->
-        <el-tab-pane label="巡检模板与规则库" name="templates" class="h-full">
+        <div
+          v-show="activeTab === 'templates'"
+          id="inspection-templates-panel"
+          role="tabpanel"
+          aria-labelledby="inspection-templates-tab"
+          class="flex-1 min-h-0"
+        >
           <div class="h-full flex divide-x divide-border">
             <!-- 左侧：模板列表 -->
-            <div class="w-80 flex flex-col h-full bg-bg-panel/50">
+            <div class="w-80 shrink-0 flex flex-col h-full bg-bg-panel/50">
               <div class="p-3 border-b border-border flex items-center justify-between">
                 <span class="text-xs font-semibold text-text-primary">巡检模板 ({{ templates.length }})</span>
-                <el-button size="small" type="primary" link :icon="Plus" @click="openTemplateModal(null)">
+                <Button variant="link" size="sm" class="h-auto px-1 py-0" @click="openTemplateModal(null)">
+                  <Plus class="size-3.5" aria-hidden="true" />
                   新建模板
-                </el-button>
+                </Button>
               </div>
 
               <div class="flex-1 overflow-y-auto divide-y divide-border/60 scrollbar-custom">
@@ -286,23 +308,38 @@
                   :class="{ 'bg-accent/10 border-l-4 border-l-accent': selectedTemplate?.id === tpl.id }"
                   @click="selectTemplate(tpl)"
                 >
-                  <div class="flex items-center justify-between mb-1">
-                    <span class="font-medium text-sm text-text-primary">{{ tpl.name }}</span>
-                    <el-tag size="small" effect="plain" class="capitalize text-[10px]">
+                  <div class="flex items-center justify-between mb-1 gap-2">
+                    <span class="font-medium text-sm text-text-primary truncate">{{ tpl.name }}</span>
+                    <Badge variant="outline" size="sm" class="capitalize text-[10px] shrink-0">
                       {{ tpl.category }}
-                    </el-tag>
+                    </Badge>
                   </div>
                   <div class="text-xs text-text-muted line-clamp-1 mb-2">
                     {{ tpl.description || '无模板说明' }}
                   </div>
                   <div class="flex items-center justify-between text-[11px] text-text-muted">
                     <span class="font-mono">{{ tpl.vendor }}</span>
-                    <div class="flex items-center gap-1">
-                      <el-button link type="primary" size="small" @click.stop="openTemplateModal(tpl)">编辑</el-button>
-                      <el-button link type="danger" size="small" @click.stop="handleDeleteTemplate(tpl)">删除</el-button>
+                    <div class="flex items-center gap-2">
+                      <Button variant="link" size="sm" class="h-auto px-1 py-0 text-xs" @click.stop="openTemplateModal(tpl)">
+                        编辑
+                      </Button>
+                      <Button
+                        variant="link"
+                        size="sm"
+                        class="h-auto px-1 py-0 text-xs text-destructive hover:text-destructive/80"
+                        @click.stop="handleDeleteTemplate(tpl)"
+                      >
+                        删除
+                      </Button>
                     </div>
                   </div>
                 </div>
+
+                <EmptyState
+                  v-if="templates.length === 0"
+                  title="暂无巡检模板"
+                  description="点击上方「新建模板」创建巡检模板"
+                />
               </div>
             </div>
 
@@ -316,13 +353,14 @@
                       {{ selectedTemplate.description || '支持动态配置阈值与前置执行' }}
                     </p>
                   </div>
-                  <el-button type="primary" size="small" :icon="Plus" @click="openItemModal(null)">
+                  <Button variant="default" size="sm" @click="openItemModal(null)">
+                    <Plus class="size-3.5" aria-hidden="true" />
                     添加检查项
-                  </el-button>
+                  </Button>
                 </div>
 
                 <!-- 检查项分组树（报表/展示分层，不影响检查项执行逻辑） -->
-                <div class="flex-shrink-0">
+                <div class="shrink-0">
                   <InspectionGroupTree
                     :groups="templateGroups"
                     :item-codes="templateItemCodes"
@@ -332,87 +370,116 @@
                     <span class="text-[11px] text-text-muted">
                       分组仅用于报表与展示分层，不改变检查项执行顺序；旧模板可保持为空（按扁平列表展示）。
                     </span>
-                    <el-button size="small" type="primary" :loading="savingGroups" @click="saveTemplateGroups">
+                    <Button variant="default" size="sm" :loading="savingGroups" @click="saveTemplateGroups">
                       保存分组
-                    </el-button>
+                    </Button>
                   </div>
                 </div>
 
-                <div class="flex-1 overflow-hidden border border-border rounded-lg">
-                  <el-table :data="templateItems" height="100%" stripe size="small" v-loading="itemsLoading">
-                    <el-table-column label="启用" width="65" align="center">
-                      <template #default="{ row }">
-                        <el-switch
-                          v-model="row.enabled"
-                          size="small"
-                          @change="(val: any) => handleToggleItem(row, Boolean(val))"
-                        />
-                      </template>
-                    </el-table-column>
+                <div class="relative flex-1 min-h-0 overflow-auto border border-border rounded-lg scrollbar-custom">
+                  <div
+                    v-if="itemsLoading"
+                    class="absolute inset-0 z-20 flex items-center justify-center bg-background/70 backdrop-blur-[1px]"
+                  >
+                    <div class="flex items-center gap-2 text-xs text-text-muted">
+                      <Loader2 class="size-4 animate-spin text-accent" aria-hidden="true" />
+                      <span>正在加载模板检查项...</span>
+                    </div>
+                  </div>
 
-                    <el-table-column label="权重" prop="order" width="55" align="center" />
+                  <table v-if="templateItems.length > 0" class="w-full border-collapse text-left text-xs">
+                    <thead class="sticky top-0 z-10 bg-bg-secondary text-text-secondary border-b border-border">
+                      <tr>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[65px] text-center">启用</th>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[55px] text-center">权重</th>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[80px] text-center">前置采集</th>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[160px]">检查项名称 / 编码</th>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[90px]">分类</th>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap min-w-[140px]">执行命令</th>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[105px]">判定方式</th>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[90px] text-center">默认严重度</th>
+                        <th class="px-3 py-2.5 font-semibold whitespace-nowrap w-[110px] text-center sticky right-0 bg-bg-secondary">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-border/60">
+                      <tr
+                        v-for="row in templateItems"
+                        :key="row.id || row.code"
+                        class="odd:bg-bg-panel even:bg-bg-secondary/25 hover:bg-bg-hover/70 transition-colors"
+                      >
+                        <td class="px-3 py-2.5 align-middle text-center">
+                          <Switch
+                            :model-value="row.enabled"
+                            @update:model-value="(val) => handleToggleItem(row, Boolean(val))"
+                          />
+                        </td>
+                        <td class="px-3 py-2.5 align-middle text-center font-mono text-text-secondary">
+                          {{ row.order }}
+                        </td>
+                        <td class="px-3 py-2.5 align-middle text-center whitespace-nowrap">
+                          <Badge
+                            v-if="row.isPreCollect"
+                            variant="success"
+                            size="sm"
+                            class="text-[10px]"
+                          >
+                            前置项
+                          </Badge>
+                          <span v-else class="text-text-muted text-[11px]">-</span>
+                        </td>
+                        <td class="px-3 py-2.5 align-middle">
+                          <div class="flex flex-col">
+                            <span class="font-medium text-text-primary">{{ row.name }}</span>
+                            <span class="font-mono text-[10px] text-text-muted">{{ row.code }}</span>
+                          </div>
+                        </td>
+                        <td class="px-3 py-2.5 align-middle whitespace-nowrap">
+                          <Badge variant="outline" size="sm" class="capitalize text-[11px]">
+                            {{ formatCategory(row.category) }}
+                          </Badge>
+                        </td>
+                        <td class="px-3 py-2.5 align-middle">
+                          <code class="font-mono text-xs bg-bg-secondary px-1.5 py-0.5 rounded text-accent">
+                            {{ row.commandKey }}
+                          </code>
+                        </td>
+                        <td class="px-3 py-2.5 align-middle whitespace-nowrap">
+                          <span class="text-xs font-mono text-text-secondary">{{ row.checkType }}</span>
+                        </td>
+                        <td class="px-3 py-2.5 align-middle text-center whitespace-nowrap">
+                          <Badge
+                            :variant="getSeverityBadgeVariant(row.severity)"
+                            size="sm"
+                            class="capitalize text-[10px]"
+                          >
+                            {{ row.severity }}
+                          </Badge>
+                        </td>
+                        <td class="px-3 py-2.5 align-middle text-center whitespace-nowrap sticky right-0 bg-inherit">
+                          <div class="inline-flex items-center gap-2">
+                            <Button variant="link" size="sm" class="h-auto px-1 py-0 text-xs" @click="openItemModal(row)">
+                              编辑
+                            </Button>
+                            <Button
+                              variant="link"
+                              size="sm"
+                              class="h-auto px-1 py-0 text-xs text-destructive hover:text-destructive/80"
+                              @click="handleDeleteItem(row)"
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
 
-                    <el-table-column label="前置采集" width="80" align="center">
-                      <template #default="{ row }">
-                        <el-tag
-                          v-if="row.isPreCollect"
-                          size="small"
-                          type="success"
-                          effect="plain"
-                          class="text-[10px]"
-                        >
-                          前置项
-                        </el-tag>
-                        <span v-else class="text-text-muted text-[11px]">-</span>
-                      </template>
-                    </el-table-column>
-
-                    <el-table-column label="检查项名称 / 编码" min-width="160">
-                      <template #default="{ row }">
-                        <div class="flex flex-col">
-                          <span class="font-medium text-text-primary">{{ row.name }}</span>
-                          <span class="font-mono text-[10px] text-text-muted">{{ row.code }}</span>
-                        </div>
-                      </template>
-                    </el-table-column>
-
-                    <el-table-column label="分类" prop="category" width="90">
-                      <template #default="{ row }">
-                        <el-tag size="small" effect="plain" class="capitalize text-[11px]">
-                          {{ formatCategory(row.category) }}
-                        </el-tag>
-                      </template>
-                    </el-table-column>
-
-                    <el-table-column label="执行命令" prop="commandKey" min-width="140">
-                      <template #default="{ row }">
-                        <code class="font-mono text-xs bg-bg-secondary px-1.5 py-0.5 rounded text-accent">
-                          {{ row.commandKey }}
-                        </code>
-                      </template>
-                    </el-table-column>
-
-                    <el-table-column label="判定方式" prop="checkType" width="100">
-                      <template #default="{ row }">
-                        <span class="text-xs font-mono text-text-secondary">{{ row.checkType }}</span>
-                      </template>
-                    </el-table-column>
-
-                    <el-table-column label="默认严重度" prop="severity" width="90" align="center">
-                      <template #default="{ row }">
-                        <el-tag size="small" :type="getSeverityTagType(row.severity)" effect="light" class="capitalize text-[10px]">
-                          {{ row.severity }}
-                        </el-tag>
-                      </template>
-                    </el-table-column>
-
-                    <el-table-column label="操作" width="110" align="center" fixed="right">
-                      <template #default="{ row }">
-                        <el-button link type="primary" size="small" @click="openItemModal(row)">编辑</el-button>
-                        <el-button link type="danger" size="small" @click="handleDeleteItem(row)">删除</el-button>
-                      </template>
-                    </el-table-column>
-                  </el-table>
+                  <EmptyState
+                    v-else-if="!itemsLoading"
+                    title="暂无检查项"
+                    description="点击右上角「添加检查项」为当前模板配置规则"
+                    class="h-full"
+                  />
                 </div>
               </template>
               <div v-else class="h-full flex items-center justify-center text-text-muted">
@@ -420,16 +487,16 @@
               </div>
             </div>
           </div>
-        </el-tab-pane>
-      </el-tabs>
+        </div>
+      </div>
     </div>
 
-    <!-- 举证与指导建议 Drawer -->
-    <el-drawer
-      v-model="evidenceDrawerVisible"
+    <!-- 举证与指导建议抽屉 -->
+    <Dialog
+      v-model:open="evidenceDrawerVisible"
       title="巡检结果举证与处置建议"
-      size="540px"
-      destroy-on-close
+      size="lg"
+      class="left-auto right-0 top-0 bottom-0 h-screen max-h-screen w-full max-w-[540px] translate-x-0 translate-y-0 rounded-none border-y-0 border-r-0"
     >
       <div v-if="selectedResult" class="space-y-4 text-xs">
         <div class="bg-bg-secondary p-3 rounded-lg border border-border space-y-2">
@@ -444,12 +511,12 @@
           <div class="flex items-center justify-between">
             <span class="text-text-muted">状态与等级:</span>
             <div class="flex items-center gap-1.5">
-              <el-tag size="small" :type="getResultTagType(selectedResult.status)" effect="dark">
+              <Badge :variant="getResultBadgeVariant(selectedResult.status)" size="sm" class="font-mono font-bold">
                 {{ selectedResult.status }}
-              </el-tag>
-              <el-tag size="small" :type="getSeverityTagType(selectedResult.severity)" effect="light">
+              </Badge>
+              <Badge :variant="getSeverityBadgeVariant(selectedResult.severity)" size="sm" class="capitalize">
                 {{ selectedResult.severity }}
-              </el-tag>
+              </Badge>
             </div>
           </div>
           <div class="flex items-center justify-between">
@@ -488,26 +555,23 @@
           </div>
         </div>
       </div>
-    </el-drawer>
+    </Dialog>
 
     <!-- 发起巡检弹窗 -->
-    <el-dialog
-      v-model="launchModalVisible"
+    <Dialog
+      v-model:open="launchModalVisible"
       title="发起设备巡检任务"
-      width="640px"
-      destroy-on-close
+      size="lg"
     >
       <div class="space-y-4">
         <div>
           <label class="block text-xs font-semibold text-text-primary mb-1.5">选择巡检模板</label>
-          <el-select v-model="launchForm.templateId" class="w-full" placeholder="请选择巡检模板">
-            <el-option
-              v-for="tpl in templates"
-              :key="tpl.id"
-              :label="`${tpl.name} (${tpl.vendor} · ${tpl.category})`"
-              :value="tpl.id"
-            />
-          </el-select>
+          <Select
+            :model-value="launchForm.templateId"
+            placeholder="请选择巡检模板"
+            :options="templateSelectOptions"
+            @update:model-value="(val) => { launchForm.templateId = String(val) }"
+          />
         </div>
 
         <div>
@@ -516,18 +580,25 @@
               选择巡检目标设备 (已选 {{ launchForm.deviceIps.length }} / {{ allDevices.length }})
             </label>
             <div class="flex items-center gap-2">
-              <el-button link size="small" type="primary" @click="selectAllDevices">全选</el-button>
-              <el-button link size="small" @click="launchForm.deviceIps = []">清空</el-button>
+              <Button variant="link" size="sm" class="h-auto px-1 py-0 text-xs" @click="selectAllDevices">
+                全选
+              </Button>
+              <Button variant="link" size="sm" class="h-auto px-1 py-0 text-xs text-text-muted" @click="launchForm.deviceIps = []">
+                清空
+              </Button>
             </div>
           </div>
-          <el-input
-            v-model="deviceSearchInModal"
-            placeholder="搜索设备 IP / 分组 / 款型..."
-            :prefix-icon="Search"
-            size="small"
-            clearable
-            class="mb-2"
-          />
+          <div class="relative mb-2">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input
+              :model-value="deviceSearchInModal"
+              placeholder="搜索设备 IP / 分组 / 款型..."
+              size="sm"
+              clearable
+              class="pl-8"
+              @update:model-value="(val) => { deviceSearchInModal = String(val) }"
+            />
+          </div>
           <div class="border border-border rounded-lg max-h-56 overflow-y-auto p-2 divide-y divide-border/50 scrollbar-custom">
             <div
               v-for="dev in modalFilteredDevices"
@@ -536,15 +607,17 @@
               @click="toggleDeviceSelection(dev.ip)"
             >
               <div class="flex items-center gap-2.5">
-                <el-checkbox
+                <Checkbox
                   :model-value="launchForm.deviceIps.includes(dev.ip)"
                   @click.stop
-                  @change="() => toggleDeviceSelection(dev.ip)"
+                  @update:model-value="() => toggleDeviceSelection(dev.ip)"
                 />
                 <span class="font-mono font-medium text-text-primary">{{ dev.ip }}</span>
                 <span class="text-text-muted text-[11px]">{{ dev.model || dev.group || '-' }}</span>
               </div>
-              <el-tag size="small" effect="plain" class="capitalize text-[10px]">{{ dev.vendor || '通用' }}</el-tag>
+              <Badge variant="outline" size="sm" class="capitalize text-[10px]">
+                {{ dev.vendor || '通用' }}
+              </Badge>
             </div>
             <div v-if="modalFilteredDevices.length === 0" class="p-4 text-center text-text-muted text-xs">
               无匹配设备
@@ -557,149 +630,223 @@
             <span class="font-semibold text-text-primary">执行并发数</span>
             <span class="font-mono text-accent font-bold">{{ launchForm.concurrency }}</span>
           </div>
-          <el-slider v-model="launchForm.concurrency" :min="1" :max="30" :step="1" />
+          <input
+            type="range"
+            min="1"
+            max="30"
+            step="1"
+            :value="launchForm.concurrency"
+            aria-label="执行并发数"
+            class="w-full accent-primary cursor-pointer"
+            @input="launchForm.concurrency = Number(($event.target as HTMLInputElement).value)"
+          />
         </div>
       </div>
 
       <template #footer>
-        <div class="flex items-center justify-end gap-2">
-          <el-button @click="launchModalVisible = false">取消</el-button>
-          <el-button
-            type="primary"
-            :loading="launching"
-            :disabled="launchForm.deviceIps.length === 0"
-            @click="handleLaunchInspection"
-          >
-            开始执行巡检
-          </el-button>
-        </div>
+        <Button variant="outline" @click="launchModalVisible = false">取消</Button>
+        <Button
+          variant="default"
+          :loading="launching"
+          :disabled="launchForm.deviceIps.length === 0"
+          @click="handleLaunchInspection"
+        >
+          开始执行巡检
+        </Button>
       </template>
-    </el-dialog>
+    </Dialog>
 
     <!-- 模板编辑弹窗 -->
-    <el-dialog
-      v-model="templateModalVisible"
+    <Dialog
+      v-model:open="templateModalVisible"
       :title="editingTemplate.id ? '编辑巡检模板' : '新建巡检模板'"
-      width="480px"
-      destroy-on-close
+      size="md"
     >
-      <el-form :model="editingTemplate" label-position="top" size="small">
-        <el-form-item label="模板名称" required>
-          <el-input v-model="editingTemplate.name" placeholder="如：华为交换机日常深度巡检" />
-        </el-form-item>
-        <el-form-item label="适用厂商">
-          <el-select v-model="editingTemplate.vendor" class="w-full">
-            <el-option label="Huawei (华为)" value="huawei" />
-            <el-option label="H3C (华三)" value="h3c" />
-            <el-option label="Cisco (思科)" value="cisco" />
-            <el-option label="通用" value="general" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="分类">
-          <el-select v-model="editingTemplate.category" class="w-full">
-            <el-option label="数据中心 (CE)" value="ce" />
-            <el-option label="园区接入/汇聚 (S)" value="s" />
-            <el-option label="路由器/网关 (AR)" value="ar" />
-            <el-option label="防火墙 (FW)" value="fw" />
-            <el-option label="通用日常 (General)" value="general" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="说明描述">
-          <el-input v-model="editingTemplate.description" type="textarea" :rows="2" placeholder="模板适用范围与用途说明" />
-        </el-form-item>
-      </el-form>
+      <form class="space-y-3" @submit.prevent="handleSaveTemplate">
+        <div class="space-y-1">
+          <label class="block text-xs font-semibold text-text-primary">
+            模板名称 <span class="text-danger">*</span>
+          </label>
+          <Input
+            :model-value="editingTemplate.name"
+            size="sm"
+            placeholder="如：华为交换机日常深度巡检"
+            @update:model-value="(val) => { editingTemplate.name = String(val) }"
+          />
+        </div>
+        <div class="space-y-1">
+          <label class="block text-xs font-semibold text-text-primary">适用厂商</label>
+          <Select
+            :model-value="editingTemplate.vendor"
+            size="sm"
+            :options="vendorOptions"
+            @update:model-value="(val) => { editingTemplate.vendor = String(val) }"
+          />
+        </div>
+        <div class="space-y-1">
+          <label class="block text-xs font-semibold text-text-primary">分类</label>
+          <Select
+            :model-value="editingTemplate.category"
+            size="sm"
+            :options="templateCategoryOptions"
+            @update:model-value="(val) => { editingTemplate.category = String(val) }"
+          />
+        </div>
+        <div class="space-y-1">
+          <label class="block text-xs font-semibold text-text-primary">说明描述</label>
+          <Textarea
+            v-model="editingTemplate.description"
+            :rows="2"
+            placeholder="模板适用范围与用途说明"
+          />
+        </div>
+      </form>
       <template #footer>
-        <el-button @click="templateModalVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSaveTemplate">保存</el-button>
+        <Button variant="outline" @click="templateModalVisible = false">取消</Button>
+        <Button variant="default" @click="handleSaveTemplate">保存</Button>
       </template>
-    </el-dialog>
+    </Dialog>
 
     <!-- 检查项编辑弹窗 -->
-    <el-dialog
-      v-model="itemModalVisible"
+    <Dialog
+      v-model:open="itemModalVisible"
       :title="editingItem.id ? '编辑巡检检查项' : '添加巡检检查项'"
-      width="560px"
-      destroy-on-close
+      size="lg"
     >
-      <el-form :model="editingItem" label-position="top" size="small">
+      <form class="space-y-3" @submit.prevent="handleSaveItem">
         <div class="grid grid-cols-2 gap-3">
-          <el-form-item label="项目编码 (Code)" required>
-            <el-input v-model="editingItem.code" placeholder="如: CHECK_CPU_USAGE" />
-          </el-form-item>
-          <el-form-item label="项目名称" required>
-            <el-input v-model="editingItem.name" placeholder="如: CPU利用率检查" />
-          </el-form-item>
+          <div class="space-y-1">
+            <label class="block text-xs font-semibold text-text-primary">
+              项目编码 (Code) <span class="text-danger">*</span>
+            </label>
+            <Input
+              :model-value="editingItem.code"
+              size="sm"
+              placeholder="如: CHECK_CPU_USAGE"
+              @update:model-value="(val) => { editingItem.code = String(val) }"
+            />
+          </div>
+          <div class="space-y-1">
+            <label class="block text-xs font-semibold text-text-primary">
+              项目名称 <span class="text-danger">*</span>
+            </label>
+            <Input
+              :model-value="editingItem.name"
+              size="sm"
+              placeholder="如: CPU利用率检查"
+              @update:model-value="(val) => { editingItem.name = String(val) }"
+            />
+          </div>
         </div>
 
         <div class="grid grid-cols-3 gap-3">
-          <el-form-item label="分类">
-            <el-select v-model="editingItem.category">
-              <el-option label="系统基础" value="system" />
-              <el-option label="运行环境" value="environment" />
-              <el-option label="性能负载" value="performance" />
-              <el-option label="接口链路" value="interface" />
-              <el-option label="路由协议" value="routing" />
-              <el-option label="安全合规" value="security" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="判定方式">
-            <el-select v-model="editingItem.checkType">
-              <el-option label="外置阈值 (threshold)" value="threshold" />
-              <el-option label="必须包含 (must_contain)" value="must_contain" />
-              <el-option label="不可包含 (must_not_contain)" value="must_not_contain" />
-              <el-option label="正则匹配 (regex)" value="regex" />
-              <el-option label="等于合格 (equals)" value="equals" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="默认严重度">
-            <el-select v-model="editingItem.severity">
-              <el-option label="Blocker" value="blocker" />
-              <el-option label="Major" value="major" />
-              <el-option label="Minor" value="minor" />
-              <el-option label="Info" value="info" />
-            </el-select>
-          </el-form-item>
+          <div class="space-y-1">
+            <label class="block text-xs font-semibold text-text-primary">分类</label>
+            <Select
+              :model-value="editingItem.category"
+              size="sm"
+              :options="itemCategoryOptions"
+              @update:model-value="(val) => { editingItem.category = String(val) }"
+            />
+          </div>
+          <div class="space-y-1">
+            <label class="block text-xs font-semibold text-text-primary">判定方式</label>
+            <Select
+              :model-value="editingItem.checkType"
+              size="sm"
+              :options="checkTypeOptions"
+              @update:model-value="(val) => { editingItem.checkType = String(val) }"
+            />
+          </div>
+          <div class="space-y-1">
+            <label class="block text-xs font-semibold text-text-primary">默认严重度</label>
+            <Select
+              :model-value="editingItem.severity"
+              size="sm"
+              :options="itemSeverityOptions"
+              @update:model-value="(val) => { editingItem.severity = String(val) }"
+            />
+          </div>
         </div>
 
         <div class="grid grid-cols-2 gap-3">
-          <el-form-item label="执行 CLI 命令" required>
-            <el-input v-model="editingItem.commandKey" placeholder="如: display cpu-usage" />
-          </el-form-item>
-          <el-form-item label="判定字段 (Field)">
-            <el-input v-model="editingItem.field" placeholder="如: cpu_usage / status" />
-          </el-form-item>
+          <div class="space-y-1">
+            <label class="block text-xs font-semibold text-text-primary">
+              执行 CLI 命令 <span class="text-danger">*</span>
+            </label>
+            <Input
+              :model-value="editingItem.commandKey"
+              size="sm"
+              placeholder="如: display cpu-usage"
+              @update:model-value="(val) => { editingItem.commandKey = String(val) }"
+            />
+          </div>
+          <div class="space-y-1">
+            <label class="block text-xs font-semibold text-text-primary">判定字段 (Field)</label>
+            <Input
+              :model-value="editingItem.field"
+              size="sm"
+              placeholder="如: cpu_usage / status"
+              @update:model-value="(val) => { editingItem.field = String(val) }"
+            />
+          </div>
         </div>
 
-        <div class="flex items-center gap-6 mb-3 p-2.5 bg-bg-secondary rounded border border-border">
+        <div class="flex items-center gap-6 p-2.5 bg-bg-secondary rounded border border-border">
           <div class="flex items-center gap-2">
-            <el-switch v-model="editingItem.isPreCollect" />
+            <Switch v-model="editingItem.isPreCollect" />
             <span class="text-xs font-semibold text-text-primary">前置优先采集 (IsPreCollect)</span>
           </div>
           <span class="text-[11px] text-text-muted">优先执行并进入会话缓存，避免重复发命令</span>
         </div>
 
-        <el-form-item label="阈值配置 JSON (Thresholds)">
-          <el-input
+        <div class="space-y-1">
+          <label class="block text-xs font-semibold text-text-primary">阈值配置 JSON (Thresholds)</label>
+          <Textarea
             v-model="editingItem.thresholdsJson"
-            type="textarea"
             :rows="2"
             placeholder='[{"name":"cpu_max","rangeType":"bound","maxValue":"80","unit":"%"}]'
           />
-        </el-form-item>
+        </div>
 
-        <el-form-item label="异常默认描述 (Problem)">
-          <el-input v-model="editingItem.problem" placeholder="如: 设备当前 CPU 负载超过安全阈值" />
-        </el-form-item>
+        <div class="space-y-1">
+          <label class="block text-xs font-semibold text-text-primary">异常默认描述 (Problem)</label>
+          <Input
+            :model-value="editingItem.problem"
+            size="sm"
+            placeholder="如: 设备当前 CPU 负载超过安全阈值"
+            @update:model-value="(val) => { editingItem.problem = String(val) }"
+          />
+        </div>
 
-        <el-form-item label="专家处置建议 (Advice - 来源于 eDesk Pro 知识库)">
-          <el-input v-model="editingItem.advice" type="textarea" :rows="2" placeholder="指导运维人员排查具体进程与降载动作" />
-        </el-form-item>
-      </el-form>
+        <div class="space-y-1">
+          <label class="block text-xs font-semibold text-text-primary">
+            专家处置建议 (Advice - 来源于 eDesk Pro 知识库)
+          </label>
+          <Textarea
+            v-model="editingItem.advice"
+            :rows="2"
+            placeholder="指导运维人员排查具体进程与降载动作"
+          />
+        </div>
+      </form>
       <template #footer>
-        <el-button @click="itemModalVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSaveItem">保存</el-button>
+        <Button variant="outline" @click="itemModalVisible = false">取消</Button>
+        <Button variant="default" @click="handleSaveItem">保存</Button>
       </template>
-    </el-dialog>
+    </Dialog>
+
+    <!-- 删除确认弹窗 -->
+    <ConfirmDialog
+      v-model:open="confirmDialog.open"
+      :title="confirmDialog.title"
+      :message="confirmDialog.message"
+      :confirm-text="confirmDialog.confirmText"
+      cancel-text="取消"
+      variant="destructive"
+      :loading="confirmDialog.loading"
+      @confirm="executeConfirmAction"
+    />
   </div>
 </template>
 
@@ -707,14 +854,27 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  VideoPlay,
-  Refresh,
+  Play,
+  RefreshCw,
   Download,
   Search,
   Plus,
-  ArrowDown,
-} from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+  ChevronDown,
+  Loader2,
+} from '@lucide/vue'
+import {
+  Badge,
+  Button,
+  Checkbox,
+  ConfirmDialog,
+  Dialog,
+  EmptyState,
+  Input,
+  Select,
+  Switch,
+  Textarea,
+} from '@/shared/components/ui'
+import { toast } from '@/shared/composables/useToast'
 import {
   InspectionAPI,
   type InspectionTemplate,
@@ -729,8 +889,74 @@ import InspectionGroupTree from '@/components/inspection/InspectionGroupTree.vue
 
 const route = useRoute()
 
+// 静态下拉选项
+const statusFilterOptions = [
+  { label: '全部状态', value: '' },
+  { label: '通过 (PASS)', value: 'TEST_PASS' },
+  { label: '失败 (FAIL)', value: 'TEST_FAIL' },
+  { label: '告警 (WARNING)', value: 'TEST_WARNING' },
+  { label: '异常 (EXCEPT)', value: 'TEST_EXCEPT' },
+]
+
+const severityFilterOptions = [
+  { label: '全部严重度', value: '' },
+  { label: 'Blocker (致命)', value: 'blocker' },
+  { label: 'Major (严重)', value: 'major' },
+  { label: 'Minor (一般)', value: 'minor' },
+  { label: 'Info (提示)', value: 'info' },
+]
+
+const categoryFilterOptions = [
+  { label: '全部分类', value: '' },
+  { label: '系统基础', value: 'system' },
+  { label: '运行环境', value: 'environment' },
+  { label: '性能负载', value: 'performance' },
+  { label: '接口链路', value: 'interface' },
+  { label: '路由协议', value: 'routing' },
+  { label: '安全合规', value: 'security' },
+]
+
+const vendorOptions = [
+  { label: 'Huawei (华为)', value: 'huawei' },
+  { label: 'H3C (华三)', value: 'h3c' },
+  { label: 'Cisco (思科)', value: 'cisco' },
+  { label: '通用', value: 'general' },
+]
+
+const templateCategoryOptions = [
+  { label: '数据中心 (CE)', value: 'ce' },
+  { label: '园区接入/汇聚 (S)', value: 's' },
+  { label: '路由器/网关 (AR)', value: 'ar' },
+  { label: '防火墙 (FW)', value: 'fw' },
+  { label: '通用日常 (General)', value: 'general' },
+]
+
+const itemCategoryOptions = [
+  { label: '系统基础', value: 'system' },
+  { label: '运行环境', value: 'environment' },
+  { label: '性能负载', value: 'performance' },
+  { label: '接口链路', value: 'interface' },
+  { label: '路由协议', value: 'routing' },
+  { label: '安全合规', value: 'security' },
+]
+
+const checkTypeOptions = [
+  { label: '外置阈值 (threshold)', value: 'threshold' },
+  { label: '必须包含 (must_contain)', value: 'must_contain' },
+  { label: '不可包含 (must_not_contain)', value: 'must_not_contain' },
+  { label: '正则匹配 (regex)', value: 'regex' },
+  { label: '等于合格 (equals)', value: 'equals' },
+]
+
+const itemSeverityOptions = [
+  { label: 'Blocker', value: 'blocker' },
+  { label: 'Major', value: 'major' },
+  { label: 'Minor', value: 'minor' },
+  { label: 'Info', value: 'info' },
+]
+
 // 状态控制
-const activeTab = ref('matrix')
+const activeTab = ref<'matrix' | 'templates'>('matrix')
 const loading = ref(false)
 const itemsLoading = ref(false)
 const launching = ref(false)
@@ -738,6 +964,22 @@ const launchModalVisible = ref(false)
 const templateModalVisible = ref(false)
 const itemModalVisible = ref(false)
 const evidenceDrawerVisible = ref(false)
+
+const confirmDialog = reactive<{
+  open: boolean
+  title: string
+  message: string
+  confirmText: string
+  loading: boolean
+  onConfirm: (() => Promise<void>) | null
+}>({
+  open: false,
+  title: '删除确认',
+  message: '',
+  confirmText: '删除',
+  loading: false,
+  onConfirm: null,
+})
 
 // 数据源
 const recentRuns = ref<TaskRun[]>([])
@@ -774,6 +1016,22 @@ const templateItemCodes = computed(() => templateItems.value.map((item) => item.
 const selectedResult = ref<InspectionResult | null>(null)
 const allDevices = ref<DeviceAsset[]>([])
 
+// 动态下拉选项
+const runOptions = computed(() => [
+  { label: '全局最新巡检结果', value: '' },
+  ...recentRuns.value.map((run) => ({
+    label: `${run.name} (${formatTime(run.createdAt)})`,
+    value: run.id,
+  })),
+])
+
+const templateSelectOptions = computed(() =>
+  templates.value.map((tpl) => ({
+    label: `${tpl.name} (${tpl.vendor} · ${tpl.category})`,
+    value: tpl.id,
+  }))
+)
+
 // 搜索与过滤
 const searchFilter = reactive({
   deviceIP: '',
@@ -791,15 +1049,19 @@ const launchForm = reactive({
   concurrency: 10,
 })
 
-const editingTemplate = reactive<Partial<InspectionTemplate>>({
+const editingTemplate = reactive({
   id: '',
   name: '',
   vendor: 'huawei',
   category: 'general',
   description: '',
+  enabled: true,
+  groups: undefined as InspectionGroup[] | undefined,
+  createdAt: '',
+  updatedAt: '',
 })
 
-const editingItem = reactive<Partial<InspectionItem>>({
+const editingItem = reactive({
   id: 0,
   templateId: '',
   code: '',
@@ -810,10 +1072,14 @@ const editingItem = reactive<Partial<InspectionItem>>({
   checkType: 'threshold',
   field: '',
   thresholdsJson: '[]',
+  description: '',
   severity: 'major',
   order: 0,
+  enabled: true,
   problem: '',
   advice: '',
+  createdAt: '',
+  updatedAt: '',
 })
 
 // 计算属性
@@ -921,7 +1187,7 @@ async function loadResults() {
     )
   } catch (err) {
     console.error('查询巡检结果明细失败:', err)
-    ElMessage.error('查询巡检结果明细失败')
+    toast.error('查询巡检结果明细失败')
   } finally {
     loading.value = false
   }
@@ -938,15 +1204,44 @@ async function loadSummary() {
   }
 }
 
-function handleRunChange() {
+function handleRunSelect(val: string | number) {
+  selectedRunID.value = String(val)
   loadResults()
   loadSummary()
 }
 
-function handleTabChange(tabName: any) {
+function switchTab(tabName: 'matrix' | 'templates') {
+  activeTab.value = tabName
   if (tabName === 'templates' && selectedTemplate.value) {
     loadTemplateItems(selectedTemplate.value.id)
   }
+}
+
+function handleDeviceIPUpdate(val: string | number) {
+  const prev = searchFilter.deviceIP
+  const next = String(val)
+  searchFilter.deviceIP = next
+  if (next === '' && prev !== '') {
+    loadResults()
+  }
+}
+
+function handleStatusFilterChange(val: string | number) {
+  searchFilter.status = String(val)
+  loadResults()
+}
+
+function handleSeverityFilterChange(val: string | number) {
+  searchFilter.severity = String(val)
+  loadResults()
+}
+
+function handleCategoryFilterChange(val: string | number) {
+  searchFilter.category = String(val)
+}
+
+function handleKeywordUpdate(val: string | number) {
+  searchFilter.keyword = String(val)
 }
 
 function handleRefreshAll() {
@@ -956,10 +1251,6 @@ function handleRefreshAll() {
   if (selectedTemplate.value) {
     loadTemplateItems(selectedTemplate.value.id)
   }
-}
-
-function filterLocalResults() {
-  // 触发 computed 重新求值
 }
 
 // 模板与项管理
@@ -979,9 +1270,9 @@ async function saveTemplateGroups() {
       groups: templateGroups.value,
     } as InspectionTemplate)
     selectedTemplate.value.groups = templateGroups.value
-    ElMessage.success('分组树已保存')
+    toast.success('分组树已保存')
   } catch (err) {
-    ElMessage.error(`保存分组失败: ${err}`)
+    toast.error(`保存分组失败: ${err}`)
   } finally {
     savingGroups.value = false
   }
@@ -993,59 +1284,61 @@ async function loadTemplateItems(templateId: string) {
     templateItems.value = await InspectionAPI.listItems(templateId)
   } catch (err) {
     console.error('加载模板项失败:', err)
-    ElMessage.error('加载模板项失败')
+    toast.error('加载模板项失败')
   } finally {
     itemsLoading.value = false
   }
 }
 
 function openTemplateModal(tpl: InspectionTemplate | null) {
+  editingTemplate.id = ''
+  editingTemplate.name = ''
+  editingTemplate.vendor = 'huawei'
+  editingTemplate.category = 'general'
+  editingTemplate.description = ''
+  editingTemplate.enabled = true
+  editingTemplate.groups = undefined
+  editingTemplate.createdAt = ''
+  editingTemplate.updatedAt = ''
   if (tpl) {
     Object.assign(editingTemplate, tpl)
-  } else {
-    editingTemplate.id = ''
-    editingTemplate.name = ''
-    editingTemplate.vendor = 'huawei'
-    editingTemplate.category = 'general'
-    editingTemplate.description = ''
   }
   templateModalVisible.value = true
 }
 
 async function handleSaveTemplate() {
   if (!editingTemplate.name) {
-    ElMessage.warning('请输入模板名称')
+    toast.warning('请输入模板名称')
     return
   }
   try {
     await InspectionAPI.saveTemplate(editingTemplate as InspectionTemplate)
-    ElMessage.success('模板保存成功')
+    toast.success('模板保存成功')
     templateModalVisible.value = false
     await loadTemplates()
   } catch (err) {
-    ElMessage.error(`保存失败: ${err}`)
+    toast.error(`保存失败: ${err}`)
   }
 }
 
-async function handleDeleteTemplate(tpl: InspectionTemplate) {
-  try {
-    await ElMessageBox.confirm(`确定要删除模板 [${tpl.name}] 及其关联项吗？`, '删除确认', {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
-    })
-    await InspectionAPI.deleteTemplate(tpl.id)
-    ElMessage.success('模板已删除')
-    if (selectedTemplate.value?.id === tpl.id) {
-      selectedTemplate.value = null
-      templateItems.value = []
-    }
-    await loadTemplates()
-  } catch (err) {
-    if (err !== 'cancel') {
-      ElMessage.error(`删除失败: ${err}`)
+function handleDeleteTemplate(tpl: InspectionTemplate) {
+  confirmDialog.title = '删除确认'
+  confirmDialog.message = `确定要删除模板 [${tpl.name}] 及其关联项吗？`
+  confirmDialog.confirmText = '删除'
+  confirmDialog.onConfirm = async () => {
+    try {
+      await InspectionAPI.deleteTemplate(tpl.id)
+      toast.success('模板已删除')
+      if (selectedTemplate.value?.id === tpl.id) {
+        selectedTemplate.value = null
+        templateItems.value = []
+      }
+      await loadTemplates()
+    } catch (err) {
+      toast.error(`删除失败: ${err}`)
     }
   }
+  confirmDialog.open = true
 }
 
 function openItemModal(item: InspectionItem | null) {
@@ -1062,55 +1355,74 @@ function openItemModal(item: InspectionItem | null) {
     editingItem.checkType = 'threshold'
     editingItem.field = ''
     editingItem.thresholdsJson = '[]'
+    editingItem.description = ''
     editingItem.severity = 'major'
     editingItem.order = (templateItems.value.length + 1) * 10
+    editingItem.enabled = true
     editingItem.problem = ''
     editingItem.advice = ''
+    editingItem.createdAt = ''
+    editingItem.updatedAt = ''
   }
   itemModalVisible.value = true
 }
 
 async function handleSaveItem() {
   if (!editingItem.name || !editingItem.code || !editingItem.commandKey) {
-    ElMessage.warning('名称、编码和命令均必填')
+    toast.warning('名称、编码和命令均必填')
     return
   }
   try {
     await InspectionAPI.saveItem(editingItem as InspectionItem)
-    ElMessage.success('检查项保存成功')
+    toast.success('检查项保存成功')
     itemModalVisible.value = false
     if (selectedTemplate.value) {
       await loadTemplateItems(selectedTemplate.value.id)
     }
   } catch (err) {
-    ElMessage.error(`保存检查项失败: ${err}`)
+    toast.error(`保存检查项失败: ${err}`)
   }
 }
 
-async function handleDeleteItem(item: InspectionItem) {
+function handleDeleteItem(item: InspectionItem) {
+  confirmDialog.title = '删除确认'
+  confirmDialog.message = `确定要删除检查项 [${item.name}] 吗？`
+  confirmDialog.confirmText = '删除'
+  confirmDialog.onConfirm = async () => {
+    try {
+      await InspectionAPI.deleteItem(item.id)
+      toast.success('已删除检查项')
+      if (selectedTemplate.value) {
+        await loadTemplateItems(selectedTemplate.value.id)
+      }
+    } catch (err) {
+      toast.error(`删除失败: ${err}`)
+    }
+  }
+  confirmDialog.open = true
+}
+
+async function executeConfirmAction() {
+  if (!confirmDialog.onConfirm) return
+  confirmDialog.loading = true
   try {
-    await ElMessageBox.confirm(`确定要删除检查项 [${item.name}] 吗？`, '删除确认', {
-      type: 'warning',
-    })
-    await InspectionAPI.deleteItem(item.id)
-    ElMessage.success('已删除检查项')
-    if (selectedTemplate.value) {
-      await loadTemplateItems(selectedTemplate.value.id)
-    }
-  } catch (err) {
-    if (err !== 'cancel') {
-      ElMessage.error(`删除失败: ${err}`)
-    }
+    await confirmDialog.onConfirm()
+  } finally {
+    confirmDialog.loading = false
+    confirmDialog.open = false
+    confirmDialog.onConfirm = null
   }
 }
 
 async function handleToggleItem(item: InspectionItem, enabled: boolean) {
+  const prev = item.enabled
+  item.enabled = enabled
   try {
     await InspectionAPI.toggleItemEnabled(item.id, enabled)
-    ElMessage.success(`检查项 [${item.name}] 已${enabled ? '启用' : '禁用'}`)
+    toast.success(`检查项 [${item.name}] 已${enabled ? '启用' : '禁用'}`)
   } catch (err) {
-    item.enabled = !enabled
-    ElMessage.error(`切换状态失败: ${err}`)
+    item.enabled = prev
+    toast.error(`切换状态失败: ${err}`)
   }
 }
 
@@ -1143,7 +1455,7 @@ function selectAllDevices() {
 
 async function handleLaunchInspection() {
   if (launchForm.deviceIps.length === 0) {
-    ElMessage.warning('请至少选择一台设备')
+    toast.warning('请至少选择一台设备')
     return
   }
   launching.value = true
@@ -1153,7 +1465,7 @@ async function handleLaunchInspection() {
       launchForm.deviceIps,
       launchForm.concurrency
     )
-    ElMessage.success(`巡检任务已启动 (RunID: ${runID})`)
+    toast.success(`巡检任务已启动 (RunID: ${runID})`)
     launchModalVisible.value = false
     selectedRunID.value = runID
     activeTab.value = 'matrix'
@@ -1163,7 +1475,7 @@ async function handleLaunchInspection() {
       loadSummary()
     }, 1500)
   } catch (err) {
-    ElMessage.error(`启动巡检失败: ${err}`)
+    toast.error(`启动巡检失败: ${err}`)
   } finally {
     launching.value = false
   }
@@ -1179,14 +1491,14 @@ async function handleExportCommand(cmd: string) {
     if (kind === 'csv') {
       const csvData = await InspectionAPI.exportCSVWithLocale(selectedRunID.value, locale)
       downloadFile(csvData, `inspection-report-${dateTag}${suffix}.csv`, 'text/csv;charset=utf-8')
-      ElMessage.success(locale ? 'Exported CSV report successfully' : '已成功导出 CSV 巡检报告')
+      toast.success(locale ? 'Exported CSV report successfully' : '已成功导出 CSV 巡检报告')
     } else if (kind === 'json') {
       const jsonData = await InspectionAPI.exportJSONWithLocale(selectedRunID.value, locale)
       downloadFile(jsonData, `inspection-report-${dateTag}${suffix}.json`, 'application/json')
-      ElMessage.success(locale ? 'Exported JSON report successfully' : '已成功导出 JSON 巡检报告')
+      toast.success(locale ? 'Exported JSON report successfully' : '已成功导出 JSON 巡检报告')
     }
   } catch (err) {
-    ElMessage.error(`导出失败: ${err}`)
+    toast.error(`导出失败: ${err}`)
   }
 }
 
@@ -1203,7 +1515,7 @@ function downloadFile(content: string, filename: string, mimeType: string) {
 }
 
 // 格式化辅助函数
-function formatTime(t: any): string {
+function formatTime(t: string | Date | number | null | undefined): string {
   if (!t) return '-'
   try {
     const d = new Date(t)
@@ -1225,12 +1537,12 @@ function formatCategory(cat: string): string {
   return map[cat] || cat || '常规'
 }
 
-function getResultTagType(status: string): string {
+function getResultBadgeVariant(status: string): 'success' | 'destructive' | 'warning' | 'info' {
   switch (status) {
     case 'TEST_PASS':
       return 'success'
     case 'TEST_FAIL':
-      return 'danger'
+      return 'destructive'
     case 'TEST_WARNING':
       return 'warning'
     default:
@@ -1238,30 +1550,16 @@ function getResultTagType(status: string): string {
   }
 }
 
-function getSeverityTagType(sev: string): string {
+function getSeverityBadgeVariant(sev: string): 'destructive' | 'warning' | 'info' | 'secondary' {
   switch (sev) {
     case 'blocker':
-      return 'danger'
+      return 'destructive'
     case 'major':
       return 'warning'
     case 'minor':
       return 'info'
     default:
-      return ''
+      return 'secondary'
   }
 }
 </script>
-
-<style scoped>
-.custom-tabs :deep(.el-tabs__header) {
-  margin-bottom: 0;
-  padding: 0 1.5rem;
-  background: var(--bg-panel);
-  border-bottom: 1px solid var(--border);
-}
-
-.custom-tabs :deep(.el-tabs__content) {
-  flex: 1;
-  min-height: 0;
-}
-</style>

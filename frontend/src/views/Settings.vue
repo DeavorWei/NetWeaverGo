@@ -17,8 +17,17 @@
 
     <!-- 设置表单 -->
     <div v-else class="settings-content">
-      <el-tabs v-model="activeTab" class="custom-settings-tabs">
-        <el-tab-pane label="常规设置" name="general">
+      <div class="custom-settings-tabs">
+        <Tabs
+          v-model="activeTab"
+          :tabs="[
+            { label: '常规设置', value: 'general' },
+            { label: '拓扑命令配置', value: 'topologyCmd' },
+            { label: '风险命令拦截', value: 'riskCmd' }
+          ]"
+        />
+        <div class="settings-tab-panels">
+        <div v-show="activeTab === 'general'" class="settings-tab-panel">
           <div class="global-settings-panels-flow">
       <!-- 执行参数 -->
       <div class="settings-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card">
@@ -32,11 +41,15 @@
           <!-- 错误处理模式 -->
           <div class="space-y-2">
             <label class="settings-label">错误处理模式 <HelpTip text="命令执行出错时的处理策略：挂起询问、跳过继续或终止执行。" /></label>
-            <el-select v-model="settings.errorMode" class="w-full">
-              <el-option label="挂起询问" value="pause" />
-              <el-option label="跳过继续" value="skip" />
-              <el-option label="终止执行" value="abort" />
-            </el-select>
+            <Select
+              v-model="settings.errorMode"
+              class="w-full"
+              :options="[
+                { label: '挂起询问', value: 'pause' },
+                { label: '跳过继续', value: 'skip' },
+                { label: '终止执行', value: 'abort' }
+              ]"
+            />
           </div>
         </div>
       </div>
@@ -53,13 +66,13 @@
           <!-- 连接超时 -->
           <div class="space-y-2">
             <label class="settings-label">连接超时 <HelpTip text="SSH/SFTP 连接阶段允许等待的最长时间，例如 10s。" /></label>
-            <el-input v-model="settings.connectTimeout" placeholder="如: 10s" />
+            <Input v-model="settings.connectTimeout" placeholder="如: 10s" />
           </div>
 
           <!-- 命令超时 -->
           <div class="space-y-2">
             <label class="settings-label">命令超时 <HelpTip text="单条命令执行允许持续的最长时间，例如 30s。" /></label>
-            <el-input v-model="settings.commandTimeout" placeholder="如: 30s" />
+            <Input v-model="settings.commandTimeout" placeholder="如: 30s" />
           </div>
         </div>
       </div>
@@ -75,7 +88,7 @@
         <div class="settings-auto-grid">
           <div class="space-y-2">
             <label class="settings-label">数据根目录 <HelpTip text="统一数据根目录，系统会在其下自动创建 db/logs/execution/backup 子目录。" /></label>
-            <el-input v-model="settings.storageRoot" placeholder="如: ./netWeaverGoData" />
+            <Input v-model="settings.storageRoot" placeholder="如: ./netWeaverGoData" />
           </div>
         </div>
       </div>
@@ -91,11 +104,16 @@
         <div class="settings-auto-grid">
           <div class="space-y-2">
             <label class="settings-label">系统主题 <HelpTip text="选择系统外观的主题：浅色模式、深色模式或跟随系统主题。" /></label>
-            <el-select v-model="settings.theme" class="w-full" @change="handleThemeChange">
-              <el-option label="浅色模式" value="light" />
-              <el-option label="深色模式" value="dark" />
-              <el-option label="跟随系统" value="system" />
-            </el-select>
+            <Select
+              v-model="settings.theme"
+              class="w-full"
+              :options="[
+                { label: '浅色模式', value: 'light' },
+                { label: '深色模式', value: 'dark' },
+                { label: '跟随系统', value: 'system' }
+              ]"
+              @update:model-value="handleThemeChange"
+            />
           </div>
         </div>
       </div>
@@ -123,7 +141,7 @@
               </div>
             </div>
             <div class="flex items-center">
-              <el-switch v-model="settings.debug" />
+              <Switch v-model="settings.debug" />
             </div>
           </div>
 
@@ -137,7 +155,7 @@
               </div>
             </div>
             <div class="flex items-center">
-              <el-switch v-model="settings.verbose" @change="onVerboseChange" />
+              <Switch v-model="settings.verbose" @update:model-value="onVerboseChange" />
             </div>
           </div>
 
@@ -170,11 +188,15 @@
         <!-- 预设模式选择 -->
         <div class="space-y-2 mb-4">
           <label class="settings-label">预设模式 <HelpTip :text="presetModeDescription || '选择 SSH 算法策略：安全优先、兼容模式或自定义。'" /></label>
-          <el-select v-model="settings.sshAlgorithms.presetMode" class="w-full">
-            <el-option label="安全优先" value="secure" />
-            <el-option label="兼容模式（推荐）" value="compatible" />
-            <el-option label="自定义" value="custom" />
-          </el-select>
+          <Select
+            v-model="settings.sshAlgorithms.presetMode"
+            class="w-full"
+            :options="[
+              { label: '安全优先', value: 'secure' },
+              { label: '兼容模式（推荐）', value: 'compatible' },
+              { label: '自定义', value: 'custom' }
+            ]"
+          />
         </div>
 
         <!-- 预设模式说明 -->
@@ -223,15 +245,14 @@
                 </div>
               </div>
             </div>
-            <el-button
-              type="primary"
-              plain
-              size="small"
+            <Button
+              variant="secondary"
+              size="sm"
               class="algo-open-modal-btn mt-2"
               @click="openCustomAlgorithmModal"
             >
               打开算法选择窗口
-            </el-button>
+            </Button>
           </div>
         </div>
       </div>
@@ -239,42 +260,42 @@
 
       <!-- 全局设置操作按钮 -->
       <div class="settings-actions">
-        <el-button
+        <Button
+          variant="secondary"
           @click="resetSettings"
           :disabled="saving"
         >
           重置默认
-        </el-button>
-        <el-button
-          type="primary"
+        </Button>
+        <Button
+          variant="default"
           @click="saveSettings"
           :loading="saving"
         >
           保存设置
-        </el-button>
+        </Button>
       </div>
 
       <!-- 运行时配置面板 -->
       <div class="runtime-panel-wrap">
         <RuntimeConfigPanel />
       </div>
-        </el-tab-pane>
-        <el-tab-pane label="拓扑命令配置" name="topologyCmd">
+        </div>
+        <div v-show="activeTab === 'topologyCmd'" class="settings-tab-panel">
           <TopologyCommandConfig />
-        </el-tab-pane>
-        <el-tab-pane label="风险命令拦截" name="riskCmd">
+        </div>
+        <div v-show="activeTab === 'riskCmd'" class="settings-tab-panel">
           <RiskCommandPanel />
-        </el-tab-pane>
-      </el-tabs>
+        </div>
+        </div>
+      </div>
     </div>
 
-    <el-dialog
-      v-model="showCustomAlgorithmModal"
+    <Dialog
+      v-if="showCustomAlgorithmModal"
+      v-model:open="showCustomAlgorithmModal"
       title="自定义 SSH 算法"
-      width="1120px"
       class="custom-dialog algo-modal-dialog"
-      :close-on-click-modal="true"
-      destroy-on-close
     >
       <!-- Subtitle -->
       <div class="text-[0.75rem] text-text-muted mb-4 mt-[-10px]">
@@ -291,26 +312,26 @@
                 <label class="settings-label">{{ section.label }} <HelpTip :text="section.help" /></label>
 
                 <div class="algo-toolbar">
-                  <el-input
+                  <Input
                     v-model="sshAlgorithmSearch[section.key]"
                     :placeholder="section.searchPlaceholder"
                     clearable
                     class="algo-search-input"
                   />
-                  <el-button
-                    type="default"
-                    size="small"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     @click="selectAllAlgorithms(section.key)"
                   >
                     全选
-                  </el-button>
-                  <el-button
-                    type="default"
-                    size="small"
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     @click="clearAllAlgorithms(section.key)"
                   >
                     清空
-                  </el-button>
+                  </Button>
                 </div>
 
                 <div class="algo-count-line">
@@ -343,9 +364,9 @@
             </div>
       </div>
       <template #footer>
-        <el-button @click="closeCustomAlgorithmModal">关闭</el-button>
+        <Button variant="secondary" @click="closeCustomAlgorithmModal">关闭</Button>
       </template>
-    </el-dialog>
+    </Dialog>
   </div>
 </template>
 
@@ -358,7 +379,8 @@ import RuntimeConfigPanel from '../components/settings/RuntimeConfigPanel.vue'
 import HelpTip from '../components/common/HelpTip.vue'
 import TopologyCommandConfig from './TopologyCommandConfig.vue'
 import RiskCommandPanel from '../components/settings/RiskCommandPanel.vue'
-import { ElMessage } from 'element-plus'
+import { Button, Input, Select, Switch, Tabs, Dialog } from '@/shared/components/ui'
+import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 
 const logger = getLogger()
@@ -500,11 +522,12 @@ const presetModeDescription = computed(() => {
 
 const { setTheme, followSystemTheme } = useTheme()
 
-function handleThemeChange(val: string) {
-  if (val === 'system') {
+function handleThemeChange(val: string | number) {
+  const theme = String(val)
+  if (theme === 'system') {
     followSystemTheme()
   } else {
-    setTheme(val)
+    setTheme(theme)
   }
 }
 
@@ -621,9 +644,9 @@ function closeCustomAlgorithmModal() {
 
 function showToast(message: string, type: 'success' | 'error' = 'success') {
   if (type === 'success') {
-    ElMessage.success(message)
+    toast.success(message)
   } else {
-    ElMessage.error(message)
+    toast.error(message)
   }
 }
 
@@ -766,11 +789,11 @@ onMounted(() => {
   @apply flex-1 flex flex-col min-h-0 w-full;
 }
 
-.custom-settings-tabs :deep(.el-tabs__content) {
+.settings-tab-panels {
   @apply flex-1 min-h-0 p-0;
 }
 
-.custom-settings-tabs :deep(.el-tab-pane) {
+.settings-tab-panel {
   @apply h-full overflow-y-auto flex flex-col gap-5;
 }
 

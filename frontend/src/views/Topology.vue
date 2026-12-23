@@ -8,48 +8,58 @@
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <el-select
+        <Select
           v-model="selectedRunId"
           placeholder="选择拓扑运行"
-          style="width: 300px"
-          clearable
-        >
-          <el-option
-            v-for="run in topologyRuns"
-            :key="run.runId"
-            :label="`[${formatTime(run.startedAt)}] ${run.taskName || run.runId} (${StatusNames[run.status] || run.status})`"
-            :value="run.runId"
-          />
-        </el-select>
-        <el-button
-          :icon="RefreshRight"
+          class="w-[300px]"
+          :options="[
+            { label: '选择拓扑运行', value: '' },
+            ...topologyRuns.map((run) => ({
+              label: `[${formatTime(run.startedAt)}] ${run.taskName || run.runId} (${StatusNames[run.status] || run.status})`,
+              value: run.runId,
+            })),
+          ]"
+        />
+        <Button
+          variant="secondary"
           @click="refreshGraph"
           :disabled="!selectedRunId || building"
         >
+          <RefreshCw class="h-4 w-4" />
           刷新图谱
-        </el-button>
-        <el-button :icon="Setting" @click="showHistoryDrawer = true">
+        </Button>
+        <Button variant="secondary" @click="showHistoryDrawer = true">
+          <Settings class="h-4 w-4" />
           历史管理
-        </el-button>
+        </Button>
       </div>
     </div>
 
     <!-- 视图切换 -->
     <div class="flex items-center gap-2 flex-shrink-0">
-      <el-radio-group v-model="viewType">
-        <el-radio-button label="graph">图形视图</el-radio-button>
-        <el-radio-button label="table">表格视图</el-radio-button>
-      </el-radio-group>
+      <div class="inline-flex gap-1" role="group" aria-label="拓扑视图">
+        <Button
+          :variant="viewType === 'graph' ? 'default' : 'secondary'"
+          :aria-pressed="viewType === 'graph'"
+          @click="viewType = 'graph'"
+        >图形视图</Button>
+        <Button
+          :variant="viewType === 'table' ? 'default' : 'secondary'"
+          :aria-pressed="viewType === 'table'"
+          @click="viewType = 'table'"
+        >表格视图</Button>
+      </div>
     </div>
 
     <!-- 解析错误提示 -->
-    <el-alert
+    <div
       v-if="summary.errors && summary.errors.length > 0"
-      type="error"
-      :closable="false"
-      class="flex-shrink-0"
-      :title="`拓扑构建完成，但存在 ${summary.errors.length} 个数据问题`"
+      role="alert"
+      class="flex-shrink-0 rounded-lg border border-error/30 bg-error/10 p-3 text-error"
     >
+      <div class="text-sm font-medium">
+        {{ `拓扑构建完成，但存在 ${summary.errors.length} 个数据问题` }}
+      </div>
       <div class="mt-2 space-y-1 max-h-[120px] overflow-auto scrollbar-custom">
         <div
           v-for="(err, idx) in summary.errors"
@@ -59,13 +69,12 @@
           {{ err }}
         </div>
       </div>
-    </el-alert>
+    </div>
 
-    <el-alert
+    <div
       v-if="selectedRunId && graph.edges.length === 0"
-      type="warning"
-      :closable="false"
-      class="flex-shrink-0"
+      role="status"
+      class="flex-shrink-0 rounded-lg border border-warning/30 bg-warning/10 p-3 text-warning"
     >
       <div class="text-sm font-medium">
         {{
@@ -77,7 +86,7 @@
       <ul class="text-xs list-disc pl-5 space-y-1 mt-2">
         <li v-for="reason in emptyGraphReasons" :key="reason">{{ reason }}</li>
       </ul>
-    </el-alert>
+    </div>
 
     <!-- 图形视图 -->
     <div
@@ -99,17 +108,7 @@
       v-if="viewType === 'table'"
       class="flex-1 min-h-0 grid grid-cols-3 gap-4 items-start overflow-hidden"
     >
-      <el-card
-        class="col-span-2 h-full flex flex-col"
-        shadow="never"
-        :body-style="{
-          padding: '0',
-          flex: 1,
-          display: 'flex',
-          flexDirection: 'column',
-          minHeight: 0,
-        }"
-      >
+      <Card class="col-span-2 h-full min-h-0 flex flex-col overflow-hidden">
         <template #header>
           <div class="flex items-center justify-between">
             <span class="text-sm font-medium">链路列表</span>
@@ -118,70 +117,85 @@
                 >节点 {{ graph.nodes.length }} / 边
                 {{ filteredEdges.length }}</span
               >
-              <el-button
-                size="small"
-                :icon="Download"
+              <Button
+                variant="secondary"
+                size="sm"
                 @click="exportCSV"
                 :disabled="filteredEdges.length === 0"
               >
+                <Download class="h-4 w-4" />
                 导出
-              </el-button>
+              </Button>
             </div>
           </div>
         </template>
-        <el-table
-          :data="filteredEdges"
-          style="width: 100%; height: 100%"
-          height="100%"
-          highlight-current-row
-          @row-click="(row: any) => loadEdgeDetail(row.id)"
-        >
-          <el-table-column label="源设备" min-width="120">
-            <template #default="{ row }">
-              <el-button
-                link
-                type="primary"
-                @click.stop="openDeviceDetail(row.source)"
+        <div class="min-h-0 flex-1 overflow-auto scrollbar-custom">
+          <table class="w-full text-left text-sm">
+            <thead class="sticky top-0 bg-bg-panel text-text-muted">
+              <tr>
+                <th scope="col" class="min-w-[120px] px-4 py-3 font-medium">源设备</th>
+                <th scope="col" class="min-w-[100px] px-4 py-3 font-medium">源接口</th>
+                <th scope="col" class="min-w-[120px] px-4 py-3 font-medium">目标设备</th>
+                <th scope="col" class="min-w-[100px] px-4 py-3 font-medium">目标接口</th>
+                <th scope="col" class="w-[100px] px-4 py-3 font-medium">类型</th>
+                <th scope="col" class="w-[100px] px-4 py-3 font-medium">状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in filteredEdges"
+                :key="row.id"
+                tabindex="0"
+                class="cursor-pointer border-t border-border text-text-primary hover:bg-bg-panel focus:bg-bg-panel focus:outline-none"
+                @click="loadEdgeDetail(row.id)"
+                @keydown.enter.self="loadEdgeDetail(row.id)"
+                @keydown.space.self.prevent="loadEdgeDetail(row.id)"
               >
-                {{ displayNodeLabel(row.source) }}
-              </el-button>
-            </template>
-          </el-table-column>
-          <el-table-column prop="sourceIf" label="源接口" min-width="100" />
-          <el-table-column label="目标设备" min-width="120">
-            <template #default="{ row }">
-              <el-button
-                link
-                type="primary"
-                @click.stop="openDeviceDetail(row.target)"
-              >
-                {{ displayNodeLabel(row.target) }}
-              </el-button>
-            </template>
-          </el-table-column>
-          <el-table-column prop="targetIf" label="目标接口" min-width="100" />
-          <el-table-column prop="edgeType" label="类型" width="100" />
-          <el-table-column label="状态" width="100">
-            <template #default="{ row }">
-              <el-tag
-                size="small"
-                :type="
-                  row.status === 'confirmed'
-                    ? 'success'
-                    : row.status === 'conflict'
-                      ? 'danger'
-                      : 'warning'
-                "
-              >
-                {{ row.status }}
-              </el-tag>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-card>
+                <td class="px-4 py-3">
+                  <button
+                    type="button"
+                    class="text-accent hover:underline"
+                    @click.stop="openDeviceDetail(row.source)"
+                  >
+                    {{ displayNodeLabel(row.source) }}
+                  </button>
+                </td>
+                <td class="px-4 py-3">{{ row.sourceIf }}</td>
+                <td class="px-4 py-3">
+                  <button
+                    type="button"
+                    class="text-accent hover:underline"
+                    @click.stop="openDeviceDetail(row.target)"
+                  >
+                    {{ displayNodeLabel(row.target) }}
+                  </button>
+                </td>
+                <td class="px-4 py-3">{{ row.targetIf }}</td>
+                <td class="px-4 py-3">{{ row.edgeType }}</td>
+                <td class="px-4 py-3">
+                  <Badge
+                    :class="
+                      row.status === 'confirmed'
+                        ? 'bg-success/10 text-success'
+                        : row.status === 'conflict'
+                          ? 'bg-error/10 text-error'
+                          : 'bg-warning/10 text-warning'
+                    "
+                  >
+                    {{ row.status }}
+                  </Badge>
+                </td>
+              </tr>
+              <tr v-if="filteredEdges.length === 0">
+                <td colspan="6" class="p-6 text-center text-text-muted">暂无链路记录</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </Card>
 
       <div class="space-y-4 h-full overflow-auto pr-2 scrollbar-custom">
-        <el-card shadow="never" :body-style="{ padding: '0' }">
+        <Card>
           <template #header>
             <span class="text-sm font-medium">链路证据</span>
           </template>
@@ -235,17 +249,20 @@
             </div>
           </div>
           <div v-else class="p-4 text-xs text-text-muted">点击链路查看证据</div>
-        </el-card>
+        </Card>
 
-        <el-card shadow="never" :body-style="{ padding: '0' }">
+        <Card>
           <template #header>
             <span class="text-sm font-medium">设备详情</span>
           </template>
           <div
             v-if="loadingDeviceDetail"
-            class="p-4 text-xs text-text-muted"
-            v-loading="true"
-          ></div>
+            class="p-4 text-xs text-text-muted flex items-center gap-2"
+            role="status"
+          >
+            <Loader2 class="h-4 w-4 animate-spin" />
+            加载中...
+          </div>
           <div v-else-if="deviceDetail" class="p-4 space-y-2 text-xs">
             <div class="text-text-primary font-semibold">
               {{
@@ -309,7 +326,7 @@
           <div v-else class="p-4 text-xs text-text-muted">
             点击设备名称查看详情
           </div>
-        </el-card>
+        </Card>
       </div>
     </div>
   </div>
@@ -339,7 +356,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { RefreshRight, Setting, Download } from "@element-plus/icons-vue";
+import { Download, Loader2, RefreshCw, Settings } from "@lucide/vue";
+import { Badge, Button, Card, Select } from "@/shared/components/ui";
 import {
   TaskExecutionAPI,
   type ParsedResult,

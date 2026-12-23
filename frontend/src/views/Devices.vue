@@ -53,12 +53,23 @@
       @close="closeBatchModal"
       @save="saveBatchEdit"
     />
+
+    <!-- 操作确认弹窗 -->
+    <ConfirmDialog
+      v-model:open="showConfirmation"
+      :title="confirmation?.title ?? ''"
+      :message="confirmation?.message ?? ''"
+      :variant="confirmation?.variant ?? 'default'"
+      :loading="confirming"
+      @confirm="confirmAction"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, onMounted, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ConfirmDialog } from "@/shared/components/ui";
+import { toast } from "@/shared/composables/useToast";
 import { QueryAPI, DeviceAPI } from "@/services/api";
 import { DeviceAsset } from "@/bindings/github.com/NetWeaverGo/core/internal/models/models";
 import { getLogger } from "@/utils/logger";
@@ -86,6 +97,12 @@ type BatchField =
   | "username"
   | "password"
   | "tag";
+type ConfirmationRequest = {
+  title: string;
+  message: string;
+  variant: "default" | "destructive";
+  onConfirm: () => Promise<void>;
+};
 
 // ==================== Composables ====================
 
@@ -132,6 +149,30 @@ const formData = ref<DeviceFormData | undefined>(undefined);
 
 const showBatchModal = ref(false);
 const batchField = ref<BatchField | null>(null);
+
+const showConfirmation = ref(false);
+const confirming = ref(false);
+const confirmation = ref<ConfirmationRequest | null>(null);
+
+function requestConfirmation(request: ConfirmationRequest) {
+  if (confirming.value) return;
+  confirmation.value = request;
+  showConfirmation.value = true;
+}
+
+async function confirmAction() {
+  const request = confirmation.value;
+  if (!request || confirming.value) return;
+
+  confirming.value = true;
+  try {
+    await request.onConfirm();
+  } finally {
+    showConfirmation.value = false;
+    confirming.value = false;
+    confirmation.value = null;
+  }
+}
 
 // ==================== 协议配置 ====================
 
@@ -287,10 +328,10 @@ async function saveDevice(deviceData: DeviceFormData) {
   try {
     if (isEditing.value && editingDeviceId.value) {
       await DeviceAPI.updateDevice(editingDeviceId.value, payload);
-      ElMessage.success("设备更新成功");
+      toast.success("设备更新成功");
     } else {
       await DeviceAPI.addDevices([payload]);
-      ElMessage.success("设备添加成功");
+      toast.success("设备添加成功");
     }
 
     closeModal();
@@ -304,59 +345,53 @@ async function saveDevice(deviceData: DeviceFormData) {
   }
 }
 
-async function resetSSHHostKey() {
-  if (!isEditing.value || !editingDeviceId.value || !formData.value?.ip) {
+function resetSSHHostKey() {
+  const deviceId = editingDeviceId.value;
+  const ip = formData.value?.ip;
+  if (!isEditing.value || !deviceId || !ip) {
     editModalRef.value?.setError("仅编辑已有设备时支持重置主机 SSH 密钥");
     return;
   }
 
-  ElMessageBox.confirm(
-    `确定要清除设备 ${formData.value.ip} 的 SSH 主机密钥记录吗？\n清除后，下次连接会重新学习该主机密钥。`,
-    '重置主机SSH密钥',
-    {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      type: 'warning',
-    }
-  ).then(async () => {
-    editModalRef.value?.setSaving(true);
-    editModalRef.value?.setError("");
-    try {
-      // @ts-ignore - editingDeviceId.value is checked above
-      await DeviceAPI.resetDeviceSSHHostKey(editingDeviceId.value);
-      ElMessage.success(`设备 ${formData.value?.ip} 的 SSH 主机密钥已重置`);
-    } catch (err: unknown) {
-      logger.error("重置 SSH 主机密钥失败", 'Devices', err);
-      const message = parseErrorMessage(err);
-      editModalRef.value?.setError(message || "重置 SSH 主机密钥失败，请重试");
-    } finally {
-      editModalRef.value?.setSaving(false);
-    }
-  }).catch(() => {});
+  requestConfirmation({
+    title: "重置主机SSH密钥",
+    message: `确定要清除设备 ${ip} 的 SSH 主机密钥记录吗？\n清除后，下次连接会重新学习该主机密钥。`,
+    variant: "default",
+    onConfirm: async () => {
+      editModalRef.value?.setSaving(true);
+      editModalRef.value?.setError("");
+      try {
+        await DeviceAPI.resetDeviceSSHHostKey(deviceId);
+        toast.success(`设备 ${ip} 的 SSH 主机密钥已重置`);
+      } catch (err: unknown) {
+        logger.error("重置 SSH 主机密钥失败", 'Devices', err);
+        const message = parseErrorMessage(err);
+        editModalRef.value?.setError(message || "重置 SSH 主机密钥失败，请重试");
+      } finally {
+        editModalRef.value?.setSaving(false);
+      }
+    },
+  });
 }
 
 // ==================== 删除操作 ====================
 
 function openDeleteConfirm(device: Device) {
-  ElMessageBox.confirm(
-    `确定要删除设备 ${device.ip} 吗？此操作不可撤销。`,
-    '确认删除',
-    {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
-      confirmButtonClass: 'el-button--danger'
-    }
-  ).then(async () => {
-    try {
-      await DeviceAPI.deleteDevice(device.id);
-      ElMessage.success("设备删除成功");
-      loadDevices();
-    } catch (err: any) {
-      logger.error("删除设备失败", 'Devices', err);
-      ElMessage.error(parseErrorMessage(err) || "删除失败");
-    }
-  }).catch(() => {});
+  requestConfirmation({
+    title: "确认删除",
+    message: `确定要删除设备 ${device.ip} 吗？此操作不可撤销。`,
+    variant: "destructive",
+    onConfirm: async () => {
+      try {
+        await DeviceAPI.deleteDevice(device.id);
+        toast.success("设备删除成功");
+        loadDevices();
+      } catch (err: unknown) {
+        logger.error("删除设备失败", 'Devices', err);
+        toast.error(parseErrorMessage(err) || "删除失败");
+      }
+    },
+  });
 }
 
 // ==================== 批量操作 ====================
@@ -395,7 +430,7 @@ async function saveBatchEdit(field: BatchField, value: string | number) {
     );
     await DeviceAPI.updateDevices(updates);
 
-    ElMessage.success(
+    toast.success(
       `成功修改 ${ids.length} 台设备的${field === "tag" ? "标签" : field}`,
     );
     closeBatchModal();
@@ -412,52 +447,45 @@ async function saveBatchEdit(field: BatchField, value: string | number) {
 
 function openBatchResetSSHKeyConfirm() {
   if (selectedCount.value === 0) return;
-  ElMessageBox.confirm(
-    `确定要清除选中的 ${selectedCount.value} 台设备的 SSH 主机密钥记录吗？\n清除后，下次连接会重新学习这些主机的密钥。`,
-    '批量重置主机SSH密钥确认',
-    {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      type: 'warning',
-    }
-  ).then(async () => {
-    try {
-      const ids = Array.from(selectedIds.value);
-      for (const id of ids) {
-        await DeviceAPI.resetDeviceSSHHostKey(id);
+  requestConfirmation({
+    title: "批量重置主机SSH密钥确认",
+    message: `确定要清除选中的 ${selectedCount.value} 台设备的 SSH 主机密钥记录吗？\n清除后，下次连接会重新学习这些主机的密钥。`,
+    variant: "default",
+    onConfirm: async () => {
+      try {
+        const ids = Array.from(selectedIds.value);
+        for (const id of ids) {
+          await DeviceAPI.resetDeviceSSHHostKey(id);
+        }
+        toast.success(`成功重置 ${ids.length} 台设备的主机SSH密钥`);
+        clearSelection();
+      } catch (err: unknown) {
+        logger.error("批量重置主机SSH密钥失败", 'Devices', err);
+        toast.error(parseErrorMessage(err) || "批量重置主机SSH密钥失败");
       }
-      ElMessage.success(`成功重置 ${ids.length} 台设备的主机SSH密钥`);
-      clearSelection();
-    } catch (err: any) {
-      logger.error("批量重置主机SSH密钥失败", 'Devices', err);
-      ElMessage.error(parseErrorMessage(err) || "批量重置主机SSH密钥失败");
-    }
-  }).catch(() => {});
+    },
+  });
 }
 
 function openBatchDeleteConfirm() {
   if (selectedCount.value === 0) return;
-  ElMessageBox.confirm(
-    `确定要删除选中的 ${selectedCount.value} 台设备吗？此操作不可撤销。`,
-    '批量删除确认',
-    {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
-      confirmButtonClass: 'el-button--danger'
-    }
-  ).then(async () => {
-    try {
-      const ids = Array.from(selectedIds.value);
-      await DeviceAPI.deleteDevices(ids);
-      ElMessage.success(`成功删除 ${ids.length} 台设备`);
-      clearSelection();
-      loadDevices();
-    } catch (err: any) {
-      logger.error("批量删除失败", 'Devices', err);
-      ElMessage.error(parseErrorMessage(err) || "批量删除失败");
-    }
-  }).catch(() => {});
+  requestConfirmation({
+    title: "批量删除确认",
+    message: `确定要删除选中的 ${selectedCount.value} 台设备吗？此操作不可撤销。`,
+    variant: "destructive",
+    onConfirm: async () => {
+      try {
+        const ids = Array.from(selectedIds.value);
+        await DeviceAPI.deleteDevices(ids);
+        toast.success(`成功删除 ${ids.length} 台设备`);
+        clearSelection();
+        loadDevices();
+      } catch (err: unknown) {
+        logger.error("批量删除失败", 'Devices', err);
+        toast.error(parseErrorMessage(err) || "批量删除失败");
+      }
+    },
+  });
 }
 
 // ==================== 监听器 ====================

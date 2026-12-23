@@ -264,7 +264,7 @@
                   </div>
                   <div class="p-5 flex-1 flex flex-col gap-4">
                     <button @click="openDeviceSelector" class="w-full py-3 rounded-lg text-sm font-medium bg-accent/10 border border-accent/30 text-accent hover:bg-accent hover:text-white transition-colors flex items-center justify-center gap-2">
-                      <el-icon><Search /></el-icon> 点击选择设备
+                      <Search class="w-4 h-4 shrink-0" /> 点击选择设备
                     </button>
                     <div class="flex-1 rounded-lg border border-border bg-bg-card p-4 overflow-y-auto min-h-[200px] flex flex-col">
                       <div class="text-xs font-medium text-text-secondary mb-2 shrink-0">已选设备预览:</div>
@@ -283,7 +283,7 @@
               <div v-else-if="isTopologyTaskValue" class="space-y-5">
                 <!-- 顶部警告与提示 -->
                 <div class="rounded-lg border border-accent/20 bg-accent/5 px-4 py-3 flex items-start gap-3">
-                  <el-icon class="text-accent mt-0.5"><InfoFilled /></el-icon>
+                  <Info class="w-4 h-4 shrink-0 text-accent mt-0.5" />
                   <div class="text-sm text-text-secondary leading-relaxed">
                     拓扑采集采用“固定字段 + 任务级覆盖”模式。您可以在下方预览各目标设备的默认解析厂商。<br/>
                     如需针对此任务定制特定字段的采集命令，请点击右侧的覆盖配置按钮。
@@ -304,13 +304,13 @@
                     </div>
                     <div class="p-5 flex-1 flex flex-col gap-4 overflow-hidden">
                       <button @click="openDeviceSelector" class="w-full shrink-0 py-2.5 rounded-lg text-sm font-medium bg-accent/10 border border-accent/30 text-accent hover:bg-accent hover:text-white transition-colors flex items-center justify-center gap-2">
-                        <el-icon><Search /></el-icon> 点击选择设备
+                        <Search class="w-4 h-4 shrink-0" /> 点击选择设备
                       </button>
                       
                       <div class="flex-1 rounded-lg border border-border bg-bg-card flex flex-col overflow-hidden relative">
                         <div class="absolute right-2 top-2 z-10">
                           <button @click="loadTopologyPreview" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium bg-bg-panel border border-border hover:bg-bg-secondary transition-colors flex items-center gap-1.5 disabled:opacity-50" :disabled="topologyPreviewLoading">
-                            <el-icon :class="{'animate-spin': topologyPreviewLoading}"><RefreshLeft /></el-icon> 刷新预览
+                            <RotateCcw class="w-4 h-4 shrink-0" :class="{'animate-spin': topologyPreviewLoading}" /> 刷新预览
                           </button>
                         </div>
                         <div class="px-4 py-3 border-b border-border bg-bg-secondary/20 flex items-center justify-between">
@@ -345,7 +345,7 @@
                     <div class="bg-bg-panel border border-border rounded-xl overflow-hidden">
                       <div class="px-5 py-3.5 border-b border-border/60 bg-bg-secondary/40">
                         <h4 class="text-sm font-semibold text-text-primary flex items-center gap-2">
-                          <el-icon class="text-accent"><Cpu /></el-icon> 命令覆盖配置
+                          <Cpu class="w-4 h-4 shrink-0 text-accent" /> 命令覆盖配置
                         </h4>
                       </div>
                       <div class="p-5 space-y-4">
@@ -359,21 +359,21 @@
                           </div>
                           <div class="text-sm text-text-primary font-medium">当前已配置定制项</div>
                           
-                          <el-button type="primary" class="w-full !rounded-lg mt-2" @click="openTopologyOverrideDialog">
+                          <Button variant="default" class="w-full !rounded-lg mt-2" @click="openTopologyOverrideDialog">
                             管理覆盖配置
-                          </el-button>
+                          </Button>
                         </div>
                         
                         <div v-if="topologyOverrides.length > 0" class="pt-2">
-                          <el-button link type="danger" size="small" class="w-full" @click="clearAllTopologyOverrides">
+                          <Button variant="ghost" size="sm" class="w-full text-error hover:text-error" @click="clearAllTopologyOverrides">
                             清除全部覆盖项
-                          </el-button>
+                          </Button>
                         </div>
                       </div>
                     </div>
                     
                     <div v-if="topologyPreviewDirty" class="rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 flex items-start gap-2">
-                      <el-icon class="text-warning mt-0.5"><InfoFilled /></el-icon>
+                      <Info class="w-4 h-4 shrink-0 text-warning mt-0.5" />
                       <div class="text-xs text-warning">检测到覆盖配置有变更，请点击“刷新预览”更新解析策略。</div>
                     </div>
                     <div v-if="topologyInvalidCount > 0" class="rounded-lg border border-error/30 bg-error/10 px-4 py-3 text-xs text-error">
@@ -394,7 +394,7 @@
                   </div>
                   <div class="p-5 flex-1 flex flex-col gap-4">
                     <div class="rounded-lg border border-accent/20 bg-accent/5 px-4 py-3 flex items-start gap-3 mb-2">
-                      <el-icon class="text-accent mt-0.5"><InfoFilled /></el-icon>
+                      <Info class="w-4 h-4 shrink-0 text-accent mt-0.5" />
                       <div class="text-sm text-text-secondary leading-relaxed">
                         配置备份任务将执行下方命令并将结果保存。
                       </div>
@@ -413,7 +413,7 @@
                   </div>
                   <div class="p-5 flex-1 flex flex-col gap-4">
                     <button @click="openDeviceSelector" class="w-full py-3 rounded-lg text-sm font-medium bg-accent/10 border border-accent/30 text-accent hover:bg-accent hover:text-white transition-colors flex items-center justify-center gap-2">
-                      <el-icon><Search /></el-icon> 点击选择设备
+                      <Search class="w-4 h-4 shrink-0" /> 点击选择设备
                     </button>
                     <div class="flex-1 rounded-lg border border-border bg-bg-card p-4 overflow-y-auto min-h-[200px] flex flex-col">
                       <div class="text-xs font-medium text-text-secondary mb-2 shrink-0">已选设备预览:</div>
@@ -526,31 +526,28 @@
     />
 
     <!-- 拓扑命令任务级覆盖配置弹窗 -->
-    <el-dialog
-      v-model="showTopologyOverrideDialog"
+    <Dialog
+      v-model:open="showTopologyOverrideDialog"
       title="定制任务级拓扑命令与字段覆盖"
-      width="1000px"
-      append-to-body
-      destroy-on-close
+      size="xl"
       class="topology-override-dialog"
-      :close-on-click-modal="false"
     >
       <div class="h-[600px] flex flex-col gap-4 -mt-2">
         <div class="flex items-center justify-between gap-3 bg-accent/5 border border-accent/15 rounded-xl px-4 py-3 text-xs text-text-secondary flex-shrink-0">
           <span class="flex items-center gap-1.5">
-            <el-icon class="text-accent"><InfoFilled /></el-icon>
+            <Info class="w-4 h-4 shrink-0 text-accent" />
             任务级覆盖的命令优先级高于全局。如果您需要退回使用厂商默认配置，请点击右侧的“恢复继承”按钮。
           </span>
           <div class="flex items-center gap-2">
-            <el-button
-              type="primary"
-              size="small"
+            <Button
+              variant="default"
+              size="sm"
               :loading="topologyPreviewLoading"
               @click="loadTopologyPreview"
               class="!rounded-md"
             >
               刷新解析预览
-            </el-button>
+            </Button>
             <span v-if="topologyPreviewDirty" class="text-warning font-semibold animate-pulse">
               (检测到未刷新的覆盖项)
             </span>
@@ -575,16 +572,16 @@
 
             <!-- 过滤搜索 -->
             <div class="p-3 border-b border-border bg-bg-secondary/20">
-              <el-input
+              <Input
                 v-model="overrideSearchQuery"
                 placeholder="搜索字段或 Key..."
                 clearable
-                size="small"
+                size="sm"
               >
                 <template #prefix>
-                  <el-icon class="text-text-muted"><Search /></el-icon>
+                  <Search class="w-4 h-4 text-text-muted" />
                 </template>
-              </el-input>
+              </Input>
             </div>
 
             <!-- 列表 -->
@@ -615,12 +612,12 @@
                 <span class="text-[10px] text-text-muted font-mono truncate">{{ command.fieldKey }}</span>
                 
                 <div class="flex items-center gap-1.5 mt-0.5">
-                  <el-tag v-if="command.required" type="warning" size="small" class="!px-1 !h-4 !line-height-4 !rounded">
+                  <Badge v-if="command.required" variant="warning" class="!px-1 !h-4 !line-height-4 !rounded">
                     必填
-                  </el-tag>
-                  <el-tag v-if="findTopologyOverride(command.fieldKey)" type="danger" size="small" class="!px-1 !h-4 !line-height-4 !rounded">
+                  </Badge>
+                  <Badge v-if="findTopologyOverride(command.fieldKey)" variant="destructive" class="!px-1 !h-4 !line-height-4 !rounded">
                     已覆盖
-                  </el-tag>
+                  </Badge>
                 </div>
               </div>
               <div v-if="filteredPreviewCommands.length === 0" class="text-center py-6 text-xs text-text-muted">
@@ -645,20 +642,19 @@
                   </p>
                 </div>
                 <div class="flex items-center gap-1.5 flex-shrink-0">
-                  <el-tag v-if="currentOverrideField.required" type="warning" effect="dark" size="small" class="!rounded-md">
+                  <Badge v-if="currentOverrideField.required" variant="warning" class="!rounded-md">
                     必填
-                  </el-tag>
-                  <el-button
+                  </Badge>
+                  <Button
                     v-if="findTopologyOverride(currentOverrideField.fieldKey)"
-                    type="info"
-                    plain
-                    size="small"
-                    :icon="RefreshLeft"
+                    variant="secondary"
+                    size="sm"
                     @click="resetTopologyOverride(currentOverrideField.fieldKey)"
                     class="!rounded-md"
                   >
+                    <RotateCcw class="w-4 h-4 shrink-0" />
                     恢复继承
-                  </el-button>
+                  </Button>
                 </div>
               </div>
 
@@ -668,7 +664,7 @@
                 <div class="flex-1 flex flex-col gap-1.5 min-h-[10rem]">
                   <div class="flex items-center justify-between shrink-0">
                     <label class="text-xs font-semibold text-text-muted uppercase tracking-wider flex items-center gap-1">
-                      <el-icon><Cpu /></el-icon>
+                      <Cpu class="w-4 h-4 shrink-0" />
                       定制采集命令
                     </label>
                     <span class="text-[10px] text-text-muted font-mono bg-bg-panel px-1.5 py-0.2 rounded border border-border/60">
@@ -691,14 +687,14 @@
                     <!-- 超时秒数 -->
                     <div class="space-y-1">
                       <label class="text-xs font-medium text-text-primary block">采集超时 (秒)</label>
-                      <el-input-number
+                      <Input
+                        type="number"
                         :model-value="topologyTimeoutValue(currentOverrideField.fieldKey, currentOverrideField.timeoutSec)"
-                        @change="(val: any) => onTopologyTimeoutChange(currentOverrideField!.fieldKey, val)"
+                        @update:model-value="(val: string | number) => onTopologyTimeoutChange(currentOverrideField!.fieldKey, val === '' ? null : Math.min(3600, Math.max(1, Number(val) || 1)))"
                         :min="1"
                         :max="3600"
                         class="w-full"
-                        controls-position="right"
-                        size="small"
+                        size="sm"
                       />
                     </div>
 
@@ -706,10 +702,10 @@
                     <div class="space-y-1">
                       <label class="text-xs font-medium text-text-primary block">启用状态</label>
                       <div class="flex items-center gap-2.5 py-0.5 px-2 bg-bg-panel border border-border/60 rounded h-[30px]">
-                        <el-switch
+                        <Switch
                           :model-value="topologyEnabledValue(currentOverrideField.fieldKey, currentOverrideField.enabled)"
-                          @change="(val: any) => onTopologyEnabledChangeDirect(currentOverrideField!.fieldKey, val)"
-                          size="small"
+                          @update:model-value="(val: boolean) => onTopologyEnabledChangeDirect(currentOverrideField!.fieldKey, val)"
+                          size="sm"
                         />
                         <span class="text-[11px] text-text-muted truncate">
                           {{ topologyEnabledValue(currentOverrideField.fieldKey, currentOverrideField.enabled) ? '任务中执行此字段采集' : '跳过此字段' }}
@@ -728,9 +724,9 @@
                   <div class="flex justify-between">
                     <span class="text-text-muted">指令当前继承来源：</span>
                     <span class="font-medium text-text-primary">
-                      <el-tag size="small" :type="sourceType(currentOverrideField.commandSource)" effect="dark" class="!rounded !px-1.5">
+                      <Badge :variant="sourceType(currentOverrideField.commandSource)" class="!rounded !px-1.5">
                         {{ sourceLabel(currentOverrideField.commandSource) }}
-                      </el-tag>
+                      </Badge>
                     </span>
                   </div>
                 </div>
@@ -739,7 +735,7 @@
 
             <!-- 缺省空白 -->
             <div v-else class="flex-1 flex flex-col items-center justify-center p-6 text-center bg-bg-secondary/10">
-              <el-empty description="请在左侧选择需要覆盖配置字段" size="small" />
+              <EmptyState title="请在左侧选择需要覆盖配置字段" />
             </div>
           </div>
         </div>
@@ -747,18 +743,19 @@
       
       <template #footer>
         <div class="flex justify-end gap-2 border-t border-border/60 pt-3">
-          <el-button @click="showTopologyOverrideDialog = false" type="primary" class="!rounded-md">
+          <Button @click="showTopologyOverrideDialog = false" variant="default" class="!rounded-md">
             确定并关闭
-          </el-button>
+          </Button>
         </div>
       </template>
-    </el-dialog>
+    </Dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import { Cpu, Search, RefreshLeft, InfoFilled } from "@element-plus/icons-vue";
+import { Cpu, Info, RotateCcw, Search } from "@lucide/vue";
+import { Badge, Button, Dialog, EmptyState, Input, Switch } from "@/shared/components/ui";
 import { TopologyCommandAPI } from "../../services/api";
 import type {
   CommandGroup,
@@ -892,7 +889,7 @@ function clearAllTopologyOverrides() {
   void loadTopologyPreview();
 }
 
-// 适配 Element Plus el-input-number 修改超时时间
+// 数值输入适配：修改超时时间
 function onTopologyTimeoutChange(fieldKey: string, val: number | null) {
   const value = val || 0;
   const override = ensureTopologyOverride(fieldKey);
@@ -901,7 +898,7 @@ function onTopologyTimeoutChange(fieldKey: string, val: number | null) {
   markTopologyPreviewDirty();
 }
 
-// 适配 Element Plus el-switch 修改启用状态
+// 开关输入适配：修改启用状态
 function onTopologyEnabledChangeDirect(fieldKey: string, val: boolean) {
   const override = ensureTopologyOverride(fieldKey);
   override.enabled = val;
@@ -1395,7 +1392,7 @@ function sourceType(source: string) {
   switch (source) {
     case "vendor_config": return "success";
     case "profile_seed": return "info";
-    case "task_override": return "danger";
+    case "task_override": return "destructive";
     default: return "info";
   }
 }
