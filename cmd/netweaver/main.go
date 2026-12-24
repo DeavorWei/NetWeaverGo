@@ -22,7 +22,7 @@ import (
 )
 
 // version 由构建期 ldflags 注入（-X main.version=<ver>），未注入时回退 dev。
-// 声明该变量是接通 build/windows/Taskfile.yml 中 -X main.version 注入的必要条件。
+// 声明该变量是接通 build.bat 中 -X main.version 注入的必要条件。
 var version = "dev"
 
 func main() {

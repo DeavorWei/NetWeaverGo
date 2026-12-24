@@ -474,6 +474,7 @@ func TestWebServerAndFTPServerStartStopNoDeadlock(t *testing.T) {
 	// 1. WebServer 启停与超时配置、活跃请求并发 Stop 无死锁
 	webPort := getFreeTCPPort(t)
 	ws := NewWebServer(mgr)
+	ws.bindHost = "127.0.0.1"
 	if err := ws.Start(&models.FileServerConfig{
 		Port:     webPort,
 		HomeDir:  homeDir,
@@ -512,6 +513,7 @@ func TestWebServerAndFTPServerStartStopNoDeadlock(t *testing.T) {
 	// 2. FTPServer 启停与 DisconnectAll 无死锁
 	ftpPort := getFreeTCPPort(t)
 	fs := NewFTPServer(mgr)
+	fs.bindHost = "127.0.0.1"
 	if err := fs.Start(&models.FileServerConfig{
 		Port:     ftpPort,
 		HomeDir:  homeDir,
@@ -556,6 +558,7 @@ func TestWebServerAndFTPServerStartStopNoDeadlock(t *testing.T) {
 	// 3. SFTPServer 存在活跃连接时 Stop 无死锁
 	sftpPort := getFreeTCPPort(t)
 	ss := NewSFTPServer(mgr)
+	ss.bindHost = "127.0.0.1"
 	if err := ss.Start(&models.FileServerConfig{
 		Port:     sftpPort,
 		HomeDir:  homeDir,

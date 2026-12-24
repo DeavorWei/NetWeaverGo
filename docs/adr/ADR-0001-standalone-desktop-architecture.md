@@ -40,7 +40,7 @@ NetWeaverGo 是面向网络工程师的纯单机 Windows 桌面自动化工具�
 
 - **决定**：放弃在进程内架设本地 Loopback HTTP/WebSocket 服务，直接升级至 **Wails `v3.1.0` 正式版**（前后端统一对齐 `v3.1.0`），基于 Wails v3 原生 Service Bindings 与强类型事件构建 IPC 通信层：
   1. 在 `internal/desktop/events/registry.go` 中通过 `application.RegisterEvent[T]` 集中声明 6 个规范强类型事件主题（`task:lifecycle`、`task:snapshot-batch`、`task:schedule`、`ping:batch-update`、`tracert:update`、`fileserver:log-batch`），并在过渡期显式保留旧事件精确负载类型注册。
-  2. 在 Windows 开发构建（`build/windows/Taskfile.yml`）中默认启用 `-tags dev,strictevents`，在编译/运行期严格校验所有发射事件的名称与载荷类型一致性。
+  2. 在 Windows 调试构建（`build.bat debug`）中默认启用 `-tags dev,strictevents`，在编译/运行期严格校验所有发射事件的名称与载荷类型一致性。
   3. 在 `internal/desktop/events/publisher.go` 实现 `BatchPublisher`（默认 **80ms** 聚合窗口 `DefaultBatchWindow = 80 * time.Millisecond`）：
      - 维护单调递增 `Seq`（`atomic.Uint64`）与串行发射保证；
      - 在时间窗口内按 `RunID` 合并 `TaskEventItem` 并归并 `SnapshotDelta.Ops`，对文件服务器日志执行批量聚合；

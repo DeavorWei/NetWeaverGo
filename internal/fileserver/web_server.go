@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ type WebServer struct {
 	config      *models.FileServerConfig
 	httpServer  *http.Server
 	running     bool
+	bindHost    string
 	manager     *ServerManager
 	connections sync.Map
 	connWg      sync.WaitGroup
@@ -61,7 +63,7 @@ func (s *WebServer) Start(config *models.FileServerConfig) error {
 	mux.HandleFunc("/", s.handleRequest)
 
 	// 先监听端口，确保 Start() 返回时端口已绑定
-	addr := fmt.Sprintf(":%d", config.Port)
+	addr := net.JoinHostPort(s.bindHost, strconv.Itoa(config.Port))
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		logger.Error("FileServer:HTTP", "-", "HTTP 服务器启动失败，无法监听端口 %d: %v", config.Port, err)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -24,6 +25,7 @@ type FTPServer struct {
 	server      *ftpserverlib.FtpServer
 	driver      *ftpDriver
 	running     bool
+	bindHost    string
 	manager     *ServerManager
 	connections sync.Map // 存储活动连接
 }
@@ -31,6 +33,7 @@ type FTPServer struct {
 // ftpDriver FTP 服务器驱动
 type ftpDriver struct {
 	config      *models.FileServerConfig
+	bindHost    string
 	manager     *ServerManager
 	connections *sync.Map // 引用 FTPServer 的连接表
 	fs          afero.Fs
@@ -78,6 +81,7 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 	logger.Verbose("FileServer:FTP", "-", "正在创建 FTP 驱动...")
 	s.driver = &ftpDriver{
 		config:      config,
+		bindHost:    s.bindHost,
 		manager:     s.manager,
 		connections: &s.connections,
 		fs:          afero.NewBasePathFs(afero.NewOsFs(), config.HomeDir),
@@ -93,6 +97,7 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 
 	s.running = true
 	port := config.Port
+	bindHost := s.bindHost
 	s.mu.Unlock()
 
 	safeGo(ProtocolFTP, "FTP-ListenAndServe", func() {
@@ -115,7 +120,7 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 	})
 
 	// 释放 s.mu 后再探测端口，避免阻塞 IsRunning/Stop 并杜绝与错误回调的锁竞争
-	addr := fmt.Sprintf(":%d", port)
+	addr := net.JoinHostPort(bindHost, strconv.Itoa(port))
 	if err := waitForPort(addr, 2*time.Second); err != nil {
 		_ = srv.Stop()
 		s.mu.Lock()
@@ -232,6 +237,7 @@ func (s *FTPServer) DisconnectAll() error {
 	// 重新创建并启动服务器
 	s.driver = &ftpDriver{
 		config:      cfg,
+		bindHost:    s.bindHost,
 		manager:     s.manager,
 		connections: &s.connections,
 		fs:          afero.NewBasePathFs(afero.NewOsFs(), cfg.HomeDir),
@@ -240,6 +246,7 @@ func (s *FTPServer) DisconnectAll() error {
 	s.server = srv
 	s.running = true
 	port := cfg.Port
+	bindHost := s.bindHost
 	s.mu.Unlock()
 
 	safeGo(ProtocolFTP, "FTP-ListenAndServe-Restart", func() {
@@ -255,7 +262,7 @@ func (s *FTPServer) DisconnectAll() error {
 	})
 
 	// 释放 s.mu 后等待重启完成
-	addr := fmt.Sprintf(":%d", port)
+	addr := net.JoinHostPort(bindHost, strconv.Itoa(port))
 	if err := waitForPort(addr, 2*time.Second); err != nil {
 		_ = srv.Stop()
 		s.mu.Lock()
@@ -316,7 +323,7 @@ func (s *FTPServer) validateConfig(config *models.FileServerConfig) error {
 func (d *ftpDriver) GetSettings() (*ftpserverlib.Settings, error) {
 	logger.Verbose("FileServer:FTP", "-", "GetSettings 被调用，端口: %d", d.config.Port)
 	return &ftpserverlib.Settings{
-		ListenAddr: fmt.Sprintf(":%d", d.config.Port),
+		ListenAddr: net.JoinHostPort(d.bindHost, strconv.Itoa(d.config.Port)),
 		PassiveTransferPortRange: &ftpserverlib.PortRange{
 			Start: 50000,
 			End:   51000,

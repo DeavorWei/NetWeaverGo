@@ -1,0 +1,102 @@
+@echo off
+setlocal EnableExtensions
+chcp 65001 >nul
+title NetWeaverGo Build
+
+set "ROOT=%~dp0"
+cd /d "%ROOT%"
+
+set "MODE=%~1"
+if "%MODE%"=="" set "MODE=release"
+if /I "%MODE%"=="release" goto :mode_ok
+if /I "%MODE%"=="debug" goto :mode_ok
+echo Usage: build.bat [release^|debug]
+exit /b 1
+:mode_ok
+
+for %%C in (go wails3 npm) do (
+    where %%C >nul 2>nul
+    if errorlevel 1 (
+        echo [ERROR] %%C not found in PATH.
+        exit /b 1
+    )
+)
+
+set "SYSO_ARCH=amd64"
+if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "SYSO_ARCH=arm64"
+
+if /I "%MODE%"=="debug" (
+    set "PRODUCTION=false"
+    set "BINDING_FLAGS=-tags dev,strictevents"
+    set "GO_TAGS=dev,strictevents"
+    set "GO_EXTRA=-gcflags=all=-N -l"
+    set "GO_LDFLAGS=-X main.version=dev"
+) else (
+    set "PRODUCTION=true"
+    set "BINDING_FLAGS=-tags production"
+    set "GO_TAGS=production"
+    set "GO_EXTRA=-trimpath"
+    set "GO_LDFLAGS=-w -s -H windowsgui -X main.version=dev"
+)
+
+set "OUT=build\bin\netweavergo.exe"
+del /Q "cmd\netweaver\*.syso" >nul 2>&1
+
+echo.
+echo === NetWeaverGo Build [%MODE%] ===
+
+echo [1/6] Checking frontend dependencies...
+if not exist "frontend\node_modules" (
+    pushd frontend
+    call npm install
+    if errorlevel 1 goto :fail
+    popd
+)
+
+echo [2/6] Generating Wails TypeScript bindings...
+wails3 generate bindings -ts -d frontend/src/bindings -f "%BINDING_FLAGS%" ./cmd/netweaver
+if errorlevel 1 goto :fail
+
+echo [3/6] Building frontend...
+pushd frontend
+set "PRODUCTION=%PRODUCTION%"
+call npm run build
+if errorlevel 1 goto :fail
+popd
+
+echo [4/6] Generating Windows icon and syso resources...
+if not exist "build\windows\icon.ico" (
+    pushd build
+    wails3 generate icons -input appicon.png -windowsfilename windows/icon.ico
+    if errorlevel 1 goto :fail
+    popd
+)
+set "SYSO_FILE=cmd\netweaver\wails_windows_%SYSO_ARCH%.syso"
+pushd build
+wails3 generate syso -arch %SYSO_ARCH% -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/netweaver/wails_windows_%SYSO_ARCH%.syso
+if not exist "%ROOT%%SYSO_FILE%" (
+    wails3 generate syso -arch %SYSO_ARCH% -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/netweaver/wails_windows_%SYSO_ARCH%.syso
+)
+popd
+if not exist "%SYSO_FILE%" (
+    echo [ERROR] Failed to generate %SYSO_FILE%
+    goto :fail
+)
+
+echo [5/6] Compiling Go binary...
+go build -tags %GO_TAGS% "%GO_EXTRA%" -ldflags="%GO_LDFLAGS%" -o "%OUT%" .\cmd\netweaver
+if errorlevel 1 goto :fail
+
+echo [6/6] Cleaning up...
+del /Q "cmd\netweaver\*.syso" >nul 2>&1
+
+echo.
+echo Build succeeded: %ROOT%%OUT%
+exit /b 0
+
+:fail
+cd /d "%ROOT%"
+del /Q "cmd\netweaver\*.syso" >nul 2>&1
+echo.
+echo [ERROR] Build failed.
+exit /b 1

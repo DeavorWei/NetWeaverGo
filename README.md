@@ -232,41 +232,17 @@ go install github.com/wailsapp/wails/v3/cmd/wails@latest
 cd frontend && npm install && cd ..
 ```
 
-4. **构建与运行**
+4. **构建与运行**（Windows 一键编译）
 
-```bash
-# 开发模式（热重载）
-task dev
+```bat
+:: 生产构建（默认，隐藏控制台窗口）
+build.bat
 
-# 生产构建
-task build
-
-# 打包
-task package
-
-# 运行
-task run
+:: 调试构建（显示控制台窗口，保留调试信息）
+build.bat debug
 ```
 
-### 其他构建命令
-
-```bash
-# 开发模式调试（Delve）
-task dev:debug
-
-# 清理开发产物
-task dev:clean
-
-# 完整重置开发环境
-task dev:reset
-
-# Server 模式构建（无 GUI，HTTP 服务）
-task build:server
-
-# Docker 构建与运行
-task build:docker
-task run:docker
-```
+脚本自动完成前端依赖检查、Wails TypeScript 绑定生成、前端构建、Windows 图标与 `.syso` 资源生成、Go 编译，产物输出至 `build\bin\netweavergo.exe`。
 
 ### 运行时数据目录
 
@@ -336,7 +312,7 @@ NetWeaverGo/
 ├── build/                  # 构建配置
 ├── testdata/               # 测试数据
 ├── config.yml              # Wails 应用配置
-├── Taskfile.yml            # 任务运行器配置
+├── build.bat               # Windows 一键编译脚本
 ├── go.mod                  # Go 模块定义
 └── README.md
 ```
@@ -451,8 +427,8 @@ git clone https://github.com/your-username/NetWeaverGo.git
 # 2. 安装依赖
 cd NetWeaverGo/frontend && npm install && cd ..
 
-# 3. 启动开发服务器
-task dev
+# 3. 编译应用
+build.bat
 
 # 4. 运行测试
 go test ./...

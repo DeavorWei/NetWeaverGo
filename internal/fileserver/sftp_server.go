@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -28,6 +29,7 @@ type SFTPServer struct {
 	sshListener net.Listener
 	sshConfig   *ssh.ServerConfig
 	running     bool
+	bindHost    string
 	manager     *ServerManager
 	connections sync.Map
 	connWg      sync.WaitGroup
@@ -76,7 +78,7 @@ func (s *SFTPServer) Start(config *models.FileServerConfig) error {
 	}
 	s.sshConfig.AddHostKey(hostKey)
 
-	addr := fmt.Sprintf(":%d", config.Port)
+	addr := net.JoinHostPort(s.bindHost, strconv.Itoa(config.Port))
 	logger.Verbose("FileServer:SFTP", "-", "正在监听 TCP 端口: %s", addr)
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
