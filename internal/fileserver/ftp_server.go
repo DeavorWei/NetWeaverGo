@@ -53,11 +53,11 @@ func NewFTPServer(manager *ServerManager) *FTPServer {
 // Start 启动 FTP 服务器
 func (s *FTPServer) Start(config *models.FileServerConfig) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	logger.Debug("FileServer:FTP", "-", "Start 方法被调用")
 
 	if s.running {
+		s.mu.Unlock()
 		logger.Warn("FileServer:FTP", "-", "FTP 服务器已在运行中")
 		return fmt.Errorf("FTP 服务器已在运行中")
 	}
@@ -66,6 +66,7 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 	logger.Verbose("FileServer:FTP", "-", "开始验证配置: Port=%d, HomeDir=%s, Username=%s",
 		config.Port, config.HomeDir, config.Username)
 	if err := s.validateConfig(config); err != nil {
+		s.mu.Unlock()
 		logger.Error("FileServer:FTP", "-", "配置验证失败: %v", err)
 		return err
 	}
@@ -91,6 +92,8 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 	logger.Info("FileServer:FTP", "-", "正在启动 FTP 服务器，监听端口 %d...", config.Port)
 
 	s.running = true
+	port := config.Port
+	s.mu.Unlock()
 
 	safeGo(ProtocolFTP, "FTP-ListenAndServe", func() {
 		logger.Info("FileServer:FTP", "-", "FTP 服务器 goroutine 已启动，开始监听...")
@@ -111,23 +114,27 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 		logger.Info("FileServer:FTP", "-", "FTP 服务器 goroutine 已退出")
 	})
 
-	// 通过 TCP 连接探测确认服务器已就绪（Start 已持有 s.mu.Lock，禁止再次加锁）
-	addr := fmt.Sprintf(":%d", config.Port)
+	// 释放 s.mu 后再探测端口，避免阻塞 IsRunning/Stop 并杜绝与错误回调的锁竞争
+	addr := fmt.Sprintf(":%d", port)
 	if err := waitForPort(addr, 2*time.Second); err != nil {
 		_ = srv.Stop()
-		s.running = false
-		s.server = nil
+		s.mu.Lock()
+		if s.server == srv {
+			s.running = false
+			s.server = nil
+		}
+		s.mu.Unlock()
 		logger.Error("FileServer:FTP", "-", "FTP 服务器启动超时: %v", err)
 		return fmt.Errorf("FTP 服务器启动超时: %v", err)
 	}
 
-	logger.Info("FileServer:FTP", "-", "FTP 服务器已成功启动，监听端口 %d", config.Port)
+	logger.Info("FileServer:FTP", "-", "FTP 服务器已成功启动，监听端口 %d", port)
 
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolFTP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("FTP 服务器已启动，监听端口 %d", config.Port),
+		Message:  fmt.Sprintf("FTP 服务器已启动，监听端口 %d", port),
 	})
 
 	return nil
@@ -136,25 +143,27 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 // Stop 停止 FTP 服务器
 func (s *FTPServer) Stop() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	logger.Debug("FileServer:FTP", "-", "Stop 方法被调用")
 
 	if !s.running || s.server == nil {
+		s.mu.Unlock()
 		logger.Verbose("FileServer:FTP", "-", "FTP 服务器未运行，无需停止")
 		return nil
 	}
 
+	srv := s.server
+	s.running = false
+	s.server = nil
+	s.mu.Unlock()
+
 	logger.Verbose("FileServer:FTP", "-", "正在关闭 FTP 服务器...")
 
-	// 关闭服务器
-	if err := s.server.Stop(); err != nil {
+	// 释放 s.mu 后再关闭服务器，避免与 ListenAndServe 错误回调争锁
+	if err := srv.Stop(); err != nil {
 		logger.Error("FileServer:FTP", "-", "停止 FTP 服务器失败: %v", err)
 		return fmt.Errorf("停止 FTP 服务器失败: %v", err)
 	}
-
-	s.running = false
-	s.server = nil
 
 	logger.Info("FileServer:FTP", "-", "FTP 服务器已停止")
 
@@ -180,11 +189,11 @@ func (s *FTPServer) IsRunning() bool {
 // 由于 ftpserverlib 不支持单独断开连接，通过重启服务器实现
 func (s *FTPServer) DisconnectAll() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	logger.Debug("FileServer:FTP", "-", "DisconnectAll 方法被调用")
 
 	if s.server == nil || !s.running {
+		s.mu.Unlock()
 		logger.Verbose("FileServer:FTP", "-", "FTP 服务器未运行，无需断开连接")
 		return nil
 	}
@@ -198,8 +207,12 @@ func (s *FTPServer) DisconnectAll() error {
 
 	logger.Info("FileServer:FTP", "-", "正在断开所有 FTP 连接 (共 %d 个)...", connCount)
 
-	// 停止当前服务器（会断开所有连接）
-	if err := s.server.Stop(); err != nil {
+	oldSrv := s.server
+	cfg := s.config
+	s.mu.Unlock()
+
+	// 释放 s.mu 后停止当前服务器（会断开所有连接）
+	if err := oldSrv.Stop(); err != nil {
 		logger.Error("FileServer:FTP", "-", "停止 FTP 服务器失败: %v", err)
 		return fmt.Errorf("断开连接失败: %v", err)
 	}
@@ -210,15 +223,24 @@ func (s *FTPServer) DisconnectAll() error {
 		return true
 	})
 
+	s.mu.Lock()
+	// 防止 Stop() 在 DisconnectAll 释放锁期间已将服务关闭
+	if s.server != oldSrv {
+		s.mu.Unlock()
+		return nil
+	}
 	// 重新创建并启动服务器
 	s.driver = &ftpDriver{
-		config:      s.config,
+		config:      cfg,
 		manager:     s.manager,
 		connections: &s.connections,
-		fs:          afero.NewBasePathFs(afero.NewOsFs(), s.config.HomeDir),
+		fs:          afero.NewBasePathFs(afero.NewOsFs(), cfg.HomeDir),
 	}
 	srv := ftpserverlib.NewFtpServer(s.driver)
 	s.server = srv
+	s.running = true
+	port := cfg.Port
+	s.mu.Unlock()
 
 	safeGo(ProtocolFTP, "FTP-ListenAndServe-Restart", func() {
 		logger.Info("FileServer:FTP", "-", "FTP 服务器重启 goroutine 已启动...")
@@ -232,12 +254,16 @@ func (s *FTPServer) DisconnectAll() error {
 		}
 	})
 
-	// 等待重启完成
-	addr := fmt.Sprintf(":%d", s.config.Port)
+	// 释放 s.mu 后等待重启完成
+	addr := fmt.Sprintf(":%d", port)
 	if err := waitForPort(addr, 2*time.Second); err != nil {
 		_ = srv.Stop()
-		s.running = false
-		s.server = nil
+		s.mu.Lock()
+		if s.server == srv {
+			s.running = false
+			s.server = nil
+		}
+		s.mu.Unlock()
 		logger.Error("FileServer:FTP", "-", "FTP 服务器重启超时: %v", err)
 		return fmt.Errorf("服务器重启超时: %v", err)
 	}

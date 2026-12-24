@@ -484,7 +484,9 @@ function buildRequestPayload(): SaveParseTemplateRequest {
       try {
         req.aggregation = JSON.parse(aggregateJsonStr.value);
       } catch (err: any) {
-        throw new Error(`聚合 JSON 格式非法: ${err.message}`);
+        const error = new Error(`聚合 JSON 格式非法: ${err instanceof Error ? err.message : String(err)}`);
+        (error as Error & { cause?: unknown }).cause = err;
+        throw error;
       }
     } else {
       // 用户显式清空了 aggregate 文本，传递空对象以触发后端清空

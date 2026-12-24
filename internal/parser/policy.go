@@ -97,6 +97,16 @@ func (e *TableLinePolicyExecutor) Execute(text string, node *xmlcfg.ParseNode) (
 		return nil, nil
 	}
 
+	// 预编译字段级正则，避免在匹配行循环内重复编译
+	fieldRegexes := make([]*regexp.Regexp, len(node.TableLinePolicy.Fields))
+	for i, f := range node.TableLinePolicy.Fields {
+		if f.Regex != "" {
+			if _, fieldRe, _, fErr := xmlcfg.CleanAndCompileRegex(f.Regex); fErr == nil && fieldRe != nil {
+				fieldRegexes[i] = fieldRe
+			}
+		}
+	}
+
 	pipeline := buildFieldPipeline(node.TableLinePolicy.Fields)
 	var results []map[string]string
 
@@ -109,14 +119,11 @@ func (e *TableLinePolicyExecutor) Execute(text string, node *xmlcfg.ParseNode) (
 		}
 
 		// 跑字段级正则与算子
-		for _, f := range node.TableLinePolicy.Fields {
-			if f.Regex != "" {
-				_, fieldRe, _, fErr := xmlcfg.CleanAndCompileRegex(f.Regex)
-				if fErr == nil && fieldRe != nil {
-					val := row[f.Name]
-					if fMatch := fieldRe.FindStringSubmatch(val); len(fMatch) > 1 {
-						row[f.Name] = strings.TrimSpace(fMatch[1])
-					}
+		for i, f := range node.TableLinePolicy.Fields {
+			if fieldRe := fieldRegexes[i]; fieldRe != nil {
+				val := row[f.Name]
+				if fMatch := fieldRe.FindStringSubmatch(val); len(fMatch) > 1 {
+					row[f.Name] = strings.TrimSpace(fMatch[1])
 				}
 			}
 		}

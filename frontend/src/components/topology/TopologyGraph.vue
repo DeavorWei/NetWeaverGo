@@ -288,7 +288,7 @@ function getRoleColors(): Record<string, string> {
 
 // 生成 SVG 节点图标
 function getSvgIcon(role: string, color: string) {
-  let svg = '';
+  let svg: string;
   // 规范化 role，处理大小写和空值
   const r = (role || '').toLowerCase().trim();
   

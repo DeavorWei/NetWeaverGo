@@ -728,7 +728,7 @@ function resetSettings() {
       hostKeyAlgorithms: [...defaultSettings.sshAlgorithms.hostKeyAlgorithms]
     }
   }
-  handleThemeChange(settings.value.theme)
+  // 重置仅更新表单草稿，不直接写回后端数据库，需由用户点击保存生效
   showToast('已重置为默认设置')
 }
 

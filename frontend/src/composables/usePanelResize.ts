@@ -113,7 +113,7 @@ export function usePanelResize(
       const rightIndex = handleIndex + 1
 
       let newLeftSize = startSizes[leftIndex]! + delta
-      let newRightSize = startSizes[rightIndex]! - delta
+      let newRightSize: number
 
       // 约束最小/最大尺寸
       const leftMin = getMinSize(leftIndex)

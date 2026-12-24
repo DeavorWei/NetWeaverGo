@@ -1256,7 +1256,7 @@ function submit() {
     .map((tag) => tag.trim())
     .filter((tag, index, array) => tag !== "" && array.indexOf(tag) === index);
 
-  let items: TaskItem[] = [];
+  let items: TaskItem[];
   if (executionForm.maxWorkers <= 0) {
     formError.value = "最大并发必须大于 0";
     return;

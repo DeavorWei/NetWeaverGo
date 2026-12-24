@@ -69,6 +69,9 @@ var (
 
 	// 简单后行断言 (?<=...) 尝试剥除断言转为非捕获分组
 	reLookbehind = regexp.MustCompile(`\(\?<=[^)]+\)`)
+
+	// 折叠连续空白与换行（对齐 eDeskPro RegexModel.init() 折叠 \r\n + 缩进 为单行）
+	reIndent = regexp.MustCompile(`[\r\n]+\s*`)
 )
 
 // CleanAndCompileRegex 规范化正则字符串并适配 Go RE2 引擎
@@ -81,7 +84,6 @@ func CleanAndCompileRegex(raw string) (string, *regexp.Regexp, bool, error) {
 	s := original
 
 	// 1. 折叠连续空白与换行（对齐 eDeskPro RegexModel.init() 折叠 \r\n + 缩进 为单行）
-	reIndent := regexp.MustCompile(`[\r\n]+\s*`)
 	s = reIndent.ReplaceAllString(s, "")
 
 	modified := false

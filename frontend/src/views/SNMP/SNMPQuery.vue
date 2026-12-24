@@ -106,7 +106,7 @@ async function loadDeviceInfoOIDs() {
   try {
     deviceInfoOIDs.value = await SNMPQueryAPI.getDeviceInfoOIDs();
   } catch (err) {
-    logger.warn("加载设备信息 OID 失败", "SNMP-Query");
+    logger.warn(`加载设备信息 OID 失败: ${err}`, "SNMP-Query");
   }
 }
 

@@ -102,7 +102,7 @@ export function useTheme() {
         // 后端有主题设置，解析并返回
         return resolveThemeValue(settings.theme)
       }
-    } catch (error) {
+    } catch {
       logger.warn('Failed to load theme from backend', 'useTheme')
     } finally {
       isLoadingFromBackend.value = false
@@ -129,7 +129,7 @@ export function useTheme() {
         settings.theme = theme
         await SettingsAPI.saveSettings(settings)
       }
-    } catch (error) {
+    } catch {
       logger.warn('Failed to save theme to backend', 'useTheme')
     }
   }
@@ -202,8 +202,9 @@ export function useTheme() {
   const followSystemTheme = (): void => {
     localStorage.removeItem(THEME_STORAGE_KEY)
     const systemTheme = getSystemTheme()
-    setTheme(systemTheme)
-    // 同时更新后端为 "system"
+    currentTheme.value = systemTheme
+    applyTheme(systemTheme)
+    // 仅向后端持久化 "system"，不触发 setTheme 覆盖 localStorage 或竞态写后端
     saveThemeToBackend('system')
   }
 
