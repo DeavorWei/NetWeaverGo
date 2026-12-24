@@ -679,11 +679,11 @@ async function loadSettings() {
   }
 }
 
-// 类型转换函数：前端格式 → 后端格式
-// 由于现在前端和后端都使用小写字段名，直接返回即可
-function toBackendSettings(frontend: GlobalSettings): BackendSettings {
+// 类型转换函数：仅将常规设置字段合并到已有后端设置上，避免覆盖 RiskCommandPanel 等其他设置项
+function toBackendSettings(frontend: GlobalSettings, existing: BackendSettings | null): BackendSettings {
   return {
-    id: 1,
+    ...(existing || {}),
+    id: existing?.id || 1,
     connectTimeout: frontend.connectTimeout,
     commandTimeout: frontend.commandTimeout,
     storageRoot: frontend.storageRoot,
@@ -693,10 +693,10 @@ function toBackendSettings(frontend: GlobalSettings): BackendSettings {
     theme: frontend.theme,
     sshAlgorithms: {
       presetMode: frontend.sshAlgorithms.presetMode,
-      ciphers: frontend.sshAlgorithms.ciphers,
-      keyExchanges: frontend.sshAlgorithms.keyExchanges,
-      macs: frontend.sshAlgorithms.macs,
-      hostKeyAlgorithms: frontend.sshAlgorithms.hostKeyAlgorithms
+      ciphers: [...frontend.sshAlgorithms.ciphers],
+      keyExchanges: [...frontend.sshAlgorithms.keyExchanges],
+      macs: [...frontend.sshAlgorithms.macs],
+      hostKeyAlgorithms: [...frontend.sshAlgorithms.hostKeyAlgorithms]
     }
   } as unknown as BackendSettings
 }
@@ -704,7 +704,8 @@ function toBackendSettings(frontend: GlobalSettings): BackendSettings {
 async function saveSettings() {
   try {
     saving.value = true
-    const backendSettings = toBackendSettings(settings.value)
+    const existing = await SettingsAPI.loadSettings()
+    const backendSettings = toBackendSettings(settings.value, existing)
     await SettingsAPI.saveSettings(backendSettings)
     showToast('设置已保存')
   } catch (err) {
@@ -717,7 +718,17 @@ async function saveSettings() {
 }
 
 function resetSettings() {
-  settings.value = { ...defaultSettings }
+  settings.value = {
+    ...defaultSettings,
+    sshAlgorithms: {
+      ...defaultSettings.sshAlgorithms,
+      ciphers: [...defaultSettings.sshAlgorithms.ciphers],
+      keyExchanges: [...defaultSettings.sshAlgorithms.keyExchanges],
+      macs: [...defaultSettings.sshAlgorithms.macs],
+      hostKeyAlgorithms: [...defaultSettings.sshAlgorithms.hostKeyAlgorithms]
+    }
+  }
+  handleThemeChange(settings.value.theme)
   showToast('已重置为默认设置')
 }
 

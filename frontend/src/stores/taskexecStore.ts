@@ -327,6 +327,15 @@ export const useTaskexecStore = defineStore('taskexec', () => {
 
     if (delta.snapshot) {
       updateSnapshot(delta.runId, delta.snapshot)
+      if (delta.ops && delta.ops.length > 0) {
+        const base = snapshots.value[delta.runId] ?? delta.snapshot
+        const nextSnapshot = cloneSnapshot(base)
+        applyDeltaOps(nextSnapshot, delta.ops)
+        nextSnapshot.lastRunSeq = delta.seq
+        nextSnapshot.revision = delta.revision
+        nextSnapshot.updatedAt = delta.updatedAt
+        snapshots.value[delta.runId] = markRaw(nextSnapshot)
+      }
       return true
     }
 
@@ -357,9 +366,39 @@ export const useTaskexecStore = defineStore('taskexec', () => {
     delete snapshots.value[runId]
   }
 
+  const LIFECYCLE_EVENT_TYPES = new Set(['run_started', 'run_finished', 'run_aborted'])
+
   function addEventLogs(events: TaskEvent[]) {
     if (events.length === 0) return
-    eventLogs.value.push(...events)
+    const existingIds = new Set(eventLogs.value.map(item => item.id))
+    let changed = false
+
+    for (const event of events) {
+      if (existingIds.has(event.id)) {
+        continue
+      }
+      if (LIFECYCLE_EVENT_TYPES.has(event.type) && event.runId) {
+        const syntheticIdPrefix = `lifecycle:${event.runId}:`
+        const existingIdx = eventLogs.value.findIndex(
+          item => item.runId === event.runId && item.type === event.type,
+        )
+        if (existingIdx >= 0) {
+          const existing = eventLogs.value[existingIdx]
+          if (existing?.id.startsWith(syntheticIdPrefix) && !event.id.startsWith(syntheticIdPrefix)) {
+            eventLogs.value[existingIdx] = event
+            existingIds.delete(existing.id)
+            existingIds.add(event.id)
+            changed = true
+          }
+          continue
+        }
+      }
+      eventLogs.value.push(event)
+      existingIds.add(event.id)
+      changed = true
+    }
+
+    if (!changed) return
     // 限制日志数量，防止内存溢出
     if (eventLogs.value.length > 1000) {
       eventLogs.value = eventLogs.value.slice(-500)

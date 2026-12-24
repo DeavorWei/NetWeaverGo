@@ -24,6 +24,6 @@ const generatedId = useId()
         <Check v-else class="size-3.5" aria-hidden="true" />
       </CheckboxIndicator>
     </CheckboxRoot>
-    <label v-if="label" :for="id ?? generatedId" :class="cn('text-sm text-foreground', disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer')">{{ label }}</label>
+    <label v-if="label || $slots.default" :for="id ?? generatedId" :class="cn('text-sm text-foreground', disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer')"><slot>{{ label }}</slot></label>
   </div>
 </template>

@@ -705,7 +705,6 @@
                         <Switch
                           :model-value="topologyEnabledValue(currentOverrideField.fieldKey, currentOverrideField.enabled)"
                           @update:model-value="(val: boolean) => onTopologyEnabledChangeDirect(currentOverrideField!.fieldKey, val)"
-                          size="sm"
                         />
                         <span class="text-[11px] text-text-muted truncate">
                           {{ topologyEnabledValue(currentOverrideField.fieldKey, currentOverrideField.enabled) ? '任务中执行此字段采集' : '跳过此字段' }}
@@ -802,6 +801,9 @@ watch(
   (value) => {
     if (value) {
       activeTab.value = 'basic';
+    } else {
+      showTopologyOverrideDialog.value = false;
+      showDeviceSelector.value = false;
     }
   }
 );
@@ -974,10 +976,14 @@ const topologyPreviewCommands = computed(
 
 const topologyInvalidCount = computed(
   () =>
-    topologyOverrides.value.filter(
-      (item: TopologyTaskFieldOverride) =>
-        item.enabled === true && String(item.command || "").trim() === "",
-    ).length,
+    topologyPreviewCommands.value.filter((cmd: any) => {
+      const isEnabled = topologyEnabledValue(cmd.fieldKey, cmd.enabled);
+      const commandStr = topologyCommandValue(cmd.fieldKey, cmd.command);
+      return isEnabled && String(commandStr).trim() === "";
+    }).length,
+
+
+
 );
 
 watch(
@@ -1144,7 +1150,7 @@ function compactTopologyOverride(fieldKey: string) {
   if (!current) {
     return;
   }
-  const hasCommand = String(current.command || "") !== "";
+  const hasCommand = String(current.command || "").trim() !== "";
   const hasTimeout = Number(current.timeoutSec || 0) > 0;
   const hasEnabled = typeof current.enabled === "boolean";
   if (hasCommand || hasTimeout || hasEnabled) {
@@ -1161,7 +1167,7 @@ function markTopologyPreviewDirty() {
 
 function topologyCommandValue(fieldKey: string, fallback: string) {
   const override = findTopologyOverride(fieldKey);
-  if (override && override.command !== "") {
+  if (override && String(override.command || "").trim() !== "") {
     return override.command;
   }
   return fallback || "";

@@ -569,7 +569,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from "vue";
+import { ref, onMounted, onUnmounted, computed } from "vue";
 import { SettingsAPI, RuntimeConfigData } from "../../services/api";
 import HelpTip from "../common/HelpTip.vue";
 import { getLogger } from '@/utils/logger'
@@ -625,12 +625,18 @@ const hasChanges = computed(() => {
   return JSON.stringify(config.value) !== originalConfig.value;
 });
 
+let messageTimer: ReturnType<typeof setTimeout> | null = null;
+
 // 显示提示消息
 function showMessage(msg: string, type: "success" | "error" = "success") {
   message.value = msg;
   messageType.value = type;
-  setTimeout(() => {
+  if (messageTimer) {
+    clearTimeout(messageTimer);
+  }
+  messageTimer = setTimeout(() => {
     message.value = "";
+    messageTimer = null;
   }, 3000);
 }
 
@@ -758,6 +764,13 @@ async function reloadConfig() {
 
 onMounted(() => {
   loadConfig();
+});
+
+onUnmounted(() => {
+  if (messageTimer) {
+    clearTimeout(messageTimer);
+    messageTimer = null;
+  }
 });
 </script>
 

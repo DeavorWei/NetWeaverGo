@@ -64,16 +64,16 @@
         <div class="text-lg font-bold font-mono text-warning mt-1">{{ summary.warnDevices }}</div>
       </div>
       <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-danger">异常设备</div>
-        <div class="text-lg font-bold font-mono text-danger mt-1">{{ summary.failDevices + summary.exceptDevices }}</div>
+        <div class="text-[11px] text-destructive">异常设备</div>
+        <div class="text-lg font-bold font-mono text-destructive mt-1">{{ summary.failDevices + summary.exceptDevices }}</div>
       </div>
       <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
         <div class="text-[11px] text-text-muted">总检查项</div>
         <div class="text-lg font-bold font-mono text-text-primary mt-1">{{ summary.totalItems }}</div>
       </div>
       <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-danger">Blocker (致命)</div>
-        <div class="text-lg font-bold font-mono text-danger mt-1">{{ summary.blockerCount }}</div>
+        <div class="text-[11px] text-destructive">Blocker (致命)</div>
+        <div class="text-lg font-bold font-mono text-destructive mt-1">{{ summary.blockerCount }}</div>
       </div>
       <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
         <div class="text-[11px] text-orange-500">Major (严重)</div>
@@ -251,7 +251,7 @@
                     </td>
                     <td class="px-3 py-2.5 align-middle max-w-[320px]">
                       <div class="flex flex-col text-xs space-y-0.5">
-                        <div v-if="row.problem" class="text-danger truncate" :title="row.problem">
+                        <div v-if="row.problem" class="text-destructive truncate" :title="row.problem">
                           {{ row.problem }}
                         </div>
                         <div v-if="row.advice" class="text-text-muted truncate" :title="row.advice">
@@ -529,8 +529,8 @@
           </div>
         </div>
 
-        <div v-if="selectedResult.problem" class="border-l-4 border-danger bg-danger/10 p-3 rounded">
-          <div class="font-semibold text-danger mb-1">异常问题描述:</div>
+        <div v-if="selectedResult.problem" class="border-l-4 border-destructive bg-destructive/10 p-3 rounded">
+          <div class="font-semibold text-destructive mb-1">异常问题描述:</div>
           <div class="text-text-primary whitespace-pre-wrap">{{ selectedResult.problem }}</div>
         </div>
 
@@ -665,7 +665,7 @@
       <form class="space-y-3" @submit.prevent="handleSaveTemplate">
         <div class="space-y-1">
           <label class="block text-xs font-semibold text-text-primary">
-            模板名称 <span class="text-danger">*</span>
+            模板名称 <span class="text-destructive">*</span>
           </label>
           <Input
             :model-value="editingTemplate.name"
@@ -717,7 +717,7 @@
         <div class="grid grid-cols-2 gap-3">
           <div class="space-y-1">
             <label class="block text-xs font-semibold text-text-primary">
-              项目编码 (Code) <span class="text-danger">*</span>
+              项目编码 (Code) <span class="text-destructive">*</span>
             </label>
             <Input
               :model-value="editingItem.code"
@@ -728,7 +728,7 @@
           </div>
           <div class="space-y-1">
             <label class="block text-xs font-semibold text-text-primary">
-              项目名称 <span class="text-danger">*</span>
+              项目名称 <span class="text-destructive">*</span>
             </label>
             <Input
               :model-value="editingItem.name"
@@ -772,7 +772,7 @@
         <div class="grid grid-cols-2 gap-3">
           <div class="space-y-1">
             <label class="block text-xs font-semibold text-text-primary">
-              执行 CLI 命令 <span class="text-danger">*</span>
+              执行 CLI 命令 <span class="text-destructive">*</span>
             </label>
             <Input
               :model-value="editingItem.commandKey"
@@ -851,7 +851,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   Play,
@@ -875,10 +875,9 @@ import {
   Textarea,
 } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
+import { InspectionTemplate, InspectionItem } from '@/bindings/github.com/NetWeaverGo/core/internal/models/models'
 import {
   InspectionAPI,
-  type InspectionTemplate,
-  type InspectionItem,
   type InspectionResult,
   type InspectionGroup,
   type InspectionSummaryVO,
@@ -1156,12 +1155,26 @@ async function loadRecentRuns() {
   }
 }
 
+let launchRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+onUnmounted(() => {
+  if (launchRefreshTimer !== null) {
+    clearTimeout(launchRefreshTimer)
+    launchRefreshTimer = null
+  }
+})
+
 async function loadTemplates() {
   try {
     templates.value = await InspectionAPI.listTemplates()
-    const first = templates.value[0]
-    if (first && !selectedTemplate.value) {
-      selectTemplate(first)
+    if (selectedTemplate.value) {
+      const updated = templates.value.find((t) => t.id === selectedTemplate.value?.id)
+      if (updated) {
+        selectedTemplate.value = updated
+        templateGroups.value = updated.groups ? [...updated.groups] : []
+      }
+    } else if (templates.value[0]) {
+      selectTemplate(templates.value[0])
     }
   } catch (err) {
     console.error('加载巡检模板失败:', err)
@@ -1312,7 +1325,13 @@ async function handleSaveTemplate() {
     return
   }
   try {
-    await InspectionAPI.saveTemplate(editingTemplate as InspectionTemplate)
+    await InspectionAPI.saveTemplate(
+      new InspectionTemplate({
+        ...editingTemplate,
+        createdAt: editingTemplate.createdAt || '0001-01-01T00:00:00.000Z',
+        updatedAt: editingTemplate.updatedAt || '0001-01-01T00:00:00.000Z',
+      })
+    )
     toast.success('模板保存成功')
     templateModalVisible.value = false
     await loadTemplates()
@@ -1373,7 +1392,13 @@ async function handleSaveItem() {
     return
   }
   try {
-    await InspectionAPI.saveItem(editingItem as InspectionItem)
+    await InspectionAPI.saveItem(
+      new InspectionItem({
+        ...editingItem,
+        createdAt: editingItem.createdAt || '0001-01-01T00:00:00.000Z',
+        updatedAt: editingItem.updatedAt || '0001-01-01T00:00:00.000Z',
+      })
+    )
     toast.success('检查项保存成功')
     itemModalVisible.value = false
     if (selectedTemplate.value) {
@@ -1470,7 +1495,11 @@ async function handleLaunchInspection() {
     selectedRunID.value = runID
     activeTab.value = 'matrix'
     await loadRecentRuns()
-    setTimeout(() => {
+    if (launchRefreshTimer !== null) {
+      clearTimeout(launchRefreshTimer)
+    }
+    launchRefreshTimer = setTimeout(() => {
+      launchRefreshTimer = null
       loadResults()
       loadSummary()
     }, 1500)

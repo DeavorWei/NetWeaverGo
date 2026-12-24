@@ -1162,6 +1162,10 @@ async function syncExecutionView() {
       const currentRunId =
         executionView.value.runId || taskexecStore.currentRunId;
 
+      if (awaitingSnapshot.value && !currentRunId) {
+        return;
+      }
+
       if (currentRunId) {
         // 主动刷新当前 runId 的快照，确认是否终态
         const snapshot = await taskexecStore.refreshSnapshot(currentRunId);
@@ -1212,6 +1216,23 @@ async function syncExecutionView() {
     executionView.value.active = true;
     executionView.value.runId = snapshot.runId;
     executionView.value.taskName = snapshot.taskName || "任务执行";
+    const matchedRun = taskexecStore.runHistory.find(
+      (r) => r.runId === snapshot.runId,
+    );
+    const matchedTask =
+      (matchedRun?.taskGroupId
+        ? tasks.value.find((t) => t.id === matchedRun.taskGroupId)
+        : undefined) ||
+      (snapshot.taskName
+        ? tasks.value.find((t) => t.name === snapshot.taskName)
+        : undefined);
+    if (
+      matchedTask &&
+      (executionView.value.taskId === 0 ||
+        !tasks.value.some((t) => t.id === executionView.value.taskId))
+    ) {
+      executionView.value.taskId = matchedTask.id;
+    }
     executionView.value.taskType =
       snapshot.runKind === "topology" ? "topology" : (snapshot.runKind === "inspection" ? "inspection" : (snapshot.runKind === "ceas" ? "ceas" : "normal"));
     logger.debug(
@@ -1307,18 +1328,19 @@ async function executeTask(task: TaskGroupListView) {
   awaitingSnapshot.value = true;
 
   startSnapshotTimeout();
-  startSnapshotPolling();
 
   try {
     const runId = await TaskGroupAPI.startTaskGroup(task.id);
     executionView.value.runId = runId;
     taskexecStore.setCurrentRunId(runId);
+    startSnapshotPolling();
     await taskexecStore.refreshSnapshot(runId);
     await taskexecStore.loadRunHistory(50);
     await loadTasks("task-started");
   } catch (err: any) {
     logger.error('执行任务失败', 'TaskExecution', err);
     triggerToast(`执行失败: ${err?.message || err}`, "error");
+    awaitingSnapshot.value = false;
     executionView.value.active = false;
     clearSnapshotTimeout();
     stopSnapshotPolling();
@@ -1419,7 +1441,19 @@ async function handleResetSSHAndRetry(retry: boolean) {
     // 3. 如果需要重试
     if (retry) {
       if (isRunning.value) {
-        await stopExecution();
+        const stopped = await stopExecution();
+        if (!stopped) return;
+        const deadline = Date.now() + 5000;
+        while (isRunning.value && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          if (executionView.value.runId) {
+            await taskexecStore.refreshSnapshot(executionView.value.runId);
+          }
+        }
+        if (isRunning.value) {
+          triggerToast("任务尚未完全停止，请稍后手动重试", "error");
+          return;
+        }
       }
       const currentTask = tasks.value.find(
         (t) => t.id === executionView.value.taskId
@@ -1476,20 +1510,26 @@ async function handleResolveSuspend(requestId: string, action: "continue" | "abo
   }
 }
 
-async function stopExecution() {
+async function stopExecution(): Promise<boolean> {
   if (!confirm("确定要停止当前执行任务吗？")) {
-    return;
+    return false;
   }
 
   if (executionView.value.runId) {
     try {
-      await taskexecStore.cancelTask(executionView.value.runId);
-      triggerToast("已发送停止信号");
-      return;
+      const ok = await taskexecStore.cancelTask(executionView.value.runId);
+      if (ok) {
+        triggerToast("已发送停止信号");
+        return true;
+      }
+      triggerToast("停止失败", "error");
+      return false;
     } catch (err: any) {
       triggerToast(`停止失败: ${err?.message || err}`, "error");
+      return false;
     }
   }
+  return false;
 }
 
 // 导航

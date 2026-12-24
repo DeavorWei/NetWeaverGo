@@ -348,8 +348,9 @@ const handleHopUpdateEvent = (ev: { name: string; data: TracertHopUpdate }) => {
 }
 
 // H-3修复：心跳事件处理函数，更新独立ref避免触发完整表格重渲染
-const handleHeartbeatEvent = (data: any) => {
-  const heartbeat = data as { round: number; elapsedMs: number; isResolvingGeo: boolean; timestamp: number }
+const handleHeartbeatEvent = (ev: { name: string; data: { round: number; elapsedMs: number; isResolvingGeo: boolean; timestamp: number } | null }) => {
+  if (!ev?.data) return
+  const heartbeat = ev.data
   lastProgressTime = Date.now()
 
   // H-3修复：更新独立的心跳ref，不触发progress的响应式更新

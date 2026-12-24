@@ -451,7 +451,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
   ArrowRight,
@@ -729,7 +729,7 @@ function compactTopologyOverride(fieldKey: string) {
   if (!current) {
     return;
   }
-  const hasCommand = current.command !== undefined;
+  const hasCommand = String(current.command || "").trim() !== "";
   const hasTimeout = current.timeoutSec !== undefined && Number(current.timeoutSec) > 0;
   const hasEnabled = typeof current.enabled === "boolean";
   if (hasCommand || hasTimeout || hasEnabled) {
@@ -752,7 +752,7 @@ function markTopologyPreviewDirty() {
 
 function topologyCommandValue(fieldKey: string, fallback: string) {
   const override = findTopologyOverride(fieldKey);
-  if (override && override.command !== undefined) {
+  if (override && String(override.command || "").trim() !== "") {
     return override.command;
   }
   return fallback || "";
@@ -879,10 +879,7 @@ watch(
     selectedDeviceIDsSignature.value,
   ],
   async ([taskType]) => {
-    if (taskType !== "topology") {
-      return;
-    }
-    if (selectedDevices.value.length === 0) {
+    if (taskType !== "topology" || selectedDevices.value.length === 0) {
       topologyPreview.value = null;
       baseTopologyOverrides.value = [];
       topologyOverrides.value = [];
@@ -893,27 +890,16 @@ watch(
   },
 );
 
-watch(selectedTaskType, async (value) => {
-  if (value !== "topology") {
-    topologyPreview.value = null;
-    topologyPreviewError.value = "";
-    baseTopologyOverrides.value = [];
-    topologyOverrides.value = [];
-    return;
-  }
-  if (selectedDevices.value.length === 0) {
-    topologyPreview.value = null;
-    topologyPreviewError.value = "";
-    baseTopologyOverrides.value = [];
-    topologyOverrides.value = [];
-    return;
-  }
-  await loadTopologyPreview();
-});
-
 onMounted(() => {
   loadDevices();
   loadTopologyVendors();
+});
+
+onUnmounted(() => {
+  if (previewDebounceTimer) {
+    clearTimeout(previewDebounceTimer);
+    previewDebounceTimer = null;
+  }
 });
 </script>
 

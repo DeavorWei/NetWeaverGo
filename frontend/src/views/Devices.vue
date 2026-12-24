@@ -67,7 +67,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from "vue";
+import { ref, onMounted, onUnmounted, watch } from "vue";
 import { ConfirmDialog } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import { QueryAPI, DeviceAPI } from "@/services/api";
@@ -517,5 +517,12 @@ watch(page, () => {
 onMounted(() => {
   loadDevices();
   loadProtocolConfig();
+});
+
+onUnmounted(() => {
+  if (searchTimeout) {
+    clearTimeout(searchTimeout);
+    searchTimeout = null;
+  }
 });
 </script>

@@ -6,7 +6,10 @@ import type {
   TaskScheduleEvent,
   TaskSnapshotBatchEvent,
 } from '@/bindings/github.com/NetWeaverGo/core/internal/desktop/events/models'
-import type { SnapshotDeltaOpType } from '@/bindings/github.com/NetWeaverGo/core/internal/taskexec/models'
+import type {
+  ExecutionSnapshot as BindingExecutionSnapshot,
+  SnapshotDeltaOpType,
+} from '@/bindings/github.com/NetWeaverGo/core/internal/taskexec/models'
 import type { ExecutionSnapshot } from '@/types/taskexec'
 
 const {
@@ -411,6 +414,111 @@ describe('useTaskexecStore', () => {
         timestamp: 1700000006000,
       },
     ])
+  })
+
+  it('applies delta ops on top of delta.snapshot when both are present', () => {
+    const store = useTaskexecStore()
+    store.updateSnapshot('run-1', createSnapshot({ lastRunSeq: 1, revision: 1, progress: 10 }))
+    store.setCurrentRunId('run-1')
+    store.initListeners()
+
+    const batchHandler = getBatchHandler()
+    batchHandler?.({
+      seq: 20,
+      runId: 'run-1',
+      timestamp: 1700000005000,
+      events: [],
+      snapshotDelta: {
+        runId: 'run-1',
+        baseSeq: 1,
+        seq: 5,
+        revision: 5,
+        updatedAt: '2026-01-01T00:00:05.000Z',
+        snapshot: createSnapshot({
+          lastRunSeq: 3,
+          revision: 3,
+          progress: 40,
+          status: 'running',
+        }) as unknown as BindingExecutionSnapshot,
+        ops: [
+          {
+            type: 'run_patch' as SnapshotDeltaOpType,
+            status: 'completed',
+            progress: 100,
+          },
+        ],
+      },
+    })
+
+    const updated = store.currentSnapshot
+    expect(updated?.status).toBe('completed')
+    expect(updated?.progress).toBe(100)
+    expect(updated?.lastRunSeq).toBe(5)
+    expect(updated?.revision).toBe(5)
+    expect(updated?.updatedAt).toBe('2026-01-01T00:00:05.000Z')
+  })
+
+  it('deduplicates lifecycle events arriving from both task:snapshot-batch and task:lifecycle', () => {
+    const store = useTaskexecStore()
+    store.initListeners()
+
+    const batchHandler = getBatchHandler()
+    const lifecycleHandler = getLifecycleHandler()
+
+    // Case 1: batch arrives before lifecycle
+    batchHandler?.({
+      seq: 1,
+      runId: 'run-1',
+      timestamp: 1700000000000,
+      events: [
+        {
+          id: 'evt-start-1',
+          type: 'run_started',
+          level: 'info',
+          message: 'Task started (batch)',
+          payload: { source: 'batch' },
+          timestamp: 1700000000000,
+        },
+      ],
+    })
+    lifecycleHandler?.({
+      seq: 1,
+      runId: 'run-1',
+      status: 'run_started',
+      message: 'Task started (lifecycle)',
+      timestamp: 1700000000001,
+    })
+
+    expect(store.eventLogs.filter(e => e.runId === 'run-1' && e.type === 'run_started')).toHaveLength(1)
+    expect(store.eventLogs[0]?.id).toBe('evt-start-1')
+
+    // Case 2: lifecycle arrives before batch (synthetic entry gets replaced by richer batch event)
+    lifecycleHandler?.({
+      seq: 2,
+      runId: 'run-2',
+      status: 'run_finished',
+      message: 'Task finished (lifecycle)',
+      timestamp: 1700000002000,
+    })
+    batchHandler?.({
+      seq: 2,
+      runId: 'run-2',
+      timestamp: 1700000002001,
+      events: [
+        {
+          id: 'evt-finish-2',
+          type: 'run_finished',
+          level: 'info',
+          message: 'Task finished (batch)',
+          payload: { source: 'batch' },
+          timestamp: 1700000002001,
+        },
+      ],
+    })
+
+    const run2Finished = store.eventLogs.filter(e => e.runId === 'run-2' && e.type === 'run_finished')
+    expect(run2Finished).toHaveLength(1)
+    expect(run2Finished[0]?.id).toBe('evt-finish-2')
   })
 
   it('records schedule events with appropriate severity on task:schedule', () => {

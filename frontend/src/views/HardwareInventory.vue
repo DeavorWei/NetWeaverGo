@@ -116,7 +116,7 @@
                       v-if="dev.alertCount > 0"
                       variant="destructive"
                       size="sm"
-                      class="font-mono text-[10px] px-1.5 py-0 h-4 bg-danger text-white border-danger"
+                      class="font-mono text-[10px] px-1.5 py-0 h-4 bg-destructive text-destructive-foreground border-destructive"
                     >
                       {{ dev.alertCount }} 预警
                     </Badge>
@@ -168,7 +168,7 @@
                     </div>
                     <div v-if="selectedDevice.alertCount > 0">
                       <div class="text-xs text-text-muted">BOM 预警数</div>
-                      <div class="font-mono text-sm font-bold text-danger">{{ selectedDevice.alertCount }} 处隐患</div>
+                      <div class="font-mono text-sm font-bold text-destructive">{{ selectedDevice.alertCount }} 处隐患</div>
                     </div>
                   </div>
 
@@ -184,8 +184,8 @@
                   </div>
                 </div>
 
-                <!-- 树与详情分栏 -->
-                <div v-if="currentTree && currentTree.roots && currentTree.roots.length > 0" class="flex-1 flex min-h-0 divide-x divide-border">
+                <!-- 树与详情分栏（只要设备已采集 CEAS 数据，工具栏始终保持可见，避免 onlyWatchlist 过滤为空时陷入死胡同） -->
+                <div v-if="selectedDevice.hasCeasData || (currentTree && currentTree.roots && currentTree.roots.length > 0)" class="flex-1 flex min-h-0 divide-x divide-border">
                   <!-- 树组件区域 -->
                   <div class="w-1/2 p-4 flex flex-col h-full overflow-hidden">
                     <div class="mb-3 flex items-center gap-3">
@@ -205,7 +205,7 @@
                         <span class="text-xs text-text-muted whitespace-nowrap">仅看 BOM 预警物料</span>
                       </div>
                     </div>
-                    <div class="flex-1 overflow-auto scrollbar-custom border border-border/70 rounded-lg p-2 bg-bg-panel/40">
+                    <div v-if="currentTree && currentTree.roots && currentTree.roots.length > 0" class="flex-1 overflow-auto scrollbar-custom border border-border/70 rounded-lg p-2 bg-bg-panel/40">
                       <div role="tree" aria-label="设备硬件拓扑">
                         <div
                           v-for="{ data, depth, hasChildren } in visibleTreeNodes"
@@ -247,7 +247,7 @@
                                 v-if="isBOMHit(data.item)"
                                 variant="destructive"
                                 size="sm"
-                                class="h-4 text-[10px] px-1 font-mono animate-pulse bg-danger text-white border-danger"
+                                class="h-4 text-[10px] px-1 font-mono animate-pulse bg-destructive text-destructive-foreground border-destructive"
                               >
                                 BOM 预警
                               </Badge>
@@ -257,6 +257,25 @@
                         </div>
                         <div v-if="visibleTreeNodes.length === 0" class="p-6 text-center text-xs text-text-muted">未匹配到相关节点</div>
                       </div>
+                    </div>
+                    <div v-else-if="onlyWatchlist" class="flex-1 flex flex-col items-center justify-center border border-border/70 rounded-lg p-6 bg-bg-panel/40 text-center">
+                      <EmptyState title="未命中 BOM 预警物料" description="该设备当前没有命中启用观察清单的硬件节点">
+                        <template #action>
+                          <Button variant="secondary" size="sm" @click="onlyWatchlist = false">
+                            关闭过滤，查看完整硬件树
+                          </Button>
+                        </template>
+                      </EmptyState>
+                    </div>
+                    <div v-else class="flex-1 flex flex-col items-center justify-center border border-border/70 rounded-lg p-6 bg-bg-panel/40 text-center">
+                      <EmptyState title="暂无硬件数据" description="该设备暂无已采集的电子标签硬件数据">
+                        <template #action>
+                          <Button variant="default" size="sm" @click="triggerSingleCollect(selectedDevice.ip)">
+                            <Play class="w-4 h-4" />
+                            立即执行硬件清单采集
+                          </Button>
+                        </template>
+                      </EmptyState>
                     </div>
                   </div>
 
@@ -276,12 +295,12 @@
                       </div>
 
                       <!-- 命中预警横幅 -->
-                      <div v-if="getNodeAlert(selectedNode.item)" class="mb-4 p-3 bg-danger/10 border border-danger/30 rounded-lg flex items-start gap-2.5">
-                        <TriangleAlert class="text-danger w-5 h-5 mt-0.5 shrink-0" />
+                      <div v-if="getNodeAlert(selectedNode.item)" class="mb-4 p-3 bg-destructive/10 border border-destructive/30 rounded-lg flex items-start gap-2.5">
+                        <TriangleAlert class="text-destructive w-5 h-5 mt-0.5 shrink-0" />
                         <div class="text-xs">
-                          <div class="font-bold text-danger flex items-center gap-2">
+                          <div class="font-bold text-destructive flex items-center gap-2">
                             <span>BOM 批次隐患命中</span>
-                            <Badge variant="destructive" size="sm" class="bg-danger text-white border-danger">
+                            <Badge variant="destructive" size="sm" class="bg-destructive text-destructive-foreground border-destructive">
                               {{ getNodeAlert(selectedNode.item)?.severity?.toUpperCase() }}
                             </Badge>
                             <span v-if="getNodeAlert(selectedNode.item)?.batchNo" class="font-mono text-text-muted">
@@ -417,7 +436,7 @@
               <div class="flex items-center gap-3">
                 <div class="flex items-center gap-2 text-xs font-medium">
                   <span class="text-text-muted">命中总计:</span>
-                  <Badge variant="destructive" size="sm" class="font-mono bg-danger text-white border-danger">
+                  <Badge variant="destructive" size="sm" class="font-mono bg-destructive text-destructive-foreground border-destructive">
                     {{ filteredAlerts.length }} 处
                   </Badge>
                 </div>
@@ -480,7 +499,7 @@
                       <td class="px-3 py-2 text-center font-mono whitespace-nowrap">#{{ row.slot || '-' }}</td>
                       <td class="px-3 py-2 font-mono text-text-secondary whitespace-nowrap">{{ row.path || '-' }}</td>
                       <td class="px-3 py-2 text-text-primary whitespace-nowrap">{{ row.nodeName || '-' }}</td>
-                      <td class="px-3 py-2 font-mono font-bold text-danger whitespace-nowrap">{{ row.item }}</td>
+                      <td class="px-3 py-2 font-mono font-bold text-destructive whitespace-nowrap">{{ row.item }}</td>
                       <td class="px-3 py-2 font-mono text-text-muted whitespace-nowrap">{{ row.barCode || '-' }}</td>
                       <td class="px-3 py-2 font-mono text-text-secondary whitespace-nowrap">{{ row.batchNo || '-' }}</td>
                       <td class="px-3 py-2 text-text-secondary max-w-xs truncate" :title="row.description || ''">
@@ -607,7 +626,7 @@
                           <Button
                             variant="link"
                             size="sm"
-                            class="h-auto px-1.5 py-0.5 text-danger hover:text-danger"
+                            class="h-auto px-1.5 py-0.5 text-destructive hover:text-destructive"
                             @click="requestDeleteWatchlist(row)"
                           >
                             删除
@@ -702,7 +721,7 @@
       <form class="space-y-3" @submit.prevent="submitSaveWatchlist">
         <div class="space-y-1">
           <label class="block text-xs font-medium text-text-secondary">
-            BOM 编码 <span class="text-danger">*</span>
+            BOM 编码 <span class="text-destructive">*</span>
           </label>
           <Input
             :model-value="editingWatchlist.item"
@@ -833,13 +852,13 @@ import {
   Textarea,
 } from '@/shared/components/ui';
 import { toast } from '@/shared/composables/useToast';
+import { BOMWatchlistItem } from '@/bindings/github.com/NetWeaverGo/core/internal/models/models';
 import {
   HardwareInventoryAPI,
   type CEASDeviceOverviewVO,
   type HardwareTreeVO,
   type NodeVO,
   type BOMAlertVO,
-  type BOMWatchlistItem,
 } from '@/services/hardwareInventoryApi';
 
 type TabName = 'tree' | 'alerts' | 'watchlist';
@@ -1398,7 +1417,13 @@ async function submitSaveWatchlist() {
   }
   savingWatchlist.value = true;
   try {
-    await HardwareInventoryAPI.saveBOMWatchlistItem({ ...editingWatchlist.value } as BOMWatchlistItem);
+    await HardwareInventoryAPI.saveBOMWatchlistItem(
+      new BOMWatchlistItem({
+        ...editingWatchlist.value,
+        createdAt: editingWatchlist.value.createdAt || '0001-01-01T00:00:00.000Z',
+        updatedAt: editingWatchlist.value.updatedAt || '0001-01-01T00:00:00.000Z',
+      })
+    );
     toast.success('BOM 预警物料保存成功');
     watchlistModalVisible.value = false;
     await loadWatchlist();

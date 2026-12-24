@@ -97,7 +97,12 @@ const currentConfig = computed(() => configs.value[activeProtocol.value])
 const isRunning = computed(() => runningStatus.value[activeProtocol.value])
 const isFTP = computed(() => activeProtocol.value === 'ftp')
 const isHTTP = computed(() => activeProtocol.value === 'http')
-const hasAuth = computed(() => isHTTP.value && currentConfig.value && (currentConfig.value.username || currentConfig.value.password))
+const httpAuthEnabled = ref(false)
+
+function syncHttpAuthEnabled() {
+  const cfg = configs.value.http
+  httpAuthEnabled.value = Boolean(cfg && (cfg.username || cfg.password))
+}
 
 const protocols = [
   { key: 'sftp', label: 'SFTP' },
@@ -127,6 +132,7 @@ async function loadConfigAndStatus() {
       runningStatus.value[p] = await FileServerService.GetServerStatus(p)
     } catch { logger.warn(`获取 ${p} 状态失败`, 'FileServers') }
   }
+  syncHttpAuthEnabled()
 }
 
 async function saveConfig() {
@@ -155,6 +161,9 @@ async function toggleServer() {
       const cfg = await FileServerService.GetServerConfig(activeProtocol.value)
       if (cfg) {
         configs.value[activeProtocol.value] = cfg
+        if (activeProtocol.value === 'http') {
+          syncHttpAuthEnabled()
+        }
       }
     }
     
@@ -174,14 +183,17 @@ async function disconnectAll() {
 }
 
 // 是否启用认证（HTTP专用）
-const enableAuth = computed({
-  get: () => isHTTP.value && hasAuth.value,
+const enableAuth = computed<boolean>({
+  get: () => isHTTP.value && httpAuthEnabled.value,
   set: (val: boolean) => {
     if (!isHTTP.value || !currentConfig.value) return
+    httpAuthEnabled.value = val
     if (val) {
-      // 启用认证时设置默认凭据
-      currentConfig.value.username = currentConfig.value.username || 'admin'
-      currentConfig.value.password = currentConfig.value.password || 'admin'
+      // 启用认证时仅在用户名与密码均为空时填充默认凭据
+      if (!currentConfig.value.username && !currentConfig.value.password) {
+        currentConfig.value.username = 'admin'
+        currentConfig.value.password = 'admin'
+      }
     } else {
       // 禁用认证时清空凭据
       currentConfig.value.username = ''

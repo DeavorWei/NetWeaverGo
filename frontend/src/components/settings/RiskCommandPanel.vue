@@ -191,7 +191,7 @@
               :options="vendorPresetOptions"
               size="sm"
               class="w-40 shrink-0"
-              @update:model-value="applyVendorPreset(String($event))"
+              @update:model-value="applyVendorPreset(String($event ?? '*'))"
             />
             <Input
               v-model="editingRule.vendor"
@@ -255,8 +255,20 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Call } from '@wailsio/runtime'
 import { Loader2, Plus, RefreshCw, RotateCcw, ShieldAlert } from '@lucide/vue'
+import {
+  DeleteRiskCommand,
+  GetRiskCommands,
+  LoadSettings,
+  ResetRiskCommandRules,
+  SaveRiskCommand,
+  SaveSettings,
+} from '@/bindings/github.com/NetWeaverGo/core/internal/ui/settingsservice'
+import {
+  GlobalSettings,
+  RiskCommand,
+  RiskCommandAction,
+} from '@/bindings/github.com/NetWeaverGo/core/internal/models/models'
 import {
   Badge,
   Button,
@@ -269,25 +281,6 @@ import {
   Textarea,
 } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
-
-interface RiskCommand {
-  id: number
-  vendor: string
-  category: string
-  pattern: string
-  action: 'block' | 'confirm' | 'warn'
-  reason: string
-  enabled: boolean
-  builtin: boolean
-}
-
-interface SettingsPayload extends Record<string, unknown> {
-  riskCommandMode?: string
-  confirmPolicy?: string
-  parserEngineMode?: string
-  commandCacheEnabled?: boolean
-  rawBufferLimitMB?: number
-}
 
 const riskModeOptions = [
   { label: '灰度告警 (warn - 默认)', value: 'warn' },
@@ -316,9 +309,9 @@ const vendorPresetOptions = [
 ]
 
 const actionOptions = [
-  { label: '阻断 (block)', value: 'block' },
-  { label: '人工审批 (confirm)', value: 'confirm' },
-  { label: '告警 (warn)', value: 'warn' },
+  { label: '阻断 (block)', value: RiskCommandAction.RiskActionBlock },
+  { label: '人工审批 (confirm)', value: RiskCommandAction.RiskActionConfirm },
+  { label: '告警 (warn)', value: RiskCommandAction.RiskActionWarn },
 ]
 
 const rules = ref<RiskCommand[]>([])
@@ -336,16 +329,11 @@ const policySettings = ref({
 
 const dialogVisible = ref(false)
 const savingRule = ref(false)
-const editingRule = ref<RiskCommand>({
-  id: 0,
+const editingRule = ref<RiskCommand>(new RiskCommand({
   vendor: '*',
-  category: '',
-  pattern: '',
-  action: 'warn',
-  reason: '',
+  action: RiskCommandAction.RiskActionWarn,
   enabled: true,
-  builtin: false,
-})
+}))
 
 const confirmDeleteOpen = ref(false)
 const pendingDeleteRule = ref<RiskCommand | null>(null)
@@ -353,7 +341,7 @@ const confirmResetOpen = ref(false)
 
 const vendorPresetValue = computed(() => {
   const known = vendorPresetOptions.find((item) => item.value === editingRule.value.vendor)
-  return known ? known.value : '*'
+  return known ? known.value : undefined
 })
 
 function applyVendorPreset(value: string): void {
@@ -367,7 +355,7 @@ function getErrMessage(err: unknown): string {
 
 const fetchPolicySettings = async (): Promise<void> => {
   try {
-    const raw = (await Call.ByName('ui.SettingsService.LoadSettings')) as SettingsPayload | null
+    const raw = await LoadSettings()
     if (raw) {
       if (raw.riskCommandMode) policySettings.value.riskCommandMode = raw.riskCommandMode
       if (raw.confirmPolicy) policySettings.value.confirmPolicy = raw.confirmPolicy
@@ -387,13 +375,13 @@ const fetchPolicySettings = async (): Promise<void> => {
 const savePolicySettings = async (): Promise<void> => {
   savingPolicy.value = true
   try {
-    const raw = ((await Call.ByName('ui.SettingsService.LoadSettings')) as SettingsPayload | null) ?? {}
+    const raw = (await LoadSettings()) ?? new GlobalSettings()
     raw.riskCommandMode = policySettings.value.riskCommandMode
     raw.confirmPolicy = policySettings.value.confirmPolicy
     raw.parserEngineMode = policySettings.value.parserEngineMode
     raw.commandCacheEnabled = policySettings.value.commandCacheEnabled
     raw.rawBufferLimitMB = Math.min(64, Math.max(1, Number(policySettings.value.rawBufferLimitMB) || 8))
-    await Call.ByName('ui.SettingsService.SaveSettings', raw)
+    await SaveSettings(raw)
     toast.success('安全门禁与灰度策略配置已保存并即时生效')
   } catch (err: unknown) {
     toast.error(`保存策略配置失败: ${getErrMessage(err)}`)
@@ -405,7 +393,7 @@ const savePolicySettings = async (): Promise<void> => {
 const fetchRules = async (): Promise<void> => {
   loading.value = true
   try {
-    const res = (await Call.ByName('ui.SettingsService.GetRiskCommands')) as RiskCommand[] | null
+    const res = await GetRiskCommands()
     if (Array.isArray(res)) {
       rules.value = res
     }
@@ -417,21 +405,16 @@ const fetchRules = async (): Promise<void> => {
 }
 
 const openCreateDialog = (): void => {
-  editingRule.value = {
-    id: 0,
+  editingRule.value = new RiskCommand({
     vendor: '*',
-    category: '',
-    pattern: '',
-    action: 'warn',
-    reason: '',
+    action: RiskCommandAction.RiskActionWarn,
     enabled: true,
-    builtin: false,
-  }
+  })
   dialogVisible.value = true
 }
 
 const openEditDialog = (row: RiskCommand): void => {
-  editingRule.value = { ...row }
+  editingRule.value = new RiskCommand(row)
   dialogVisible.value = true
 }
 
@@ -446,7 +429,7 @@ const submitRule = async (): Promise<void> => {
   }
   savingRule.value = true
   try {
-    await Call.ByName('ui.SettingsService.SaveRiskCommand', rule)
+    await SaveRiskCommand(new RiskCommand(rule))
     toast.success('风险命令规则已保存并热重载')
     dialogVisible.value = false
     await fetchRules()
@@ -461,7 +444,7 @@ const toggleEnabled = async (row: RiskCommand, value: boolean): Promise<void> =>
   const prev = row.enabled
   row.enabled = value
   try {
-    await Call.ByName('ui.SettingsService.SaveRiskCommand', { ...row, enabled: value })
+    await SaveRiskCommand(new RiskCommand({ ...row, enabled: value }))
     toast.success(value ? '规则已启用' : '规则已停用')
   } catch (err: unknown) {
     row.enabled = prev
@@ -479,7 +462,7 @@ const confirmRemoveRule = async (): Promise<void> => {
   confirmDeleteOpen.value = false
   if (!row) return
   try {
-    await Call.ByName('ui.SettingsService.DeleteRiskCommand', row.id)
+    await DeleteRiskCommand(row.id)
     toast.success('规则已删除')
     await fetchRules()
   } catch (err: unknown) {
@@ -492,7 +475,7 @@ const confirmRemoveRule = async (): Promise<void> => {
 const resetBuiltinRules = async (): Promise<void> => {
   resetting.value = true
   try {
-    await Call.ByName('ui.SettingsService.ResetRiskCommandRules')
+    await ResetRiskCommandRules()
     toast.success('内置风险命令规则已重置')
     confirmResetOpen.value = false
     await fetchRules()

@@ -248,6 +248,12 @@ async function confirmRemoveCredential() {
 
   try {
     await SNMPQueryAPI.deleteCredential(cred.id);
+    if (queryCredentialId.value === cred.id) {
+      queryCredentialId.value = null;
+    }
+    if (batchCredentialId.value === cred.id) {
+      batchCredentialId.value = null;
+    }
     toast.success("凭据已删除");
     await loadCredentials();
   } catch (err) {
@@ -335,16 +341,18 @@ onMounted(async () => {
               </div>
 
               <div class="md:col-span-2 flex items-center gap-3">
-                <Checkbox v-model="useTempCredential">使用临时凭据（不保存）</Checkbox>
+                <Checkbox v-model="useTempCredential" label="使用临时凭据（不保存）" />
                 <Select
                   v-if="!useTempCredential"
-                  :model-value="queryCredentialId ?? undefined"
-                  :options="credentials.map((c) => ({ label: `${c.name} (${c.version})`, value: c.id }))"
+                  :model-value="queryCredentialId ?? 0"
+                  :options="[
+                    { label: '不使用凭据（默认 public）', value: 0 },
+                    ...credentials.map((c) => ({ label: `${c.name} (${c.version})`, value: c.id })),
+                  ]"
                   placeholder="选择已保存凭据（不选则使用 public）"
-                  clearable
                   class="flex-1"
                   :disabled="credentialLoading"
-                  @update:model-value="(val) => { queryCredentialId = typeof val === 'number' ? val : Number(val) }"
+                  @update:model-value="(val) => { const n = typeof val === 'number' ? val : Number(val); queryCredentialId = n > 0 ? n : null }"
                 />
               </div>
 
@@ -480,16 +488,18 @@ onMounted(async () => {
             />
 
             <div class="flex items-center gap-3 mt-3">
-              <Checkbox v-model="batchUseTempCredential">使用临时凭据（不保存）</Checkbox>
+              <Checkbox v-model="batchUseTempCredential" label="使用临时凭据（不保存）" />
               <Select
                 v-if="!batchUseTempCredential"
-                :model-value="batchCredentialId ?? undefined"
-                :options="credentials.map((c) => ({ label: `${c.name} (${c.version})`, value: c.id }))"
+                :model-value="batchCredentialId ?? 0"
+                :options="[
+                  { label: '不使用凭据（默认 public）', value: 0 },
+                  ...credentials.map((c) => ({ label: `${c.name} (${c.version})`, value: c.id })),
+                ]"
                 placeholder="选择已保存凭据（不选则使用 public）"
-                clearable
                 class="flex-1"
                 :disabled="credentialLoading"
-                @update:model-value="(val) => { batchCredentialId = typeof val === 'number' ? val : Number(val) }"
+                @update:model-value="(val) => { const n = typeof val === 'number' ? val : Number(val); batchCredentialId = n > 0 ? n : null }"
               />
             </div>
 

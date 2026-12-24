@@ -1,7 +1,7 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Button, Toaster } from '@/shared/components/ui'
+import { Button, Checkbox, Input, Toaster } from '@/shared/components/ui'
 import CodeDiff from '@/shared/components/code-diff/CodeDiff.vue'
 import { toast } from '@/shared/composables/useToast'
 
@@ -143,5 +143,58 @@ describe('CodeDiff', () => {
     expect(wrapper.get('tbody tr').findAll('td').map((cell) => cell.text())).toEqual(['', '7', '+', content])
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('ignored')
+  })
+})
+
+describe('Input', () => {
+  it('emits clear and empties value when clear button is clicked', async () => {
+    const wrapper = mount(Input, {
+      props: { modelValue: 'hello', clearable: true },
+    })
+
+    await wrapper.get('button[aria-label="清空输入"]').trigger('click')
+    expect(wrapper.emitted('clear')).toHaveLength(1)
+    expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([''])
+  })
+
+  it('toggles password visibility when showPassword is enabled', async () => {
+    const wrapper = mount(Input, {
+      props: { type: 'password', showPassword: true, modelValue: 'secret' },
+    })
+
+    expect(wrapper.get('input').attributes('type')).toBe('password')
+    await wrapper.get('button[aria-label="显示密码"]').trigger('click')
+    expect(wrapper.get('input').attributes('type')).toBe('text')
+    await wrapper.get('button[aria-label="隐藏密码"]').trigger('click')
+    expect(wrapper.get('input').attributes('type')).toBe('password')
+  })
+
+  it('renders prefix slot content and adds left padding', () => {
+    const wrapper = mount(Input, {
+      slots: { prefix: '<span data-test="prefix-icon">Q</span>' },
+    })
+
+    expect(wrapper.get('[data-test="prefix-icon"]').text()).toBe('Q')
+    expect(wrapper.get('input').classes()).toContain('pl-8')
+  })
+})
+
+describe('Checkbox', () => {
+  it('renders label prop when provided', () => {
+    const wrapper = mount(Checkbox, {
+      props: { label: '记住我' },
+    })
+
+    expect(wrapper.get('label').text()).toBe('记住我')
+  })
+
+  it('renders default slot content inside label', () => {
+    const wrapper = mount(Checkbox, {
+      props: { label: '忽略我' },
+      slots: { default: '<span data-test="slot-label">自定义标签</span>' },
+    })
+
+    expect(wrapper.get('label [data-test="slot-label"]').text()).toBe('自定义标签')
+    expect(wrapper.get('label').text()).not.toContain('忽略我')
   })
 })

@@ -538,8 +538,8 @@ async function handleSave() {
   saving.value = true;
   try {
     const req = buildRequestPayload();
-    if (isEdit.value && selectedTpl.value) {
-      await ParseTemplateAPI.updateTemplate(selectedTpl.value.id, req);
+    if (isEdit.value && originalEditingTpl.value) {
+      await ParseTemplateAPI.updateTemplate(originalEditingTpl.value.id, req);
       toast.success('模板更新成功并已同步加载到解析器快照！');
     } else {
       await ParseTemplateAPI.createTemplate(req);
