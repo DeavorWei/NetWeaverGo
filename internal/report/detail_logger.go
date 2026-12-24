@@ -54,6 +54,10 @@ func NewDetailLogger(filePath string) (*DetailLogger, error) {
 
 // WriteCommand 写入发送命令记录（带时间戳）。
 func (l *DetailLogger) WriteCommand(cmd string) error {
+	if l == nil {
+		return os.ErrClosed
+	}
+
 	normalized := strings.TrimSpace(cmd)
 	if normalized == "" {
 		normalized = "<enter>"
@@ -61,6 +65,9 @@ func (l *DetailLogger) WriteCommand(cmd string) error {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return os.ErrClosed
+	}
 
 	timestampedLine := fmt.Sprintf("[%s] >>> %s", time.Now().Format("15:04:05"), normalized)
 	if err := l.writeLineLocked(timestampedLine); err != nil {
@@ -72,12 +79,18 @@ func (l *DetailLogger) WriteCommand(cmd string) error {
 // WriteNormalizedText 写入规范化后的文本。
 // 这是 detail.log 的主要写入方法，接收已经由 terminal.Replayer 处理过的规范化文本。
 func (l *DetailLogger) WriteNormalizedText(text string) error {
+	if l == nil {
+		return os.ErrClosed
+	}
 	if text == "" {
 		return nil
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return os.ErrClosed
+	}
 
 	// 直接按行写入，不做任何终端修复
 	lines := strings.Split(text, "\n")
@@ -92,12 +105,18 @@ func (l *DetailLogger) WriteNormalizedText(text string) error {
 
 // WriteNormalizedLines 写入规范化后的行列表。
 func (l *DetailLogger) WriteNormalizedLines(lines []string) error {
+	if l == nil {
+		return os.ErrClosed
+	}
 	if len(lines) == 0 {
 		return nil
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return os.ErrClosed
+	}
 
 	for _, line := range lines {
 		if err := l.writeLineLocked(line); err != nil {
@@ -110,8 +129,15 @@ func (l *DetailLogger) WriteNormalizedLines(lines []string) error {
 
 // FlushPending 刷新未完成的尾部内容。
 func (l *DetailLogger) FlushPending() error {
+	if l == nil {
+		return os.ErrClosed
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return os.ErrClosed
+	}
 
 	if strings.TrimSpace(l.pending) == "" {
 		l.pending = ""
@@ -185,8 +211,15 @@ func (l *DetailLogger) Close() error {
 }
 
 func (l *DetailLogger) writeLine(message string) error {
+	if l == nil {
+		return os.ErrClosed
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return os.ErrClosed
+	}
 
 	if err := l.writeLineLocked(message); err != nil {
 		return err
@@ -195,6 +228,10 @@ func (l *DetailLogger) writeLine(message string) error {
 }
 
 func (l *DetailLogger) writeLineLocked(message string) error {
+	if l.writer == nil {
+		return os.ErrClosed
+	}
+
 	normalized := strings.TrimSpace(message)
 	if normalized == "" {
 		return nil

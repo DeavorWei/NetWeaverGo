@@ -40,8 +40,15 @@ func NewSummaryLogger(filePath string) (*SummaryLogger, error) {
 
 // WriteLine 写入单行简略日志。
 func (l *SummaryLogger) WriteLine(message string) error {
+	if l == nil {
+		return os.ErrClosed
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return os.ErrClosed
+	}
 
 	// 统一脱敏处理：摘要日志中的敏感信息脱敏
 	message = logger.Sanitize(message)

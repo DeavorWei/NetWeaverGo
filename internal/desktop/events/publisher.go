@@ -60,22 +60,36 @@ func (p *BatchPublisher) PublishTaskItem(runID string, item TaskEventItem, delta
 	if p.closed {
 		return
 	}
+
 	batch := p.tasks[runID]
+	if batch != nil && delta != nil && batch.SnapshotDelta != nil {
+		previous := batch.SnapshotDelta
+		if delta.Seq > previous.Seq && delta.Snapshot == nil && (previous.Snapshot != nil || delta.BaseSeq != previous.Seq) {
+			p.flushLocked()
+			batch = nil
+		}
+	}
+
 	if batch == nil {
 		batch = &TaskSnapshotBatchEvent{RunID: runID}
 		p.tasks[runID] = batch
 		p.runOrder = append(p.runOrder, runID)
 	}
 	batch.Events = append(batch.Events, item)
+
 	if delta != nil {
-		merged := *delta
-		merged.Ops = append([]taskexec.SnapshotDeltaOp(nil), delta.Ops...)
-		if previous := batch.SnapshotDelta; previous != nil && delta.Snapshot == nil {
-			merged.BaseSeq = previous.BaseSeq
-			merged.Snapshot = previous.Snapshot
-			merged.Ops = append(append([]taskexec.SnapshotDeltaOp(nil), previous.Ops...), delta.Ops...)
+		previous := batch.SnapshotDelta
+		if previous != nil && delta.Seq <= previous.Seq {
+			// 忽略过期或乱序增量，保留已有较新快照/增量
+		} else {
+			merged := *delta
+			merged.Ops = append([]taskexec.SnapshotDeltaOp(nil), delta.Ops...)
+			if previous != nil && previous.Snapshot == nil && delta.Snapshot == nil && delta.BaseSeq == previous.Seq {
+				merged.BaseSeq = previous.BaseSeq
+				merged.Ops = append(append([]taskexec.SnapshotDeltaOp(nil), previous.Ops...), delta.Ops...)
+			}
+			batch.SnapshotDelta = &merged
 		}
-		batch.SnapshotDelta = &merged
 	}
 	if urgent {
 		p.flushLocked()

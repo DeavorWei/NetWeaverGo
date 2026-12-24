@@ -72,7 +72,32 @@ func (c *Checker) SetRules(rules []models.OpticalCheckRule) {
 	c.rules = rules
 }
 
-// matchRule 查找匹配的规则
+func isWildcardRuleField(s string) bool {
+	s = strings.TrimSpace(s)
+	return s == "" || s == "*"
+}
+
+// matchTypePattern 匹配光模块型号（支持精确匹配与 prefix* 前缀通配）
+func matchTypePattern(pattern, target string) (matched bool, exact bool, prefixLen int) {
+	p := strings.ToLower(strings.TrimSpace(pattern))
+	t := strings.ToLower(strings.TrimSpace(target))
+	if p == "" || p == "*" {
+		return false, false, 0
+	}
+	if strings.HasSuffix(p, "*") {
+		prefix := strings.TrimSuffix(p, "*")
+		if prefix != "" && strings.HasPrefix(t, prefix) {
+			return true, false, len(prefix)
+		}
+		return false, false, 0
+	}
+	if p == t {
+		return true, true, len(p)
+	}
+	return false, false, 0
+}
+
+// matchRule 查找匹配的规则（支持 prefix* 通配与全局 ("*", "*") 第 4 优先级）
 func (c *Checker) matchRule(vendor, transceiverType string) models.OpticalCheckRule {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -80,32 +105,66 @@ func (c *Checker) matchRule(vendor, transceiverType string) models.OpticalCheckR
 	v := strings.ToLower(strings.TrimSpace(vendor))
 	t := strings.ToLower(strings.TrimSpace(transceiverType))
 
-	// 1. 精确匹配 (vendor + type)
-	for _, r := range c.rules {
-		if !r.Enabled {
+	// 1. 精确 vendor + 精确/前缀通配 type（精确 > 最长前缀）
+	var bestVendorPrefix *models.OpticalCheckRule
+	bestVendorPrefixLen := -1
+	for i := range c.rules {
+		r := c.rules[i]
+		if !r.Enabled || isWildcardRuleField(r.Vendor) || !strings.EqualFold(strings.TrimSpace(r.Vendor), v) {
 			continue
 		}
-		if strings.EqualFold(r.Vendor, v) && strings.EqualFold(r.TransceiverType, t) {
+		if matched, exact, pLen := matchTypePattern(r.TransceiverType, t); matched {
+			if exact {
+				return r
+			}
+			if pLen > bestVendorPrefixLen {
+				bestVendorPrefixLen = pLen
+				bestVendorPrefix = &c.rules[i]
+			}
+		}
+	}
+	if bestVendorPrefix != nil {
+		return *bestVendorPrefix
+	}
+
+	// 2. 精确 vendor + 通配 type
+	for _, r := range c.rules {
+		if !r.Enabled || isWildcardRuleField(r.Vendor) {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Vendor), v) && isWildcardRuleField(r.TransceiverType) {
 			return r
 		}
 	}
 
-	// 2. 匹配 vendor + 通配 type
-	for _, r := range c.rules {
-		if !r.Enabled {
+	// 3. 通配 vendor + 精确/前缀通配 type（精确 > 最长前缀，如 10GE-*、100GE-*）
+	var bestWildcardPrefix *models.OpticalCheckRule
+	bestWildcardPrefixLen := -1
+	for i := range c.rules {
+		r := c.rules[i]
+		if !r.Enabled || !isWildcardRuleField(r.Vendor) {
 			continue
 		}
-		if strings.EqualFold(r.Vendor, v) && (r.TransceiverType == "*" || r.TransceiverType == "") {
-			return r
+		if matched, exact, pLen := matchTypePattern(r.TransceiverType, t); matched {
+			if exact {
+				return r
+			}
+			if pLen > bestWildcardPrefixLen {
+				bestWildcardPrefixLen = pLen
+				bestWildcardPrefix = &c.rules[i]
+			}
 		}
 	}
+	if bestWildcardPrefix != nil {
+		return *bestWildcardPrefix
+	}
 
-	// 3. 通配 vendor + 精确 type
+	// 4. 全局通配 ("*", "*") 规则
 	for _, r := range c.rules {
 		if !r.Enabled {
 			continue
 		}
-		if (r.Vendor == "*" || r.Vendor == "") && strings.EqualFold(r.TransceiverType, t) {
+		if isWildcardRuleField(r.Vendor) && isWildcardRuleField(r.TransceiverType) {
 			return r
 		}
 	}

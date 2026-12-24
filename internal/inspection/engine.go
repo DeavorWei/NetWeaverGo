@@ -126,12 +126,14 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 	allVals := extractAllFieldValues(item.Field, input)
 	if len(allVals) > 0 {
 		// 多行表格场景：逐行检测数值阈值
+		parsedCount := 0
 		for rowIdx, valStr := range allVals {
 			cleanVal := sanitizeNumeric(valStr)
 			valFloat, err := strconv.ParseFloat(cleanVal, 64)
 			if err != nil {
 				continue
 			}
+			parsedCount++
 
 			for _, th := range thresholds {
 				minF, hasMin := parseOptionalFloat(th.MinValue)
@@ -190,6 +192,14 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 					return
 				}
 			}
+		}
+
+		if parsedCount == 0 {
+			result.ActualValue = truncateStr(strings.Join(allVals, ", "), 64)
+			result.Status = string(ResultExcept)
+			result.Problem = fmt.Sprintf("无法解析目标字段 [%s] 的有效数值: %s", item.Field, result.ActualValue)
+			result.Advice = "请检查解析模板字段映射是否匹配或设备回显是否包含有效数值"
+			return
 		}
 
 		result.ActualValue = truncateStr(strings.Join(allVals, ", "), 64)
@@ -619,8 +629,12 @@ func parseOptionalFloat(s string) (float64, bool) {
 }
 
 func truncateStr(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	if maxLen <= 0 {
+		return "..."
+	}
+	return string(runes[:maxLen]) + "..."
 }

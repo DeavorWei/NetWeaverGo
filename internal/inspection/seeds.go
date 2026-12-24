@@ -2,6 +2,7 @@ package inspection
 
 import (
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -12,7 +13,10 @@ import (
 )
 
 var (
-	seedOnce sync.Once
+	seedMu             sync.Mutex
+	inspectionSeededDB = make(map[*gorm.DB]bool)
+	textSeedMu         sync.Mutex
+	itemTextSeededDB   = make(map[*gorm.DB]bool)
 )
 
 // DefaultTemplates 内置巡检模板
@@ -290,37 +294,38 @@ var DefaultItems = []models.InspectionItem{
 	},
 }
 
-// EnsureInspectionSeeds 初始化巡检模板与检查项内置种子数据（幂等保证）
-// textSeedOnce 多语言文案种子的幂等控制（与 EnsureInspectionSeeds 独立）
-var textSeedOnce sync.Once
-
 // EnsureInspectionItemTextSeeds 初始化巡检多语言文案种子。
 //
 // 定位（方案 §5.3.6）：服务于海外/涉外局点的**英文巡检报告导出**，
 // 不铺开前端 UI 国际化。种子覆盖内置模板的全部检查项，Key 与 InspectionItem.Code 一一对应。
 func EnsureInspectionItemTextSeeds(db *gorm.DB) error {
 	if db == nil {
+		return errors.New("巡检多语言文案种子初始化失败: db 不能为空")
+	}
+
+	textSeedMu.Lock()
+	defer textSeedMu.Unlock()
+	if itemTextSeededDB[db] {
 		return nil
 	}
-	var err error
-	textSeedOnce.Do(func() {
-		now := time.Now()
-		texts := make([]models.InspectionItemText, len(DefaultItemTexts))
-		for i, t := range DefaultItemTexts {
-			texts[i] = t
-			texts[i].CreatedAt = now
-			texts[i].UpdatedAt = now
-		}
-		if txErr := db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "key"}, {Name: "locale"}},
-			DoUpdates: clause.AssignmentColumns([]string{"name", "description", "advice", "updated_at"}),
-		}).Create(&texts).Error; txErr != nil {
-			logger.Warn("Inspection", "-", "初始化巡检多语言文案种子失败: %v", txErr)
-			err = txErr
-			return
-		}
-	})
-	return err
+
+	now := time.Now()
+	texts := make([]models.InspectionItemText, len(DefaultItemTexts))
+	for i, t := range DefaultItemTexts {
+		texts[i] = t
+		texts[i].CreatedAt = now
+		texts[i].UpdatedAt = now
+	}
+	if txErr := db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "key"}, {Name: "locale"}},
+		DoUpdates: clause.AssignmentColumns([]string{"name", "description", "advice", "updated_at"}),
+	}).Create(&texts).Error; txErr != nil {
+		logger.Warn("Inspection", "-", "初始化巡检多语言文案种子失败: %v", txErr)
+		return txErr
+	}
+
+	itemTextSeededDB[db] = true
+	return nil
 }
 
 // DefaultItemTexts 内置多语言文案。
@@ -417,46 +422,68 @@ var DefaultItemTexts = []models.InspectionItemText{
 	},
 }
 
+// EnsureInspectionSeeds 初始化巡检模板与检查项内置种子数据（幂等保证，仅成功后标记已初始化）
 func EnsureInspectionSeeds(db *gorm.DB) error {
-	var err error
-	seedOnce.Do(func() {
-		now := time.Now()
+	if db == nil {
+		return errors.New("巡检种子初始化失败: db 不能为空")
+	}
 
-		// 1. 初始化模板
-		templates := make([]models.InspectionTemplate, len(DefaultTemplates))
-		for i, t := range DefaultTemplates {
-			templates[i] = t
-			templates[i].CreatedAt = now
-			templates[i].UpdatedAt = now
-		}
-		if txErr := db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "id"}},
-			DoNothing: true,
-		}).Create(&templates).Error; txErr != nil {
-			logger.Warn("Inspection", "-", "初始化巡检模板种子失败: %v", txErr)
-			err = txErr
-			return
-		}
+	seedMu.Lock()
+	defer seedMu.Unlock()
+	if inspectionSeededDB[db] {
+		return nil
+	}
 
-		// 2. 初始化检查项
-		items := make([]models.InspectionItem, len(DefaultItems))
-		for i, it := range DefaultItems {
-			items[i] = it
-			items[i].CreatedAt = now
-			items[i].UpdatedAt = now
+	now := time.Now()
+
+	// 1. 初始化模板
+	templates := make([]models.InspectionTemplate, len(DefaultTemplates))
+	for i, t := range DefaultTemplates {
+		templates[i] = t
+		templates[i].CreatedAt = now
+		templates[i].UpdatedAt = now
+	}
+	if txErr := db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoNothing: true,
+	}).Create(&templates).Error; txErr != nil {
+		logger.Warn("Inspection", "-", "初始化巡检模板种子失败: %v", txErr)
+		return txErr
+	}
+
+	// 2. 初始化检查项（按 (template_id, code) 查重后仅插入缺失项，确保幂等且不依赖复合唯一索引）
+	var existingItems []struct {
+		TemplateID string
+		Code       string
+	}
+	if txErr := db.Model(&models.InspectionItem{}).Select("template_id, code").Find(&existingItems).Error; txErr != nil {
+		logger.Warn("Inspection", "-", "查询既有巡检检查项失败: %v", txErr)
+		return txErr
+	}
+	existingSet := make(map[string]bool, len(existingItems))
+	for _, ex := range existingItems {
+		existingSet[ex.TemplateID+"|"+ex.Code] = true
+	}
+
+	itemsToInsert := make([]models.InspectionItem, 0, len(DefaultItems))
+	for _, it := range DefaultItems {
+		if existingSet[it.TemplateID+"|"+it.Code] {
+			continue
 		}
-		if txErr := db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "template_id"}, {Name: "code"}},
-			DoNothing: true,
-		}).Create(&items).Error; txErr != nil {
+		it.CreatedAt = now
+		it.UpdatedAt = now
+		itemsToInsert = append(itemsToInsert, it)
+	}
+	if len(itemsToInsert) > 0 {
+		if txErr := db.Create(&itemsToInsert).Error; txErr != nil {
 			logger.Warn("Inspection", "-", "初始化巡检检查项种子失败: %v", txErr)
-			err = txErr
-			return
+			return txErr
 		}
+	}
 
-		logger.Info("Inspection", "-", "成功初始化内置巡检模板 (%d 个) 与检查项 (%d 项)", len(templates), len(items))
-	})
-	return err
+	inspectionSeededDB[db] = true
+	logger.Info("Inspection", "-", "成功初始化内置巡检模板 (%d 个) 与检查项 (%d 项)", len(templates), len(itemsToInsert))
+	return nil
 }
 
 func mustJSON(v interface{}) string {

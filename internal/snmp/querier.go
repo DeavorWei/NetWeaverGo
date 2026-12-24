@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -101,7 +102,7 @@ func (q *Querier) Get(ctx context.Context, addr string, oids []string, cred *mod
 	}
 
 	startTime := time.Now()
-	client, err := q.connect(addr, cred)
+	client, err := q.connect(ctx, addr, cred)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +134,7 @@ func (q *Querier) Walk(ctx context.Context, addr string, rootOID string, cred *m
 	}
 
 	startTime := time.Now()
-	client, err := q.connect(addr, cred)
+	client, err := q.connect(ctx, addr, cred)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +142,9 @@ func (q *Querier) Walk(ctx context.Context, addr string, rootOID string, cred *m
 
 	var results []SNMPResult
 	err = client.Walk(rootOID, func(pdu gosnmp.SnmpPDU) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		results = append(results, q.pduToResult(pdu, ""))
 		return nil
 	})
@@ -161,7 +165,7 @@ func (q *Querier) GetDeviceInfo(ctx context.Context, addr string, cred *models.S
 		return nil, err
 	}
 
-	client, err := q.connect(addr, cred)
+	client, err := q.connect(ctx, addr, cred)
 	if err != nil {
 		return nil, err
 	}
@@ -245,17 +249,25 @@ func (q *Querier) BatchGetDeviceInfo(ctx context.Context, addrs []string, cred *
 // ============================================================================
 
 // connect 建立 SNMP 连接
-func (q *Querier) connect(addr string, cred *models.SNMPCredential) (*gosnmp.GoSNMP, error) {
-	community, err := q.getCommunity(cred)
-	if err != nil {
-		return nil, fmt.Errorf("获取凭据失败: %w", err)
+func (q *Querier) connect(ctx context.Context, addr string, cred *models.SNMPCredential) (*gosnmp.GoSNMP, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	host, port := splitAddr(addr)
 	if cred != nil && strings.ToLower(cred.Version) == "v3" {
-		return q.connectV3(host, port, cred)
+		return q.connectV3(ctx, host, port, cred)
 	}
-	return q.connectV1V2(host, port, community, cred)
+
+	// 仅在 v1/v2c 分支解密 Community，避免 v3 凭据被无关 Community 字段阻断
+	community, err := q.getCommunity(cred)
+	if err != nil {
+		return nil, fmt.Errorf("获取凭据失败: %w", err)
+	}
+	return q.connectV1V2(ctx, host, port, community, cred)
 }
 
 // splitAddr 拆分地址与端口，缺省端口为 161
@@ -265,15 +277,14 @@ func splitAddr(addr string) (host string, port uint16) {
 		return addr, DefaultPort
 	}
 	port = DefaultPort
-	var portInt int
-	if _, err := fmt.Sscanf(portStr, "%d", &portInt); err == nil && portInt > 0 {
+	if portInt, err := strconv.Atoi(strings.TrimSpace(portStr)); err == nil && portInt > 0 && portInt <= 65535 {
 		port = uint16(portInt)
 	}
 	return host, port
 }
 
 // connectV1V2 建立 SNMP v1/v2c 连接
-func (q *Querier) connectV1V2(host string, port uint16, community string, cred *models.SNMPCredential) (*gosnmp.GoSNMP, error) {
+func (q *Querier) connectV1V2(ctx context.Context, host string, port uint16, community string, cred *models.SNMPCredential) (*gosnmp.GoSNMP, error) {
 	version := gosnmp.Version2c
 	versionStr := "v2c"
 	if cred != nil && strings.ToLower(cred.Version) == "v1" {
@@ -291,6 +302,7 @@ func (q *Querier) connectV1V2(host string, port uint16, community string, cred *
 		Retries:        0,
 		MaxOids:        60,
 		MaxRepetitions: 50,
+		Context:        ctx,
 	}
 
 	if err := client.Connect(); err != nil {
@@ -301,7 +313,7 @@ func (q *Querier) connectV1V2(host string, port uint16, community string, cred *
 }
 
 // connectV3 建立 SNMP v3 连接
-func (q *Querier) connectV3(host string, port uint16, cred *models.SNMPCredential) (*gosnmp.GoSNMP, error) {
+func (q *Querier) connectV3(ctx context.Context, host string, port uint16, cred *models.SNMPCredential) (*gosnmp.GoSNMP, error) {
 	authPassword, err := q.decrypt(cred.AuthPassword)
 	if err != nil {
 		return nil, fmt.Errorf("解密认证密钥失败: %w", err)
@@ -320,6 +332,7 @@ func (q *Querier) connectV3(host string, port uint16, cred *models.SNMPCredentia
 		Retries:        0,
 		MaxOids:        60,
 		MaxRepetitions: 50,
+		Context:        ctx,
 		SecurityModel:  gosnmp.UserSecurityModel,
 		MsgFlags:       mapSecurityLevel(cred.SecurityLevel),
 		SecurityParameters: &gosnmp.UsmSecurityParameters{

@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -11,14 +12,14 @@ import (
 )
 
 // executeSessionEffect 执行批次中的副作用。
-func (e *StreamEngine) executeSessionEffect(effect SessionEffect, currentTimeout *time.Duration, defaultTimeout time.Duration, timer *time.Timer) error {
+func (e *StreamEngine) executeSessionEffect(ctx context.Context, effect SessionEffect, currentTimeout *time.Duration, defaultTimeout time.Duration, timer *time.Timer) error {
 	if effect == nil {
 		return nil
 	}
 	logger.Verbose("StreamEngine", "-", "执行副作用: type=%s", effect.EffectType())
 	switch act := effect.(type) {
 	case ActSendCommand:
-		return e.handleSendCommand(act, currentTimeout, defaultTimeout, timer)
+		return e.handleSendCommand(ctx, act, currentTimeout, defaultTimeout, timer)
 
 	case ActSendPagerContinue:
 		return e.handlePagerContinue(act)
@@ -27,13 +28,13 @@ func (e *StreamEngine) executeSessionEffect(effect SessionEffect, currentTimeout
 		return e.handleAnswerConfirm(act)
 
 	case ActRequestConfirmDecision:
-		return e.handleRequestConfirmDecision(act)
+		return e.handleRequestConfirmDecision(ctx, act)
 
 	case ActSendWarmup:
 		return e.handleSendWarmup()
 
 	case ActRequestSuspendDecision:
-		return e.handleRequestSuspendDecision(act, currentTimeout, defaultTimeout, timer)
+		return e.handleRequestSuspendDecision(ctx, act, currentTimeout, defaultTimeout, timer)
 
 	case ActAbortSession:
 		// 中止任务
@@ -60,8 +61,8 @@ func (e *StreamEngine) executeSessionEffect(effect SessionEffect, currentTimeout
 	return nil
 }
 
-func (e *StreamEngine) handleSendCommand(act ActSendCommand, currentTimeout *time.Duration, defaultTimeout time.Duration, timer *time.Timer) error {
-	proceeded, err := e.handleRiskCommandGate(act, currentTimeout, defaultTimeout, timer)
+func (e *StreamEngine) handleSendCommand(ctx context.Context, act ActSendCommand, currentTimeout *time.Duration, defaultTimeout time.Duration, timer *time.Timer) error {
+	proceeded, err := e.handleRiskCommandGate(ctx, act, currentTimeout, defaultTimeout, timer)
 	if !proceeded {
 		return err
 	}
@@ -101,7 +102,7 @@ func (e *StreamEngine) handleSendCommand(act ActSendCommand, currentTimeout *tim
 			})
 			// 注入完成事件推进状态机完成并调度下一条
 			batch := e.adapter.ReduceEventBatch(EvCommandPromptSeen{Prompt: "cache-hit"})
-			return e.executeBatch(batch, currentTimeout, defaultTimeout, timer)
+			return e.executeBatch(ctx, batch, currentTimeout, defaultTimeout, timer)
 		}
 		// 缓存开启但未命中（不重复统计未启用缓存的场景）
 		metrics.Default.Inc(e.runID(), "cache.miss", 1)

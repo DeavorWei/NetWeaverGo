@@ -7,6 +7,21 @@ import (
 	"strings"
 )
 
+var (
+	syntaxSugarRe       = regexp.MustCompile(`^(.*?)(\d+)([-~])(\d+)(.*?)$`)
+	ieeeMACWithHyphenRe = regexp.MustCompile(`^[0-9a-fA-F]{2}(-[0-9a-fA-F]{2}){5}$`)
+	huaweiMACRe         = regexp.MustCompile(`^[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}$`)
+	arithSeqRe          = regexp.MustCompile(`^(.*?)(\d+)(.*?)$`)
+)
+
+func hasExplicitLeadingZero(numStr string) bool {
+	return len(numStr) > 1 && strings.HasPrefix(numStr, "0")
+}
+
+func isHyphenMACAddress(s string) bool {
+	return ieeeMACWithHyphenRe.MatchString(s) || huaweiMACRe.MatchString(s)
+}
+
 // ExpandSyntaxSugar 展开语法糖
 // 支持格式:
 // - "1-10" -> ["1", "2", ..., "10"]
@@ -15,11 +30,15 @@ import (
 // - 支持 "-" 和 "~" 作为范围分隔符
 // - 支持前导零对齐 (如 "01-03" -> ["01", "02", "03"])
 func ExpandSyntaxSugar(input string) ([]string, error) {
+	trimmed := strings.TrimSpace(input)
+	// 排除 MAC 地址（如 00-11-22-33-44-55、00e0-fc00-0001）误展开
+	if isHyphenMACAddress(trimmed) {
+		return []string{input}, nil
+	}
+
 	// 正则匹配: 前缀 + 起始数字 + 分隔符(-或~) + 结束数字 + 后缀
 	// 例如: vlan10-13, 192.168.1.1-3, 1~10
-	re := regexp.MustCompile(`^(.*?)(\d+)([-~])(\d+)(.*?)$`)
-
-	matches := re.FindStringSubmatch(strings.TrimSpace(input))
+	matches := syntaxSugarRe.FindStringSubmatch(trimmed)
 	if matches == nil {
 		// 不是语法糖格式，直接返回原值
 		return []string{input}, nil
@@ -30,6 +49,11 @@ func ExpandSyntaxSugar(input string) ([]string, error) {
 	separator := matches[3] // "-" 或 "~"
 	endStr := matches[4]
 	suffix := matches[5]
+
+	// 排除多连字符/多波浪号字符串（如 MAC、日期 2026-01-02、UUID、1-2-3）误展开
+	if strings.Count(trimmed, separator) > 1 {
+		return []string{input}, nil
+	}
 
 	start, err := strconv.Atoi(startStr)
 	if err != nil {
@@ -46,9 +70,9 @@ func ExpandSyntaxSugar(input string) ([]string, error) {
 		return []string{input}, nil
 	}
 
-	// 检测是否需要前导零对齐
+	// 检测是否需要前导零对齐（仅 len > 1 且以 "0" 开头时才视为显式前导零，避免 0-10 误补成 00..09）
 	padLen := max(len(startStr), len(endStr))
-	hasLeadingZero := strings.HasPrefix(startStr, "0") || strings.HasPrefix(endStr, "0")
+	hasLeadingZero := hasExplicitLeadingZero(startStr) || hasExplicitLeadingZero(endStr)
 
 	// 确定步进方向
 	var step int
@@ -112,8 +136,6 @@ func DetectArithmeticSequence(values []string) *ArithmeticSequence {
 		return result
 	}
 
-	re := regexp.MustCompile(`^(.*?)(\d+)(.*?)$`)
-
 	var prefix, suffix string
 	var numbers []int
 	var padLen int
@@ -121,7 +143,7 @@ func DetectArithmeticSequence(values []string) *ArithmeticSequence {
 
 	// 解析每个值
 	for i, val := range values {
-		matches := re.FindStringSubmatch(val)
+		matches := arithSeqRe.FindStringSubmatch(val)
 		if matches == nil {
 			// 不符合 数字+前缀+后缀 的模式，不是等差数列
 			return result
@@ -139,7 +161,7 @@ func DetectArithmeticSequence(values []string) *ArithmeticSequence {
 			prefix = p
 			suffix = s
 			padLen = len(nStr)
-			hasLeadingZero = strings.HasPrefix(nStr, "0")
+			hasLeadingZero = hasExplicitLeadingZero(nStr)
 		} else {
 			// 前后缀必须完全一致
 			if p != prefix || s != suffix {

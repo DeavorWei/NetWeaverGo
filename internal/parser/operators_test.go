@@ -56,6 +56,18 @@ func TestOperators_StrExtract(t *testing.T) {
 	ctx := &OperatorContext{Row: row}
 	_ = op.Execute(ctx)
 	assert.Equal(t, "3", row["slot"])
+
+	// 负 GroupID 不得触发切片负下标 panic
+	rowNeg := map[string]string{"slot": "Slot_3/Port_1"}
+	opNeg := &StrExtractOperator{
+		NameField: "slot",
+		Regex:     re,
+		GroupID:   -1,
+	}
+	assert.NotPanics(t, func() {
+		_ = opNeg.Execute(&OperatorContext{Row: rowNeg})
+	})
+	assert.Equal(t, "Slot_3/Port_1", rowNeg["slot"])
 }
 
 func TestOperators_DefaultValue(t *testing.T) {

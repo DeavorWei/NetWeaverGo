@@ -40,3 +40,31 @@ func TestEnsureInspectionItemTextSeeds(t *testing.T) {
 	require.NoError(t, db.Model(&models.InspectionItemText{}).Count(&n2).Error)
 	assert.Equal(t, n1, n2, "二次播种不应新增行（幂等）")
 }
+
+func TestEnsureInspectionSeeds_NilDBAndRetryAfterFailure(t *testing.T) {
+	// 1. db == nil 必须返回错误，不得锁死后续调用
+	assert.Error(t, inspection.EnsureInspectionSeeds(nil))
+	assert.Error(t, inspection.EnsureInspectionItemTextSeeds(nil))
+
+	// 2. 表未迁移时失败返回错误；迁移后重试必须成功（不得被 sync.Once 永久锁死）
+	db, err := gorm.Open(sqlite.Open("file:seed-retry-test?mode=memory&cache=shared"), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	require.NoError(t, err)
+
+	assert.Error(t, inspection.EnsureInspectionSeeds(db))
+	assert.Error(t, inspection.EnsureInspectionItemTextSeeds(db))
+
+	require.NoError(t, db.AutoMigrate(&models.InspectionTemplate{}, &models.InspectionItem{}, &models.InspectionItemText{}))
+
+	require.NoError(t, inspection.EnsureInspectionSeeds(db))
+	require.NoError(t, inspection.EnsureInspectionItemTextSeeds(db))
+
+	var tplCount, itemCount, txtCount int64
+	require.NoError(t, db.Model(&models.InspectionTemplate{}).Count(&tplCount).Error)
+	require.NoError(t, db.Model(&models.InspectionItem{}).Count(&itemCount).Error)
+	require.NoError(t, db.Model(&models.InspectionItemText{}).Count(&txtCount).Error)
+	assert.Equal(t, int64(len(inspection.DefaultTemplates)), tplCount)
+	assert.Equal(t, int64(len(inspection.DefaultItems)), itemCount)
+	assert.Equal(t, int64(len(inspection.DefaultItemTexts)), txtCount)
+}

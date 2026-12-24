@@ -47,16 +47,20 @@ type ExecutionSnapshot struct {
 	Devices       []DeviceViewState `json:"devices"`
 }
 
-// getMaxLogsPerDevice 获取每设备最大日志数（从运行时配置）
+// getMaxLogsPerDevice 获取每设备最大日志数（从运行时配置，未初始化时回退默认值）
 func getMaxLogsPerDevice() int {
-	manager := config.GetRuntimeManager()
-	return manager.GetMaxLogsPerDevice()
+	if manager := config.GetRuntimeManagerIfInitialized(); manager != nil {
+		return manager.GetMaxLogsPerDevice()
+	}
+	return config.MaxLogsPerDevice
 }
 
-// getMaxLogLength 获取单条日志最大长度（从运行时配置）
+// getMaxLogLength 获取单条日志最大长度（从运行时配置，未初始化时回退默认值）
 func getMaxLogLength() int {
-	manager := config.GetRuntimeManager()
-	return manager.GetMaxLogLength()
+	if manager := config.GetRuntimeManagerIfInitialized(); manager != nil {
+		return manager.GetMaxLogLength()
+	}
+	return config.MaxLogLength
 }
 
 // ProgressTracker 终端进度盘面板与报告收集器
@@ -235,8 +239,16 @@ func (p *ProgressTracker) handleEvent(evt ExecutorEvent) {
 	p.addDeviceLogLocked(evt.IP, logMessage)
 }
 
-// registerDeviceLocked 内部注册设备（必须在持有锁时调用）
+// registerDeviceLocked 内部注册设备（必须在持有锁时调用，判重保证幂等）
 func (p *ProgressTracker) registerDeviceLocked(ip string, totalCmd int) {
+	if existing, exists := p.status[ip]; exists {
+		if totalCmd > 0 && existing.TotalCmds == 0 {
+			existing.TotalCmds = totalCmd
+		}
+		logger.Verbose("Report", ip, "设备已注册到进度追踪器，跳过重复注册")
+		return
+	}
+
 	logger.Verbose("Report", ip, "自动注册设备到进度追踪器")
 
 	// 添加到状态映射
@@ -267,10 +279,13 @@ func (p *ProgressTracker) registerDeviceLocked(ip string, totalCmd int) {
 
 // addDeviceLogLocked 添加日志到设备（必须在持有锁时调用）
 func (p *ProgressTracker) addDeviceLogLocked(ip string, message string) {
-	// 截断过长日志
+	// 截断过长日志（按 rune 截断，避免切断多字节 UTF-8 中文字符导致乱码）
 	maxLen := getMaxLogLength()
-	if len(message) > maxLen {
-		message = message[:maxLen] + "...[截断]"
+	if maxLen > 0 {
+		runes := []rune(message)
+		if len(runes) > maxLen {
+			message = string(runes[:maxLen]) + "...[截断]"
+		}
 	}
 
 	if p.logStore != nil {
@@ -425,7 +440,22 @@ func renderProgressBar(current, total int) string {
 	return bar
 }
 
+// neutralizeCSVFormula 中和 Excel/表格软件公式注入，对以 =/+/-/@/\t/\r 开头的单元格加前导单引号。
+func neutralizeCSVFormula(cell string) string {
+	if cell == "" {
+		return cell
+	}
+	switch cell[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + cell
+	}
+	return cell
+}
+
 func (p *ProgressTracker) ExportCSV() (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	taskNameSafe := SanitizeLogName(p.taskName)
 	if taskNameSafe == "" {
 		taskNameSafe = "task"
@@ -435,8 +465,6 @@ func (p *ProgressTracker) ExportCSV() (string, error) {
 
 	outputDir := filepath.Join(config.GetPathManager().GetStorageRoot(), "execution", dirName)
 	logger.Debug("Report", "-", "开始生成结算 CSV 报表 -> %s", outputDir)
-	p.mu.Lock()
-	defer p.mu.Unlock()
 
 	// 确保输出目录存在
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
@@ -455,13 +483,16 @@ func (p *ProgressTracker) ExportCSV() (string, error) {
 	defer file.Close()
 
 	// 写入 UTF-8 BOM，以防止在中文系统的 Excel 中被默认以 ANSI/GBK 格式打开导致乱码
-	file.Write([]byte{0xEF, 0xBB, 0xBF})
+	if _, err := file.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		return "", fmt.Errorf("写入 CSV BOM 失败: %w", err)
+	}
 
 	writer := csv.NewWriter(file)
-	defer writer.Flush()
 
 	// 写入表头
-	writer.Write([]string{"Target IP", "Final Status", "Commands Executed", "Total Commands", "Message/Error"})
+	if err := writer.Write([]string{"Target IP", "Final Status", "Commands Executed", "Total Commands", "Message/Error"}); err != nil {
+		return "", fmt.Errorf("写入 CSV 表头失败: %w", err)
+	}
 
 	var ips []string
 	for ip := range p.status {
@@ -471,13 +502,22 @@ func (p *ProgressTracker) ExportCSV() (string, error) {
 
 	for _, ip := range ips {
 		s := p.status[ip]
-		writer.Write([]string{
-			s.IP,
-			s.Status,
+		sanitizedMsg := SanitizeContent("", "", "", s.ErrorMsg)
+		cleanedMsg := strings.ReplaceAll(strings.ReplaceAll(sanitizedMsg, "\r", ""), "\n", " | ")
+		if err := writer.Write([]string{
+			neutralizeCSVFormula(s.IP),
+			neutralizeCSVFormula(s.Status),
 			fmt.Sprintf("%d", s.ExecCmds),
 			fmt.Sprintf("%d", s.TotalCmds),
-			strings.ReplaceAll(strings.ReplaceAll(s.ErrorMsg, "\r", ""), "\n", " | "),
-		})
+			neutralizeCSVFormula(cleanedMsg),
+		}); err != nil {
+			return "", fmt.Errorf("写入 CSV 记录失败: %w", err)
+		}
+	}
+
+	writer.Flush()
+	if err := writer.Error(); err != nil {
+		return "", fmt.Errorf("刷新 CSV 报告失败: %w", err)
 	}
 
 	logger.Info("Report", "-", "\n[结算报表已生成] -> %s", reportPath)

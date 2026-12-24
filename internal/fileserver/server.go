@@ -136,7 +136,7 @@ func (m *ServerManager) emitLog(event LogEvent) {
 }
 
 // safeGo 安全的 goroutine 启动函数，包含 panic 恢复机制
-func safeGo(name string, fn func()) {
+func safeGo(protocol Protocol, name string, fn func()) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -148,7 +148,7 @@ func safeGo(name string, fn func()) {
 				if manager := getGlobalManager(); manager != nil {
 					manager.emitLog(LogEvent{
 						Level:    LogLevelError,
-						Protocol: ProtocolFTP, // 默认使用FTP协议
+						Protocol: protocol,
 						Action:   ActionError,
 						Message:  fmt.Sprintf("[%s] 内部错误: %v", name, r),
 					})

@@ -39,7 +39,11 @@ func (e *StreamEngine) handleReadTimeout(ctx context.Context, currentTimeout tim
 
 	// 调用挂起处理器等待用户决策
 	if e.suspendHandler != nil {
-		userAction := e.suspendHandler(ctx, e.executor.IP, "Timeout Error: No prompt received within timeout", failedCmd)
+		userAction := e.suspendHandler(ctx, e.deviceIP(), "Timeout Error: No prompt received within timeout", failedCmd)
+		if ctx != nil && ctx.Err() != nil {
+			e.adapter.MarkFailed("上下文取消")
+			return false, ctx.Err()
+		}
 		switch userAction {
 		case ActionAbort:
 			fallthrough
@@ -47,20 +51,20 @@ func (e *StreamEngine) handleReadTimeout(ctx context.Context, currentTimeout tim
 			// 用户选择中止
 			if e.executor != nil && e.executor.EventBus != nil {
 				e.executor.EventBus <- report.ExecutorEvent{
-					IP:       e.executor.IP,
+					IP:       e.deviceIP(),
 					Type:     report.EventDeviceAbort,
 					Message:  "因超时被手动中止",
 					TotalCmd: e.adapter.TotalCommands(),
 				}
 			}
 			e.adapter.MarkFailed("读取超时，用户中止")
-			return false, fmt.Errorf("设备 %s 的执行因超时被用户中止", e.executor.IP)
+			return false, fmt.Errorf("设备 %s 的执行因超时被用户中止", e.deviceIP())
 
 		case ActionContinue:
 			// 用户选择继续
 			if e.executor != nil && e.executor.EventBus != nil {
 				e.executor.EventBus <- report.ExecutorEvent{
-					IP:       e.executor.IP,
+					IP:       e.deviceIP(),
 					Type:     report.EventDeviceSkip,
 					Message:  "放行超时并继续执行",
 					TotalCmd: e.adapter.TotalCommands(),
@@ -77,9 +81,17 @@ func (e *StreamEngine) handleReadTimeout(ctx context.Context, currentTimeout tim
 	return false, fmt.Errorf("读取超时")
 }
 
+func (e *StreamEngine) restoreConfirmPolicy() {
+	if e.savedConfirmPolicy != "" {
+		e.adapter.SetConfirmPolicy(e.savedConfirmPolicy)
+		e.savedConfirmPolicy = ""
+	}
+}
+
 // handleRiskCommandGate 执行风险命令安全门禁校验（读取灰度模式：warn / enforce / off，默认 warn）。
 // 返回值 proceeded=true 表示允许继续发送命令；proceeded=false 表示已拦截或降级推进，调用方直接返回 err。
 func (e *StreamEngine) handleRiskCommandGate(
+	ctx context.Context,
 	act ActSendCommand,
 	currentTimeout *time.Duration,
 	defaultTimeout time.Duration,
@@ -91,24 +103,19 @@ func (e *StreamEngine) handleRiskCommandGate(
 	}
 
 	if riskMode == "off" {
-		if e.savedConfirmPolicy != "" {
-			e.adapter.SetConfirmPolicy(e.savedConfirmPolicy)
-			e.savedConfirmPolicy = ""
-		}
+		e.restoreConfirmPolicy()
 		return true, nil
 	}
 
 	vendor := ""
-	deviceIP := ""
-	if e.executor != nil {
-		deviceIP = e.executor.IP
-		if e.executor.deviceProfile != nil {
-			vendor = e.executor.deviceProfile.Vendor
-		}
+	deviceIP := e.deviceIP()
+	if e.executor != nil && e.executor.deviceProfile != nil {
+		vendor = e.executor.deviceProfile.Vendor
 	}
 
 	// 0. 检查是否命中动态紧急放行凭证
 	if isBypassed, bypassInfo := GetGlobalRiskValidator().CheckBypass(e.runID(), deviceIP, act.Command); isBypassed {
+		e.restoreConfirmPolicy()
 		logger.Info("StreamEngine", "-", "[紧急放行生效] 命令 %q 命中放行凭据 (操作人: %s, 理由: %s)",
 			act.Command, bypassInfo.Operator, bypassInfo.Reason)
 		RecordRiskLog(models.RiskCommandLog{
@@ -125,6 +132,7 @@ func (e *StreamEngine) handleRiskCommandGate(
 
 	// 1. 检查是否命中信任清单
 	if isTrusted, trustEntry := GetGlobalRiskValidator().CheckTrust(act.Command); isTrusted {
+		e.restoreConfirmPolicy()
 		logger.Info("StreamEngine", "-", "[信任清单放行] 命令 %q 命中信任规则 [%s]", act.Command, trustEntry.Pattern)
 		RecordRiskLog(models.RiskCommandLog{
 			RunID:    e.runID(),
@@ -140,11 +148,8 @@ func (e *StreamEngine) handleRiskCommandGate(
 
 	riskRule, riskAction := GetGlobalRiskValidator().Validate(act.Command, vendor)
 	if riskRule == nil {
-		if e.savedConfirmPolicy != "" {
-			// 未命中风险规则，恢复原本的会话交互确认策略
-			e.adapter.SetConfirmPolicy(e.savedConfirmPolicy)
-			e.savedConfirmPolicy = ""
-		}
+		// 未命中风险规则，恢复原本的会话交互确认策略
+		e.restoreConfirmPolicy()
 		return true, nil
 	}
 
@@ -184,29 +189,32 @@ func (e *StreamEngine) handleRiskCommandGate(
 			logger.Error("StreamEngine", "-", "%s", errMsg)
 			if e.executor != nil && e.executor.EventBus != nil {
 				e.executor.EventBus <- report.ExecutorEvent{
-					IP:       e.executor.IP,
+					IP:       e.deviceIP(),
 					Type:     report.EventDeviceError,
 					Message:  errMsg,
 					CmdIndex: act.Index + 1,
 					TotalCmd: e.adapter.TotalCommands(),
 				}
 			}
-			return false, e.handleRiskRejected(act, errMsg, currentTimeout, defaultTimeout, timer)
+			return false, e.handleRiskRejected(ctx, act, errMsg, currentTimeout, defaultTimeout, timer)
 
 		case models.RiskActionConfirm:
 			logger.Warn("StreamEngine", "-", "风险命令挂起审批: 命令 %q 命中规则 [%s: %s]", act.Command, riskRule.Pattern, riskRule.Reason)
 			if e.suspendHandler != nil {
-				userAction := e.suspendHandler(context.Background(), e.executor.IP, "高危命令人工审批: "+riskRule.Reason, act.Command)
+				userAction := e.suspendHandler(ctx, e.deviceIP(), "高危命令人工审批: "+riskRule.Reason, act.Command)
+				if ctx != nil && ctx.Err() != nil {
+					return false, ctx.Err()
+				}
 				if userAction != ActionContinue {
 					errMsg := fmt.Sprintf("风险命令被用户拒绝或取消: %q", act.Command)
 					logger.Warn("StreamEngine", "-", "%s", errMsg)
-					return false, e.handleRiskRejected(act, errMsg, currentTimeout, defaultTimeout, timer)
+					return false, e.handleRiskRejected(ctx, act, errMsg, currentTimeout, defaultTimeout, timer)
 				}
 				logger.Info("StreamEngine", "-", "工程师确认执行高危命令: %q", act.Command)
 			} else {
 				errMsg := fmt.Sprintf("无挂起处理器，高危命令被默认阻断: %q", act.Command)
 				logger.Warn("StreamEngine", "-", "%s", errMsg)
-				return false, e.handleRiskRejected(act, errMsg, currentTimeout, defaultTimeout, timer)
+				return false, e.handleRiskRejected(ctx, act, errMsg, currentTimeout, defaultTimeout, timer)
 			}
 
 		case models.RiskActionWarn:
@@ -219,6 +227,7 @@ func (e *StreamEngine) handleRiskCommandGate(
 
 // handleRiskRejected 处理风险命令被阻断或拒绝后的单命令降级或会话中止。
 func (e *StreamEngine) handleRiskRejected(
+	ctx context.Context,
 	act ActSendCommand,
 	errMsg string,
 	currentTimeout *time.Duration,
@@ -238,17 +247,20 @@ func (e *StreamEngine) handleRiskRejected(
 		})
 		// 调度推进下一条命令
 		followups := e.adapter.reducer.trySendCommand()
-		return e.executeBatch(NewTransitionBatch(followups...), currentTimeout, defaultTimeout, timer)
+		return e.executeBatch(ctx, NewTransitionBatch(followups...), currentTimeout, defaultTimeout, timer)
 	}
 	e.adapter.MarkFailed(errMsg)
 	return fmt.Errorf("%s", errMsg)
 }
 
-func (e *StreamEngine) handleRequestConfirmDecision(act ActRequestConfirmDecision) error {
+func (e *StreamEngine) handleRequestConfirmDecision(ctx context.Context, act ActRequestConfirmDecision) error {
 	metrics.Default.LabelInc(e.runID(), "confirm.triggered", "ask_user")
 	if e.suspendHandler != nil {
 		logger.Info("StreamEngine", "-", "触发交互确认挂起: prompt=%s, cmd=%s", act.Prompt, act.Command)
-		userAction := e.suspendHandler(context.Background(), e.executor.IP, "需要确认: "+act.Prompt, act.Command)
+		userAction := e.suspendHandler(ctx, e.deviceIP(), "需要确认: "+act.Prompt, act.Command)
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if userAction == ActionContinue {
 			logger.Info("StreamEngine", "-", "用户确认放行并发送 Y: %s", act.Prompt)
 			if err := e.conn.SendRawBytes([]byte("Y\n")); err != nil {
@@ -264,15 +276,16 @@ func (e *StreamEngine) handleRequestConfirmDecision(act ActRequestConfirmDecisio
 		logger.Warn("StreamEngine", "-", "用户取消或拒绝确认: %s", act.Prompt)
 		_ = e.conn.SendRawBytes([]byte("N\n"))
 		e.adapter.MarkFailed("用户拒绝确认")
-		return fmt.Errorf("设备 %s 的确认提示被用户取消", e.executor.IP)
+		return fmt.Errorf("设备 %s 的确认提示被用户取消", e.deviceIP())
 	}
 
 	logger.Warn("StreamEngine", "-", "遇到确认提示但无挂起处理器，默认回复 N: %s", act.Prompt)
 	_ = e.conn.SendRawBytes([]byte("N\n"))
-	return fmt.Errorf("设备 %s 遇到确认提示但无挂起处理器: %s", e.executor.IP, act.Prompt)
+	return fmt.Errorf("设备 %s 遇到确认提示但无挂起处理器: %s", e.deviceIP(), act.Prompt)
 }
 
 func (e *StreamEngine) handleRequestSuspendDecision(
+	ctx context.Context,
 	act ActRequestSuspendDecision,
 	currentTimeout *time.Duration,
 	defaultTimeout time.Duration,
@@ -287,7 +300,7 @@ func (e *StreamEngine) handleRequestSuspendDecision(
 	// 发送错误事件
 	if e.executor != nil && e.executor.EventBus != nil {
 		e.executor.EventBus <- report.ExecutorEvent{
-			IP:       e.executor.IP,
+			IP:       e.deviceIP(),
 			Type:     report.EventDeviceError,
 			Message:  "执行错误: " + act.ErrorContext.Line,
 			TotalCmd: e.adapter.TotalCommands(),
@@ -296,28 +309,31 @@ func (e *StreamEngine) handleRequestSuspendDecision(
 
 	// 调用挂起处理器等待用户决策
 	if e.suspendHandler != nil {
-		userAction := e.suspendHandler(context.Background(), e.executor.IP, act.ErrorContext.Line, act.ErrorContext.Cmd)
+		userAction := e.suspendHandler(ctx, e.deviceIP(), act.ErrorContext.Line, act.ErrorContext.Cmd)
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		switch userAction {
 		case ActionAbort:
 			// 用户选择中止
 			if e.executor != nil && e.executor.EventBus != nil {
 				e.executor.EventBus <- report.ExecutorEvent{
-					IP:       e.executor.IP,
+					IP:       e.deviceIP(),
 					Type:     report.EventDeviceAbort,
 					Message:  "执行异常被手动中止",
 					TotalCmd: e.adapter.TotalCommands(),
 				}
 			}
 			followups := e.adapter.ResolveErrorBatch(false)
-			if err := e.executeBatch(followups, currentTimeout, defaultTimeout, timer); err != nil {
+			if err := e.executeBatch(ctx, followups, currentTimeout, defaultTimeout, timer); err != nil {
 				return err
 			}
-			return fmt.Errorf("设备 %s 的执行被用户手动中止", e.executor.IP)
+			return fmt.Errorf("设备 %s 的执行被用户手动中止", e.deviceIP())
 
 		case ActionAbortTimeout:
 			if e.executor != nil && e.executor.EventBus != nil {
 				e.executor.EventBus <- report.ExecutorEvent{
-					IP:       e.executor.IP,
+					IP:       e.deviceIP(),
 					Type:     report.EventDeviceAbort,
 					Message:  "执行异常挂起超时，自动中止",
 					TotalCmd: e.adapter.TotalCommands(),
@@ -327,23 +343,23 @@ func (e *StreamEngine) handleRequestSuspendDecision(
 				CommandIndex: act.ErrorContext.CmdIndex,
 				Reason:       "5分钟超时",
 			})
-			if err := e.executeBatch(followups, currentTimeout, defaultTimeout, timer); err != nil {
+			if err := e.executeBatch(ctx, followups, currentTimeout, defaultTimeout, timer); err != nil {
 				return err
 			}
-			return fmt.Errorf("设备 %s 的执行因挂起超时被自动中止", e.executor.IP)
+			return fmt.Errorf("设备 %s 的执行因挂起超时被自动中止", e.deviceIP())
 
 		case ActionContinue:
 			// 用户选择继续
 			if e.executor != nil && e.executor.EventBus != nil {
 				e.executor.EventBus <- report.ExecutorEvent{
-					IP:       e.executor.IP,
+					IP:       e.deviceIP(),
 					Type:     report.EventDeviceSkip,
 					Message:  "放行异常并继续执行",
 					TotalCmd: e.adapter.TotalCommands(),
 				}
 			}
 			followups := e.adapter.ResolveErrorBatch(true)
-			if err := e.executeBatch(followups, currentTimeout, defaultTimeout, timer); err != nil {
+			if err := e.executeBatch(ctx, followups, currentTimeout, defaultTimeout, timer); err != nil {
 				return err
 			}
 			logger.Debug("StreamEngine", "-", "用户选择放行错误，继续执行")
@@ -353,8 +369,8 @@ func (e *StreamEngine) handleRequestSuspendDecision(
 
 	// 没有挂起处理器，默认中止
 	followups := e.adapter.ResolveErrorBatch(false)
-	if err := e.executeBatch(followups, currentTimeout, defaultTimeout, timer); err != nil {
+	if err := e.executeBatch(ctx, followups, currentTimeout, defaultTimeout, timer); err != nil {
 		return err
 	}
-	return fmt.Errorf("设备 %s 执行错误: %s", e.executor.IP, act.ErrorContext.Line)
+	return fmt.Errorf("设备 %s 执行错误: %s", e.deviceIP(), act.ErrorContext.Line)
 }

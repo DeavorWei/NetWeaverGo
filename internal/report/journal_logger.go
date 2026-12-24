@@ -52,6 +52,9 @@ func (l *JournalLogger) WriteRecord(record interface{}) error {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return os.ErrClosed
+	}
 
 	if _, err := l.writer.WriteString(sanitized); err != nil {
 		return err

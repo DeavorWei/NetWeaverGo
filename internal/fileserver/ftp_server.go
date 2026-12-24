@@ -2,6 +2,7 @@ package fileserver
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
@@ -83,18 +84,21 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 
 	// 创建 FTP 服务器
 	logger.Verbose("FileServer:FTP", "-", "正在初始化 FTP 服务器库...")
-	s.server = ftpserverlib.NewFtpServer(s.driver)
+	srv := ftpserverlib.NewFtpServer(s.driver)
+	s.server = srv
 
 	// 启动服务器（使用 safeGo 包装）
 	logger.Info("FileServer:FTP", "-", "正在启动 FTP 服务器，监听端口 %d...", config.Port)
 
 	s.running = true
 
-	safeGo("FTP-ListenAndServe", func() {
+	safeGo(ProtocolFTP, "FTP-ListenAndServe", func() {
 		logger.Info("FileServer:FTP", "-", "FTP 服务器 goroutine 已启动，开始监听...")
-		if err := s.server.ListenAndServe(); err != nil {
+		if err := srv.ListenAndServe(); err != nil {
 			s.mu.Lock()
-			s.running = false
+			if s.server == srv {
+				s.running = false
+			}
 			s.mu.Unlock()
 			logger.Error("FileServer:FTP", "-", "FTP 服务器运行错误: %v", err)
 			s.manager.emitLog(LogEvent{
@@ -107,12 +111,12 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 		logger.Info("FileServer:FTP", "-", "FTP 服务器 goroutine 已退出")
 	})
 
-	// 通过 TCP 连接探测确认服务器已就绪
+	// 通过 TCP 连接探测确认服务器已就绪（Start 已持有 s.mu.Lock，禁止再次加锁）
 	addr := fmt.Sprintf(":%d", config.Port)
 	if err := waitForPort(addr, 2*time.Second); err != nil {
-		s.mu.Lock()
+		_ = srv.Stop()
 		s.running = false
-		s.mu.Unlock()
+		s.server = nil
 		logger.Error("FileServer:FTP", "-", "FTP 服务器启动超时: %v", err)
 		return fmt.Errorf("FTP 服务器启动超时: %v", err)
 	}
@@ -150,6 +154,7 @@ func (s *FTPServer) Stop() error {
 	}
 
 	s.running = false
+	s.server = nil
 
 	logger.Info("FileServer:FTP", "-", "FTP 服务器已停止")
 
@@ -212,13 +217,16 @@ func (s *FTPServer) DisconnectAll() error {
 		connections: &s.connections,
 		fs:          afero.NewBasePathFs(afero.NewOsFs(), s.config.HomeDir),
 	}
-	s.server = ftpserverlib.NewFtpServer(s.driver)
+	srv := ftpserverlib.NewFtpServer(s.driver)
+	s.server = srv
 
-	safeGo("FTP-ListenAndServe-Restart", func() {
+	safeGo(ProtocolFTP, "FTP-ListenAndServe-Restart", func() {
 		logger.Info("FileServer:FTP", "-", "FTP 服务器重启 goroutine 已启动...")
-		if err := s.server.ListenAndServe(); err != nil {
+		if err := srv.ListenAndServe(); err != nil {
 			s.mu.Lock()
-			s.running = false
+			if s.server == srv {
+				s.running = false
+			}
 			s.mu.Unlock()
 			logger.Error("FileServer:FTP", "-", "FTP 服务器重启失败: %v", err)
 		}
@@ -227,7 +235,9 @@ func (s *FTPServer) DisconnectAll() error {
 	// 等待重启完成
 	addr := fmt.Sprintf(":%d", s.config.Port)
 	if err := waitForPort(addr, 2*time.Second); err != nil {
+		_ = srv.Stop()
 		s.running = false
+		s.server = nil
 		logger.Error("FileServer:FTP", "-", "FTP 服务器重启超时: %v", err)
 		return fmt.Errorf("服务器重启超时: %v", err)
 	}
@@ -340,8 +350,10 @@ func (d *ftpDriver) AuthUser(cc ftpserverlib.ClientContext, user, pass string) (
 
 	logger.Debug("FileServer:FTP", clientIP, "认证请求: user=%s", user)
 
-	// 验证用户名和密码
-	if user != d.config.Username || pass != d.config.Password {
+	// 使用恒定时间比较验证用户名和密码，防止时序攻击
+	userMatch := subtle.ConstantTimeCompare([]byte(user), []byte(d.config.Username)) == 1
+	passMatch := subtle.ConstantTimeCompare([]byte(pass), []byte(d.config.Password)) == 1
+	if !userMatch || !passMatch {
 		logger.Warn("FileServer:FTP", clientIP, "认证失败: 用户名或密码错误 (user: %s)", user)
 		d.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
@@ -419,6 +431,19 @@ func (c *ftpClientDriver) Create(name string) (afero.File, error) {
 func (c *ftpClientDriver) Mkdir(name string, perm os.FileMode) error {
 	logger.Verbose("FileServer:FTP", c.clientIP, "Mkdir: %s, perm: %v", name, perm)
 
+	if !c.driver.config.AllowPut {
+		logger.Warn("FileServer:FTP", c.clientIP, "拒绝创建目录 %s: 权限不足", name)
+		c.driver.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolFTP,
+			ClientIP: c.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝创建目录 %s: 权限不足", name),
+			File:     name,
+		})
+		return fmt.Errorf("权限不足: 不允许创建目录")
+	}
+
 	logger.Info("FileServer:FTP", c.clientIP, "创建目录: %s", name)
 
 	c.driver.manager.emitLog(LogEvent{
@@ -436,6 +461,19 @@ func (c *ftpClientDriver) Mkdir(name string, perm os.FileMode) error {
 // MkdirAll 递归创建目录
 func (c *ftpClientDriver) MkdirAll(path string, perm os.FileMode) error {
 	logger.Verbose("FileServer:FTP", c.clientIP, "MkdirAll: %s, perm: %v", path, perm)
+
+	if !c.driver.config.AllowPut {
+		logger.Warn("FileServer:FTP", c.clientIP, "拒绝递归创建目录 %s: 权限不足", path)
+		c.driver.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolFTP,
+			ClientIP: c.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝递归创建目录 %s: 权限不足", path),
+			File:     path,
+		})
+		return fmt.Errorf("权限不足: 不允许创建目录")
+	}
 
 	logger.Info("FileServer:FTP", c.clientIP, "递归创建目录: %s", path)
 
@@ -487,8 +525,24 @@ func (c *ftpClientDriver) Open(name string) (afero.File, error) {
 func (c *ftpClientDriver) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
 	logger.Verbose("FileServer:FTP", c.clientIP, "OpenFile: %s, flag: %d, perm: %v", name, flag, perm)
 
-	// 根据标志检查权限
-	if flag&os.O_WRONLY != 0 || flag&os.O_RDWR != 0 {
+	accessMode := flag & (os.O_RDONLY | os.O_WRONLY | os.O_RDWR)
+	needRead := accessMode == os.O_RDONLY || accessMode == os.O_RDWR
+	needWrite := accessMode == os.O_WRONLY || accessMode == os.O_RDWR || flag&(os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0
+
+	if needRead && !c.driver.config.AllowGet {
+		logger.Warn("FileServer:FTP", c.clientIP, "拒绝读取文件 %s: 权限不足", name)
+		c.driver.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolFTP,
+			ClientIP: c.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝读取文件 %s: 权限不足", name),
+			File:     name,
+		})
+		return nil, fmt.Errorf("权限不足: 不允许下载文件")
+	}
+
+	if needWrite {
 		if !c.driver.config.AllowPut {
 			logger.Warn("FileServer:FTP", c.clientIP, "拒绝写入文件 %s: 权限不足", name)
 			c.driver.manager.emitLog(LogEvent{
@@ -510,6 +564,16 @@ func (c *ftpClientDriver) OpenFile(name string, flag int, perm os.FileMode) (afe
 			ClientIP: c.clientIP,
 			Action:   ActionUpload,
 			Message:  "写入文件",
+			File:     name,
+		})
+	} else if needRead {
+		logger.Info("FileServer:FTP", c.clientIP, "读取文件: %s", name)
+		c.driver.manager.emitLog(LogEvent{
+			Level:    LogLevelInfo,
+			Protocol: ProtocolFTP,
+			ClientIP: c.clientIP,
+			Action:   ActionDownload,
+			Message:  "读取文件",
 			File:     name,
 		})
 	}
@@ -626,18 +690,54 @@ func (c *ftpClientDriver) Name() string {
 // Chmod 修改权限
 func (c *ftpClientDriver) Chmod(name string, mode os.FileMode) error {
 	logger.Verbose("FileServer:FTP", c.clientIP, "Chmod: %s, mode: %v", name, mode)
+	if !c.driver.config.AllowPut {
+		logger.Warn("FileServer:FTP", c.clientIP, "拒绝修改文件权限 %s: 权限不足", name)
+		c.driver.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolFTP,
+			ClientIP: c.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝修改文件权限 %s: 权限不足", name),
+			File:     name,
+		})
+		return fmt.Errorf("权限不足: 不允许修改文件权限")
+	}
 	return c.driver.fs.Chmod(name, mode)
 }
 
 // Chown 修改所有者
 func (c *ftpClientDriver) Chown(name string, uid, gid int) error {
 	logger.Verbose("FileServer:FTP", c.clientIP, "Chown: %s, uid: %d, gid: %d", name, uid, gid)
+	if !c.driver.config.AllowPut {
+		logger.Warn("FileServer:FTP", c.clientIP, "拒绝修改文件所有者 %s: 权限不足", name)
+		c.driver.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolFTP,
+			ClientIP: c.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝修改文件所有者 %s: 权限不足", name),
+			File:     name,
+		})
+		return fmt.Errorf("权限不足: 不允许修改文件所有者")
+	}
 	return c.driver.fs.Chown(name, uid, gid)
 }
 
 // Chtimes 修改时间
 func (c *ftpClientDriver) Chtimes(name string, atime, mtime time.Time) error {
 	logger.Verbose("FileServer:FTP", c.clientIP, "Chtimes: %s", name)
+	if !c.driver.config.AllowPut {
+		logger.Warn("FileServer:FTP", c.clientIP, "拒绝修改文件时间 %s: 权限不足", name)
+		c.driver.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolFTP,
+			ClientIP: c.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝修改文件时间 %s: 权限不足", name),
+			File:     name,
+		})
+		return fmt.Errorf("权限不足: 不允许修改文件时间")
+	}
 	return c.driver.fs.Chtimes(name, atime, mtime)
 }
 

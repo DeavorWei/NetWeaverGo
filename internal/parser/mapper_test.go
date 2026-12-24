@@ -55,3 +55,51 @@ func TestHuaweiMapperToAggregate(t *testing.T) {
 		t.Fatalf("unexpected member ports: %+v", got[0].MemberPorts)
 	}
 }
+
+func TestCiscoMapperToDeviceInfoAndAggregate(t *testing.T) {
+	mapper := NewCiscoMapper()
+
+	// 1. ToDeviceInfo 必须保留 Hostname 与 Version
+	info, err := mapper.ToDeviceInfo([]map[string]string{
+		{"model": "WS-C3850-48P", "version": "16.9.4", "hostname": "CORE-SW-01"},
+	})
+	if err != nil {
+		t.Fatalf("Cisco ToDeviceInfo failed: %v", err)
+	}
+	if info.Vendor != "cisco" || info.Model != "WS-C3850-48P" || info.Version != "16.9.4" || info.Hostname != "CORE-SW-01" {
+		t.Fatalf("unexpected cisco device info: %+v", info)
+	}
+
+	// 2. ToAggregate 对齐 cisco.json 字段 (aggregate_id / members / mode)
+	aggs, err := mapper.ToAggregate([]map[string]string{
+		{
+			"aggregate_id": "10",
+			"members":      "GigabitEthernet0/1(P), GigabitEthernet0/2(P)",
+			"mode":         "LACP",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Cisco ToAggregate (cisco.json schema) failed: %v", err)
+	}
+	if len(aggs) != 1 {
+		t.Fatalf("expected 1 aggregate, got %d", len(aggs))
+	}
+	if aggs[0].AggregateName != "Po10" || aggs[0].Mode != "LACP" {
+		t.Fatalf("unexpected aggregate metadata: %+v", aggs[0])
+	}
+	if len(aggs[0].MemberPorts) != 2 || aggs[0].MemberPorts[0] != "GE0/1" || aggs[0].MemberPorts[1] != "GE0/2" {
+		t.Fatalf("unexpected member ports: %+v", aggs[0].MemberPorts)
+	}
+
+	// 3. 兼容旧字段 (port_channel / member / protocol)
+	legacyAggs, err := mapper.ToAggregate([]map[string]string{
+		{"port_channel": "5", "protocol": "PAgP", "member": "GigabitEthernet1/0/1"},
+		{"port_channel": "5", "protocol": "PAgP", "member": "GigabitEthernet1/0/2"},
+	})
+	if err != nil {
+		t.Fatalf("Cisco ToAggregate (legacy schema) failed: %v", err)
+	}
+	if len(legacyAggs) != 1 || legacyAggs[0].AggregateName != "Po5" || legacyAggs[0].Mode != "PAgP" || len(legacyAggs[0].MemberPorts) != 2 {
+		t.Fatalf("unexpected legacy aggregate result: %+v", legacyAggs)
+	}
+}

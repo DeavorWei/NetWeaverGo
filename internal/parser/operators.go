@@ -107,7 +107,7 @@ type StrExtractOperator struct {
 
 func (o *StrExtractOperator) Name() string { return "StrExtract" }
 func (o *StrExtractOperator) Execute(ctx *OperatorContext) error {
-	if o.Regex == nil {
+	if o.Regex == nil || o.GroupID < 0 {
 		return nil
 	}
 	val, ok := ctx.Row[o.NameField]
@@ -115,7 +115,7 @@ func (o *StrExtractOperator) Execute(ctx *OperatorContext) error {
 		return nil
 	}
 	sub := o.Regex.FindStringSubmatch(val)
-	if len(sub) > o.GroupID {
+	if o.GroupID >= 0 && len(sub) > o.GroupID {
 		ctx.Row[o.NameField] = sub[o.GroupID]
 	}
 	return nil

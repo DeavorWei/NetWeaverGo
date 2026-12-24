@@ -1,6 +1,7 @@
 package ceas
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -11,7 +12,8 @@ import (
 )
 
 var (
-	seedOnce sync.Once
+	seedMu           sync.Mutex
+	bomWatchSeededDB = make(map[*gorm.DB]bool)
 )
 
 // DefaultBOMWatchlistSeeds 华为 6 大产品家族代表性高危与重点关注 BOM 预警种子（共 36 条）
@@ -353,28 +355,36 @@ var DefaultBOMWatchlistSeeds = []models.BOMWatchlistItem{
 	},
 }
 
-// EnsureBOMWatchlistSeeds 初始化 BOM 观察清单种子数据（幂等保证）
+// EnsureBOMWatchlistSeeds 初始化 BOM 观察清单种子数据（幂等保证，仅成功后标记已初始化）
 func EnsureBOMWatchlistSeeds(db *gorm.DB) error {
-	var err error
-	seedOnce.Do(func() {
-		now := time.Now()
-		seeds := make([]models.BOMWatchlistItem, len(DefaultBOMWatchlistSeeds))
-		for i, s := range DefaultBOMWatchlistSeeds {
-			seeds[i] = s
-			seeds[i].CreatedAt = now
-			seeds[i].UpdatedAt = now
-		}
+	if db == nil {
+		return errors.New("BOM 观察清单种子初始化失败: db 不能为空")
+	}
 
-		// 使用 Clauses OnConflict DoNothing 保证幂等且保留用户对既有项的修改
-		if txErr := db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "item"}},
-			DoNothing: true,
-		}).Create(&seeds).Error; txErr != nil {
-			logger.Warn("CEAS", "-", "初始化 BOM 观察清单种子失败: %v", txErr)
-			err = txErr
-			return
-		}
-		logger.Info("CEAS", "-", "成功初始化内置 BOM 观察清单种子，共 %d 条", len(seeds))
-	})
-	return err
+	seedMu.Lock()
+	defer seedMu.Unlock()
+	if bomWatchSeededDB[db] {
+		return nil
+	}
+
+	now := time.Now()
+	seeds := make([]models.BOMWatchlistItem, len(DefaultBOMWatchlistSeeds))
+	for i, s := range DefaultBOMWatchlistSeeds {
+		seeds[i] = s
+		seeds[i].CreatedAt = now
+		seeds[i].UpdatedAt = now
+	}
+
+	// 使用 Clauses OnConflict DoNothing 保证幂等且保留用户对既有项的修改
+	if txErr := db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "item"}},
+		DoNothing: true,
+	}).Create(&seeds).Error; txErr != nil {
+		logger.Warn("CEAS", "-", "初始化 BOM 观察清单种子失败: %v", txErr)
+		return txErr
+	}
+
+	bomWatchSeededDB[db] = true
+	logger.Info("CEAS", "-", "成功初始化内置 BOM 观察清单种子，共 %d 条", len(seeds))
+	return nil
 }

@@ -327,6 +327,11 @@ func (c *SSHClient) Close() error {
 		// 标记为已关闭（用于快速路径检查）
 		c.closed.Store(true)
 
+		// 释放读取上下文，防止 context 泄漏
+		if c.readCancel != nil {
+			c.readCancel()
+		}
+
 		// 关闭 Stdin，解除 Read() 的阻塞
 		if c.Stdin != nil {
 			c.Stdin.Close()

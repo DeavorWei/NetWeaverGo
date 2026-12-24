@@ -12,60 +12,174 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
+// forbiddenExecutableExts lists executable, script, shortcut, and handler extensions
+// that must never be launched via OpenFileWithDefaultApp.
+var forbiddenExecutableExts = map[string]struct{}{
+	".exe":     {},
+	".bat":     {},
+	".cmd":     {},
+	".com":     {},
+	".ps1":     {},
+	".psm1":    {},
+	".psd1":    {},
+	".vbs":     {},
+	".vbe":     {},
+	".js":      {},
+	".jse":     {},
+	".wsf":     {},
+	".wsh":     {},
+	".msi":     {},
+	".msp":     {},
+	".mst":     {},
+	".scr":     {},
+	".pif":     {},
+	".lnk":     {},
+	".reg":     {},
+	".hta":     {},
+	".cpl":     {},
+	".dll":     {},
+	".ocx":     {},
+	".sys":     {},
+	".msc":     {},
+	".jar":     {},
+	".jnlp":    {},
+	".chm":     {},
+	".url":     {},
+	".scf":     {},
+	".inf":     {},
+	".sh":      {},
+	".command": {},
+	".app":     {},
+	".dmg":     {},
+	".pkg":     {},
+}
+
 // OSBridge exposes native desktop operations without business-service coupling.
-type OSBridge struct{}
+type OSBridge struct {
+	openLocationFn func(abs string, isDir bool) error
+	openDefaultFn  func(abs string) error
+}
 
-func NewOSBridge() *OSBridge { return &OSBridge{} }
+func NewOSBridge() *OSBridge {
+	return &OSBridge{
+		openLocationFn: openFileLocationPlatform,
+		openDefaultFn:  openDefaultPlatform,
+	}
+}
 
-func existingPath(path string) (string, os.FileInfo, error) {
-	if strings.TrimSpace(path) == "" {
+func isUNCPath(p string) bool {
+	if len(p) < 2 {
+		return false
+	}
+	first, second := p[0], p[1]
+	return (first == '\\' || first == '/') && (second == '\\' || second == '/')
+}
+
+func isForbiddenExecutableExt(p string) bool {
+	base := strings.TrimRight(filepath.Base(p), ". ")
+	ext := strings.ToLower(filepath.Ext(base))
+	if ext == "" {
+		return false
+	}
+	_, blocked := forbiddenExecutableExts[ext]
+	return blocked
+}
+
+func validateExistingPath(path string) (string, os.FileInfo, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
 		return "", nil, errors.New("path is empty")
 	}
-	abs, err := filepath.Abs(path)
+	if strings.ContainsAny(trimmed, "\x00\r\n") {
+		return "", nil, errors.New("path contains invalid control characters")
+	}
+	if isUNCPath(trimmed) {
+		return "", nil, errors.New("UNC network paths are not allowed")
+	}
+	abs, err := filepath.Abs(trimmed)
 	if err != nil {
 		return "", nil, err
 	}
+	if isUNCPath(abs) {
+		return "", nil, errors.New("UNC network paths are not allowed")
+	}
+	if runtime.GOOS == "windows" {
+		if strings.Contains(abs, `"`) {
+			return "", nil, errors.New("path contains invalid quote character")
+		}
+		// Reject NTFS Alternate Data Streams (e.g., C:\dir\file.txt:evil.exe).
+		if len(abs) > 2 && strings.Contains(abs[2:], ":") {
+			return "", nil, errors.New("alternate data stream paths are not allowed")
+		}
+	}
 	info, err := os.Stat(abs)
-	return abs, info, err
+	if err != nil {
+		return "", nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		if isUNCPath(resolved) {
+			return "", nil, errors.New("UNC network paths are not allowed")
+		}
+	}
+	return abs, info, nil
+}
+
+func validateDefaultAppFile(path string) (string, error) {
+	abs, info, err := validateExistingPath(path)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return "", errors.New("target path must be a regular file")
+	}
+	if isForbiddenExecutableExt(abs) {
+		return "", fmt.Errorf("opening executable or script file is not allowed: %s", filepath.Ext(abs))
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		if isForbiddenExecutableExt(resolved) {
+			return "", fmt.Errorf("opening executable or script file is not allowed: %s", filepath.Ext(resolved))
+		}
+	}
+	return abs, nil
+}
+
+func buildExplorerSelectCmdLine(abs string) (string, error) {
+	cleaned := strings.TrimSpace(abs)
+	if cleaned == "" || isUNCPath(cleaned) {
+		return "", errors.New("invalid path for explorer")
+	}
+	if strings.ContainsAny(cleaned, "\"\x00\r\n") {
+		return "", errors.New("path contains forbidden characters for explorer command line")
+	}
+	cleaned = filepath.FromSlash(filepath.Clean(cleaned))
+	if isUNCPath(cleaned) {
+		return "", errors.New("UNC network paths are not allowed")
+	}
+	return fmt.Sprintf(`explorer.exe /select,"%s"`, cleaned), nil
 }
 
 func (b *OSBridge) OpenFileLocation(path string) error {
-	abs, info, err := existingPath(path)
+	abs, info, err := validateExistingPath(path)
 	if err != nil {
 		return err
 	}
-	if info.IsDir() {
-		return openDefault(abs)
+	fn := b.openLocationFn
+	if fn == nil {
+		fn = openFileLocationPlatform
 	}
-	switch runtime.GOOS {
-	case "windows":
-		return startCommand("explorer.exe", "/select,"+abs)
-	case "darwin":
-		return startCommand("open", "-R", abs)
-	default:
-		return openDefault(filepath.Dir(abs))
-	}
+	return fn(abs, info.IsDir())
 }
 
 func (b *OSBridge) OpenFileWithDefaultApp(path string) error {
-	abs, _, err := existingPath(path)
+	abs, err := validateDefaultAppFile(path)
 	if err != nil {
 		return err
 	}
-	return openDefault(abs)
-}
-
-func openDefault(path string) error {
-	switch runtime.GOOS {
-	case "windows":
-		return startCommand("rundll32.exe", "url.dll,FileProtocolHandler", path)
-	case "darwin":
-		return startCommand("open", path)
-	case "linux":
-		return startCommand("xdg-open", path)
-	default:
-		return fmt.Errorf("unsupported desktop platform: %s", runtime.GOOS)
+	fn := b.openDefaultFn
+	if fn == nil {
+		fn = openDefaultPlatform
 	}
+	return fn(abs)
 }
 
 func startCommand(name string, args ...string) error {

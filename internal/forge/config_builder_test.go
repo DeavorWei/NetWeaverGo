@@ -310,3 +310,47 @@ func TestPreviewBlock_IndexOverflow(t *testing.T) {
 		t.Errorf("should fall back to last value 'sw2', got: %s", result.Block)
 	}
 }
+
+func TestConfigBuilder_NilRequestAndEmptyVarName(t *testing.T) {
+	builder := NewConfigBuilder()
+
+	if _, err := builder.Build(nil); err == nil {
+		t.Fatal("Build(nil) should return error")
+	}
+	if _, err := builder.ExpandValues(nil); err == nil {
+		t.Fatal("ExpandValues(nil) should return error")
+	}
+	if _, err := builder.PreviewBlock(nil); err == nil {
+		t.Fatal("PreviewBlock(nil) should return error")
+	}
+
+	// 空变量名必须跳过，严禁触发 strings.NewReplacer 字符间插值污染
+	res, err := builder.Build(&BuildRequest{
+		Template: "interface [A]",
+		Variables: []VarInput{
+			{Name: "", ValueString: "POLLUTE"},
+			{Name: "   ", ValueString: "POLLUTE2"},
+			{Name: "[A]", ValueString: "GE0/0/1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Total != 1 || res.Blocks[0] != "interface GE0/0/1" {
+		t.Fatalf("empty var name polluted block: %+v", res.Blocks)
+	}
+
+	// PreviewBlock 空变量名也不得污染文本
+	prev, err := builder.PreviewBlock(&PreviewRequest{
+		Template:     "interface GE0/0/1",
+		VariableName: "",
+		Values:       []string{"POLLUTE"},
+		Index:        0,
+	})
+	if err != nil {
+		t.Fatalf("unexpected preview error: %v", err)
+	}
+	if prev.Block != "interface GE0/0/1" {
+		t.Fatalf("empty preview variableName polluted block: %q", prev.Block)
+	}
+}

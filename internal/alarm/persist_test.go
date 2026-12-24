@@ -57,3 +57,28 @@ func TestPersistMergedPhenomena_Idempotent(t *testing.T) {
 	require.NoError(t, db.Model(&models.MergedPhenomenon{}).Count(&countAfter).Error)
 	assert.Equal(t, count, countAfter, "重复归并不得产生重复现象")
 }
+
+func TestPersistMergedPhenomena_TransactionRollback(t *testing.T) {
+	db := setupAlarmTestDB(t)
+	now := time.Now()
+	records := []models.AlarmRecord{
+		{RunID: "run-tx", DeviceIP: "10.0.0.1", Family: "CE", AlarmName: "CE_POWER_FAIL", Severity: "critical", Category: "power", Summary: "电源故障", Status: "active", OccurredAt: now, CreatedAt: now},
+	}
+	require.NoError(t, db.Create(&records).Error)
+
+	// 首次成功落库
+	first, err := PersistMergedPhenomena(db, nil, records)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+
+	// 删除 alarm_records 表使回填更新阶段失败，验证事务回滚保留旧 MergedPhenomenon
+	require.NoError(t, db.Migrator().DropTable(&models.AlarmRecord{}))
+
+	_, err = PersistMergedPhenomena(db, nil, records)
+	require.Error(t, err)
+
+	var remaining []models.MergedPhenomenon
+	require.NoError(t, db.Where("run_id = ?", "run-tx").Find(&remaining).Error)
+	assert.Len(t, remaining, 1, "事务回滚后旧归并现象必须保持完整，不得被半途删除")
+	assert.Equal(t, first[0].ID, remaining[0].ID)
+}

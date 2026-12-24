@@ -1,6 +1,7 @@
 package inspection
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/NetWeaverGo/core/internal/logger"
@@ -93,6 +94,12 @@ func FromComplianceResult(runID, deviceIP, ruleCode, ruleName, severity, actual,
 		problem = "合规基线检查不符合: 期望 " + standard + "，实际采集为 " + actual
 		advice = "请按照合规基线标准修正设备配置"
 	}
+	evidenceJSON := ""
+	if len(evidence) > 0 {
+		if data, err := json.Marshal(evidence); err == nil {
+			evidenceJSON = string(data)
+		}
+	}
 	return models.InspectionResult{
 		RunID:        runID,
 		DeviceIP:     deviceIP,
@@ -105,6 +112,7 @@ func FromComplianceResult(runID, deviceIP, ruleCode, ruleName, severity, actual,
 		Advice:       advice,
 		ActualValue:  actual,
 		ThresholdHit: standard,
+		EvidenceJSON: evidenceJSON,
 	}
 }
 

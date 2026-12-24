@@ -1,7 +1,9 @@
 package plancompare
 
 import (
+	"encoding/csv"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -283,5 +285,152 @@ func TestCompare_MultipleLinks_SameDevicePair(t *testing.T) {
 	// 原因应包含"设备对"或"额外链路"等关键词
 	if !strings.Contains(unexpected.Reason, "设备对") && !strings.Contains(unexpected.Reason, "额外链路") {
 		t.Errorf("unexpected link reason should mention '设备对' or '额外链路', got: %s", unexpected.Reason)
+	}
+}
+
+// TestCompare_TwoPassPreventsDoubleConsumption 验证两趟匹配：
+// 同设备对规划 2 条链路（第 1 条缺失，第 2 条精确命中），实际仅有第 2 条边时，
+// 绝不能因第 1 条模糊匹配先消费了实际边、第 2 条精确匹配又重复消费，导致掩盖 missing_link。
+func TestCompare_TwoPassPreventsDoubleConsumption(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db failed: %v", err)
+	}
+	if err := db.AutoMigrate(
+		&taskexec.TaskRunDevice{},
+		&taskexec.TaskTopologyEdge{},
+		&models.PlanFile{},
+		&models.PlannedLink{},
+		&models.DiffReport{},
+		&models.DiffItem{},
+	); err != nil {
+		t.Fatalf("migrate failed: %v", err)
+	}
+
+	plan := models.PlanFile{FileName: "twopass.csv", FilePath: "twopass.csv", TotalLinks: 2}
+	if err := db.Create(&plan).Error; err != nil {
+		t.Fatalf("create plan failed: %v", err)
+	}
+	planID := "1"
+
+	// 规划第 1 条（实际缺失）
+	if err := db.Create(&models.PlannedLink{
+		PlanFileID:  planID,
+		ADeviceName: "Core1",
+		AMgmtIP:     "10.0.0.1",
+		AIf:         "GE1/0/1",
+		BDeviceName: "Agg1",
+		BMgmtIP:     "10.0.0.2",
+		BIf:         "GE1/0/1",
+		NormAIf:     "GE1/0/1",
+		NormBIf:     "GE1/0/1",
+	}).Error; err != nil {
+		t.Fatalf("create planned link 1 failed: %v", err)
+	}
+	// 规划第 2 条（实际精确存在）
+	if err := db.Create(&models.PlannedLink{
+		PlanFileID:  planID,
+		ADeviceName: "Core1",
+		AMgmtIP:     "10.0.0.1",
+		AIf:         "GE1/0/2",
+		BDeviceName: "Agg1",
+		BMgmtIP:     "10.0.0.2",
+		BIf:         "GE1/0/2",
+		NormAIf:     "GE1/0/2",
+		NormBIf:     "GE1/0/2",
+	}).Error; err != nil {
+		t.Fatalf("create planned link 2 failed: %v", err)
+	}
+
+	for _, dev := range []taskexec.TaskRunDevice{
+		{TaskRunID: "run-2p", DeviceIP: "10.0.0.1", MgmtIP: "10.0.0.1", Hostname: "Core1", NormalizedName: "CORE1", Status: "success"},
+		{TaskRunID: "run-2p", DeviceIP: "10.0.0.2", MgmtIP: "10.0.0.2", Hostname: "Agg1", NormalizedName: "AGG1", Status: "success"},
+	} {
+		if err := db.Create(&dev).Error; err != nil {
+			t.Fatalf("create device failed: %v", err)
+		}
+	}
+
+	// 实际拓扑仅有 GE1/0/2 <-> GE1/0/2
+	if err := db.Create(&taskexec.TaskTopologyEdge{
+		ID:        "edge-ge2",
+		TaskRunID: "run-2p",
+		ADeviceID: "10.0.0.1",
+		AIf:       "GE1/0/2",
+		BDeviceID: "10.0.0.2",
+		BIf:       "GE1/0/2",
+		EdgeType:  "physical",
+		Status:    "confirmed",
+	}).Error; err != nil {
+		t.Fatalf("create edge failed: %v", err)
+	}
+
+	svc := NewService(db)
+	res, err := svc.CompareByRunID("run-2p", planID)
+	if err != nil {
+		t.Fatalf("CompareByRunID failed: %v", err)
+	}
+	if res.Matched != 1 {
+		t.Fatalf("expected Matched=1, got %d", res.Matched)
+	}
+	if len(res.MissingLinks) != 1 {
+		t.Fatalf("expected 1 missing_link, got %d (inconsistent=%d, unexpected=%d)", len(res.MissingLinks), len(res.InconsistentItems), len(res.UnexpectedLinks))
+	}
+	if len(res.InconsistentItems) != 0 || len(res.UnexpectedLinks) != 0 {
+		t.Fatalf("expected 0 inconsistent & 0 unexpected, got inconsistent=%d unexpected=%d", len(res.InconsistentItems), len(res.UnexpectedLinks))
+	}
+}
+
+func TestExportDiffReportCSV_FormulaInjectionNeutralized(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db failed: %v", err)
+	}
+	if err := db.AutoMigrate(&models.DiffReport{}, &models.DiffItem{}); err != nil {
+		t.Fatalf("migrate failed: %v", err)
+	}
+
+	report := models.DiffReport{ID: "rep_csv_inj", TaskID: "t1", PlanFileID: "1", MissingLinks: 1}
+	if err := db.Create(&report).Error; err != nil {
+		t.Fatalf("create report failed: %v", err)
+	}
+	if err := db.Create(&models.DiffItem{
+		ReportID:    report.ID,
+		DiffType:    "missing_link",
+		ADeviceName: "+1+1",
+		AIf:         "-2+3",
+		BDeviceName: "@SUM(1,2)",
+		BIf:         "GE0/0/1",
+		ExpectedIf:  "\t=1+1",
+		Reason:      "=CMD|' /C calc'!A0",
+	}).Error; err != nil {
+		t.Fatalf("create item failed: %v", err)
+	}
+
+	targetPath := filepath.Join(t.TempDir(), "diff.csv")
+	svc := NewService(db)
+	outPath, err := svc.ExportDiffReport(report.ID, "csv", targetPath)
+	if err != nil {
+		t.Fatalf("export csv failed: %v", err)
+	}
+
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read csv failed: %v", err)
+	}
+	text := strings.TrimPrefix(string(data), "\xEF\xBB\xBF")
+	rows, err := csv.NewReader(strings.NewReader(text)).ReadAll()
+	if err != nil {
+		t.Fatalf("parse csv failed: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 csv rows, got %d", len(rows))
+	}
+	row := rows[1]
+	// 列序: 差异类型(0), 源设备IP(1), 源接口(2), 目的设备IP(3), 目的接口(4), 预期接口(5), 实际接口(6), 原因说明(7)
+	for _, idx := range []int{1, 2, 3, 5, 7} {
+		if !strings.HasPrefix(row[idx], "'") {
+			t.Errorf("col %d (%q) should be neutralized with leading single quote", idx, row[idx])
+		}
 	}
 }

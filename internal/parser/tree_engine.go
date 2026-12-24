@@ -158,6 +158,14 @@ func CompileTreeRules(rules []TreeRule) ([]*CompiledTreeRule, []*CompiledTreeRul
 			return nil, nil, err
 		}
 	}
+	// 检查不与任何根规则连通的孤立环路（如 Root + A<->B）
+	for _, r := range compiledList {
+		if visited[r.ParseItem] == 0 {
+			if err := checkCycle(r); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
 
 	// 3. 子节点按 Order 排序
 	var sortChildren func(r *CompiledTreeRule)
@@ -201,6 +209,10 @@ func markPathNodes(ruleMap map[string]*CompiledTreeRule) {
 	}
 }
 
+// leadingInlineFlagsRe 匹配 RE2 开头的纯内联修饰符组，如 (?i)、(?mi)、(?-s)，
+// 不匹配非捕获组 (?:...)、命名捕获组 (?P<name>...) 或局部作用域修饰组 (?i:...)。
+var leadingInlineFlagsRe = regexp.MustCompile(`^\(\?[imsU-]+\)`)
+
 // BuildRegexWithFlags 拼接内联正则修饰符 (?mi)。
 // 导出供其他包（如 ui 解析模板调试）复用，避免同一语义在不同包中重复实现与漂移。
 func BuildRegexWithFlags(pattern, flags string) string {
@@ -216,7 +228,7 @@ func BuildRegexWithFlags(pattern, flags string) string {
 			}
 		}
 	}
-	if validFlags != "" && !strings.HasPrefix(pattern, "(?") {
+	if validFlags != "" && !leadingInlineFlagsRe.MatchString(pattern) {
 		return "(?" + validFlags + ")" + pattern
 	}
 	return pattern

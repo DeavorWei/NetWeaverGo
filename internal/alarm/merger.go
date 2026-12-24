@@ -84,14 +84,22 @@ func (m *AlarmMerger) mergeDeviceRecords(deviceIP string, records []models.Alarm
 		return nil
 	}
 
-	// 1. 按发生时间排序
-	sortedRecords := make([]models.AlarmRecord, len(records))
-	copy(sortedRecords, records)
-	sort.Slice(sortedRecords, func(i, j int) bool {
-		return sortedRecords[i].OccurredAt.Before(sortedRecords[j].OccurredAt)
+	// 1. 拆分零值 OccurredAt 与有效时间记录，避免零值时间戳污染时间窗起点 bucketStart
+	var untimedRecords []models.AlarmRecord
+	var timedRecords []models.AlarmRecord
+	for _, rec := range records {
+		if rec.OccurredAt.IsZero() {
+			untimedRecords = append(untimedRecords, rec)
+		} else {
+			timedRecords = append(timedRecords, rec)
+		}
+	}
+
+	sort.SliceStable(timedRecords, func(i, j int) bool {
+		return timedRecords[i].OccurredAt.Before(timedRecords[j].OccurredAt)
 	})
 
-	// 2. 根据 TimeWindow 切片分桶
+	// 2. 根据 TimeWindow 对有效时间记录切片分桶
 	window := m.config.TimeWindow
 	if window <= 0 {
 		window = 10 * time.Minute
@@ -101,7 +109,7 @@ func (m *AlarmMerger) mergeDeviceRecords(deviceIP string, records []models.Alarm
 	var currentBucket []models.AlarmRecord
 	var bucketStart time.Time
 
-	for _, rec := range sortedRecords {
+	for _, rec := range timedRecords {
 		if len(currentBucket) == 0 {
 			currentBucket = append(currentBucket, rec)
 			bucketStart = rec.OccurredAt
@@ -109,7 +117,7 @@ func (m *AlarmMerger) mergeDeviceRecords(deviceIP string, records []models.Alarm
 		}
 
 		// 若当前记录与当前桶起始时间之差超过时间窗口，则开启新桶
-		if !rec.OccurredAt.IsZero() && !bucketStart.IsZero() && rec.OccurredAt.Sub(bucketStart) > window {
+		if rec.OccurredAt.Sub(bucketStart) > window {
 			buckets = append(buckets, currentBucket)
 			currentBucket = []models.AlarmRecord{rec}
 			bucketStart = rec.OccurredAt
@@ -119,6 +127,9 @@ func (m *AlarmMerger) mergeDeviceRecords(deviceIP string, records []models.Alarm
 	}
 	if len(currentBucket) > 0 {
 		buckets = append(buckets, currentBucket)
+	}
+	if len(untimedRecords) > 0 {
+		buckets = append(buckets, untimedRecords)
 	}
 
 	// 3. 逐桶执行规则归并
@@ -136,75 +147,81 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 		return nil
 	}
 
-	// 记录哪些告警已被归并
-	mergedIDs := make(map[uint]bool)
+	// 使用切片索引追踪已归并记录，避免未入库告警 (ID == 0) 互相冲突导致丢失
+	merged := make([]bool, len(records))
 	var result []models.MergedPhenomenon
 	runID := records[0].RunID
 	family := records[0].Family
 
-	// 分类桶
-	var powerAlarms, fanAlarms, tempAlarms, opticalAlarms, routingAlarms, resAlarms []models.AlarmRecord
+	// 分类桶（存 records 下标）
+	var powerIdxs, fanIdxs, tempIdxs, opticalIdxs, routingIdxs, resIdxs []int
 
-	for _, r := range records {
+	for i, r := range records {
 		cat := strings.ToLower(r.Category)
 		name := strings.ToUpper(r.AlarmName)
 		switch {
 		case cat == "power" || strings.Contains(name, "POWER") || strings.Contains(name, "PWR") || strings.Contains(name, "POE"):
-			powerAlarms = append(powerAlarms, r)
+			powerIdxs = append(powerIdxs, i)
 		case cat == "fan" || strings.Contains(name, "FAN"):
-			fanAlarms = append(fanAlarms, r)
+			fanIdxs = append(fanIdxs, i)
 		case strings.Contains(name, "TEMP"):
-			tempAlarms = append(tempAlarms, r)
+			tempIdxs = append(tempIdxs, i)
 		case cat == "interface" || strings.Contains(name, "OPTICAL") || strings.Contains(name, "IF_") || strings.Contains(name, "LINK"):
-			opticalAlarms = append(opticalAlarms, r)
+			opticalIdxs = append(opticalIdxs, i)
 		case cat == "routing" || strings.Contains(name, "BGP") || strings.Contains(name, "OSPF"):
-			routingAlarms = append(routingAlarms, r)
+			routingIdxs = append(routingIdxs, i)
 		case cat == "resource" || strings.Contains(name, "CPU") || strings.Contains(name, "MEM") || strings.Contains(name, "SESSION"):
-			resAlarms = append(resAlarms, r)
+			resIdxs = append(resIdxs, i)
 		}
 	}
 
 	// ===== 规则 A：物理光路/接口故障引发路由邻居中断（衍生抑制与根因锁定） =====
-	if len(opticalAlarms) > 0 && len(routingAlarms) > 0 {
+	if len(opticalIdxs) > 0 && len(routingIdxs) > 0 {
 		var combinedIDs []uint
-		for _, a := range opticalAlarms {
-			combinedIDs = append(combinedIDs, a.ID)
-			mergedIDs[a.ID] = true
+		for _, idx := range opticalIdxs {
+			if !merged[idx] {
+				combinedIDs = append(combinedIDs, records[idx].ID)
+				merged[idx] = true
+			}
 		}
-		for _, a := range routingAlarms {
-			combinedIDs = append(combinedIDs, a.ID)
-			mergedIDs[a.ID] = true
+		for _, idx := range routingIdxs {
+			if !merged[idx] {
+				combinedIDs = append(combinedIDs, records[idx].ID)
+				merged[idx] = true
+			}
 		}
 
-		result = append(result, models.MergedPhenomenon{
-			RunID:       runID,
-			DeviceIP:    deviceIP,
-			Family:      family,
-			Title:       fmt.Sprintf("物理链路/光模块故障引发路由邻居中断 (聚合 %d 条告警)", len(combinedIDs)),
-			Severity:    "critical",
-			Category:    "routing_infrastructure",
-			RootCause:   "根因定位为底层物理接口/光链路异常断开，直接导致上层 BGP/OSPF 协议邻居超时断连（属于级联衍生告警）",
-			Advice:      "优先排查本端与对端物理光路收发光功率及光模块连接，物理链路恢复后协议邻居将自动协商重建",
-			ImpactScope: "该节点承载的业务路由转发中断，可能触发全网路由重新收敛或流量旁路",
-			RecordCount: len(combinedIDs),
-			RecordIDs:   combinedIDs,
-			CreatedAt:   time.Now(),
-		})
+		if len(combinedIDs) > 0 {
+			result = append(result, models.MergedPhenomenon{
+				RunID:       runID,
+				DeviceIP:    deviceIP,
+				Family:      family,
+				Title:       fmt.Sprintf("物理链路/光模块故障引发路由邻居中断 (聚合 %d 条告警)", len(combinedIDs)),
+				Severity:    "critical",
+				Category:    "routing_infrastructure",
+				RootCause:   "根因定位为底层物理接口/光链路异常断开，直接导致上层 BGP/OSPF 协议邻居超时断连（属于级联衍生告警）",
+				Advice:      "优先排查本端与对端物理光路收发光功率及光模块连接，物理链路恢复后协议邻居将自动协商重建",
+				ImpactScope: "该节点承载的业务路由转发中断，可能触发全网路由重新收敛或流量旁路",
+				RecordCount: len(combinedIDs),
+				RecordIDs:   combinedIDs,
+				CreatedAt:   time.Now(),
+			})
+		}
 	}
 
 	// ===== 规则 B：风道散热与温度耦合告警 =====
-	if (len(fanAlarms) > 0 && len(tempAlarms) > 0) || len(fanAlarms) >= 2 {
+	if (len(fanIdxs) > 0 && len(tempIdxs) > 0) || len(fanIdxs) >= 2 {
 		var fanTempIDs []uint
-		for _, a := range fanAlarms {
-			if !mergedIDs[a.ID] {
-				fanTempIDs = append(fanTempIDs, a.ID)
-				mergedIDs[a.ID] = true
+		for _, idx := range fanIdxs {
+			if !merged[idx] {
+				fanTempIDs = append(fanTempIDs, records[idx].ID)
+				merged[idx] = true
 			}
 		}
-		for _, a := range tempAlarms {
-			if !mergedIDs[a.ID] {
-				fanTempIDs = append(fanTempIDs, a.ID)
-				mergedIDs[a.ID] = true
+		for _, idx := range tempIdxs {
+			if !merged[idx] {
+				fanTempIDs = append(fanTempIDs, records[idx].ID)
+				merged[idx] = true
 			}
 		}
 
@@ -227,17 +244,17 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 	}
 
 	// ===== 规则 C：电源供电系统冗余失效或全面故障 =====
-	unmergedPower := make([]models.AlarmRecord, 0)
-	for _, a := range powerAlarms {
-		if !mergedIDs[a.ID] {
-			unmergedPower = append(unmergedPower, a)
+	unmergedPowerIdxs := make([]int, 0, len(powerIdxs))
+	for _, idx := range powerIdxs {
+		if !merged[idx] {
+			unmergedPowerIdxs = append(unmergedPowerIdxs, idx)
 		}
 	}
-	if len(unmergedPower) >= 2 {
+	if len(unmergedPowerIdxs) >= 2 {
 		var pwrIDs []uint
-		for _, a := range unmergedPower {
-			pwrIDs = append(pwrIDs, a.ID)
-			mergedIDs[a.ID] = true
+		for _, idx := range unmergedPowerIdxs {
+			pwrIDs = append(pwrIDs, records[idx].ID)
+			merged[idx] = true
 		}
 		result = append(result, models.MergedPhenomenon{
 			RunID:       runID,
@@ -253,9 +270,10 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 			RecordIDs:   pwrIDs,
 			CreatedAt:   time.Now(),
 		})
-	} else if len(unmergedPower) == 1 {
-		p := unmergedPower[0]
-		mergedIDs[p.ID] = true
+	} else if len(unmergedPowerIdxs) == 1 {
+		idx := unmergedPowerIdxs[0]
+		p := records[idx]
+		merged[idx] = true
 		result = append(result, models.MergedPhenomenon{
 			RunID:       runID,
 			DeviceIP:    deviceIP,
@@ -273,17 +291,17 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 	}
 
 	// ===== 规则 D：核心计算与内存双过载 =====
-	unmergedRes := make([]models.AlarmRecord, 0)
-	for _, a := range resAlarms {
-		if !mergedIDs[a.ID] {
-			unmergedRes = append(unmergedRes, a)
+	unmergedResIdxs := make([]int, 0, len(resIdxs))
+	for _, idx := range resIdxs {
+		if !merged[idx] {
+			unmergedResIdxs = append(unmergedResIdxs, idx)
 		}
 	}
-	if len(unmergedRes) >= 2 {
+	if len(unmergedResIdxs) >= 2 {
 		var resIDs []uint
-		for _, a := range unmergedRes {
-			resIDs = append(resIDs, a.ID)
-			mergedIDs[a.ID] = true
+		for _, idx := range unmergedResIdxs {
+			resIDs = append(resIDs, records[idx].ID)
+			merged[idx] = true
 		}
 		result = append(result, models.MergedPhenomenon{
 			RunID:       runID,
@@ -302,11 +320,11 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 	}
 
 	// ===== 剩余独立未归并告警：逐条转化为独立现象 =====
-	for _, r := range records {
-		if mergedIDs[r.ID] {
+	for i, r := range records {
+		if merged[i] {
 			continue
 		}
-		mergedIDs[r.ID] = true
+		merged[i] = true
 		result = append(result, models.MergedPhenomenon{
 			RunID:       runID,
 			DeviceIP:    deviceIP,

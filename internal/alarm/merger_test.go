@@ -221,3 +221,76 @@ func TestAlarmMerger_TimeWindowBucketing(t *testing.T) {
 		t.Fatalf("expected 2 separate phenomena due to time window, got %d", len(phenomena))
 	}
 }
+
+func TestAlarmMerger_ZeroIDRecordsNotLost(t *testing.T) {
+	merger := NewAlarmMerger()
+	now := time.Now()
+
+	// 4 条未入库告警 (ID == 0)：2 条无关独立告警 + 2 条双电源告警
+	records := []models.AlarmRecord{
+		{ID: 0, RunID: "run-z", DeviceIP: "10.0.0.1", Family: "CE", AlarmName: "CE_POWER_FAIL_1", Severity: "major", Category: "power", Summary: "Power 1 fail", OccurredAt: now},
+		{ID: 0, RunID: "run-z", DeviceIP: "10.0.0.1", Family: "CE", AlarmName: "CE_POWER_FAIL_2", Severity: "major", Category: "power", Summary: "Power 2 fail", OccurredAt: now.Add(time.Second)},
+		{ID: 0, RunID: "run-z", DeviceIP: "10.0.0.1", Family: "CE", AlarmName: "MISC_ALARM_A", Severity: "minor", Category: "system", Summary: "Misc A", OccurredAt: now.Add(2 * time.Second)},
+		{ID: 0, RunID: "run-z", DeviceIP: "10.0.0.1", Family: "CE", AlarmName: "MISC_ALARM_B", Severity: "minor", Category: "system", Summary: "Misc B", OccurredAt: now.Add(3 * time.Second)},
+	}
+
+	phenomena := merger.Merge(records)
+	// 期望：1 个双电源聚合现象 (RecordCount=2) + 2 个独立现象 = 3 个现象，总计覆盖 4 条告警
+	if len(phenomena) != 3 {
+		t.Fatalf("expected 3 phenomena for ID==0 records, got %d: %+v", len(phenomena), phenomena)
+	}
+	totalRecords := 0
+	for _, p := range phenomena {
+		totalRecords += p.RecordCount
+	}
+	if totalRecords != 4 {
+		t.Fatalf("expected all 4 records accounted for, got %d", totalRecords)
+	}
+}
+
+func TestAlarmMerger_ZeroOccurredAtDoesNotBreakWindow(t *testing.T) {
+	merger := NewAlarmMerger(MergerConfig{TimeWindow: 10 * time.Minute})
+	baseTime := time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC)
+
+	records := []models.AlarmRecord{
+		{
+			ID:        1,
+			RunID:     "run-zero-ts",
+			DeviceIP:  "10.0.0.1",
+			Family:    "CE",
+			AlarmName: "MISC_NO_TIME",
+			Severity:  "minor",
+			Category:  "system",
+			Summary:   "Untimed alarm",
+			// OccurredAt 为零值
+		},
+		{
+			ID:         2,
+			RunID:      "run-zero-ts",
+			DeviceIP:   "10.0.0.1",
+			Family:     "CE",
+			AlarmName:  "CE_OPTICAL_LOS",
+			Severity:   "major",
+			Category:   "interface",
+			Summary:    "10:00 optical",
+			OccurredAt: baseTime,
+		},
+		{
+			ID:         3,
+			RunID:      "run-zero-ts",
+			DeviceIP:   "10.0.0.1",
+			Family:     "CE",
+			AlarmName:  "CE_BGP_PEER_DOWN",
+			Severity:   "critical",
+			Category:   "routing",
+			Summary:    "12:00 bgp",
+			OccurredAt: baseTime.Add(2 * time.Hour),
+		},
+	}
+
+	phenomena := merger.Merge(records)
+	// 零值时间记录不得破坏 10:00 与 12:00 的时间窗切分，应产出 3 个独立现象而非将光口与 2 小时后的 BGP 误合并
+	if len(phenomena) != 3 {
+		t.Fatalf("expected 3 separate phenomena, got %d: %+v", len(phenomena), phenomena)
+	}
+}

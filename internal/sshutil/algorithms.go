@@ -163,10 +163,10 @@ func logSSHHandshakeError(ip string, err error, sshConfig *ssh.ClientConfig, cfg
 	logger.Error("SSH", ip, "  - 认证方法: [password keyboard-interactive]")
 }
 
-// applyAlgorithmConfig 应用 SSH 算法配置到 ssh.ClientConfig
-// 如果提供了自定义算法配置，使用自定义配置；否则使用内置的兼容性配置
+// applyAlgorithmConfig 应用 SSH 算法配置到 ssh.ClientConfig。
+// 安全基线（P1-2）：未显式指定或 custom 模式未填写的算法维度一律回退到 SecurePreset（现代安全算法），
+// 仅在显式选择 compatible 预设或用户在 custom 模式下显式勾选时才启用 RC4/3DES/DH1-SHA1/DSA 等 legacy 弱算法。
 func applyAlgorithmConfig(sshConfig *ssh.ClientConfig, algoSettings *models.SSHAlgorithmSettings) {
-	// 获取有效的算法配置
 	var ciphers, keyExchanges, macs, hostKeyAlgorithms []string
 
 	logger.Debug("SSH", "-", "applyAlgorithmConfig 被调用, algoSettings=%v", algoSettings != nil)
@@ -179,118 +179,30 @@ func applyAlgorithmConfig(sshConfig *ssh.ClientConfig, algoSettings *models.SSHA
 		logger.Debug("SSH", "-", "    - MACs(%d): %v", len(macs), macs)
 		logger.Debug("SSH", "-", "    - HostKeyAlgorithms(%d): %v", len(hostKeyAlgorithms), hostKeyAlgorithms)
 	} else {
-		logger.Debug("SSH", "-", "  algoSettings 为 nil，将使用内置默认配置")
+		logger.Debug("SSH", "-", "  algoSettings 为 nil，将使用内置安全默认配置 (SecurePreset)")
 	}
 
-	// 如果有配置，使用配置的算法；否则使用内置默认（兼容性）配置
 	if len(ciphers) > 0 {
-		logger.Debug("SSH", "-", "  使用返回的 Ciphers 配置(%d个)", len(ciphers))
-		sshConfig.Config.Ciphers = ciphers
+		sshConfig.Config.Ciphers = append([]string(nil), ciphers...)
 	} else {
-		logger.Debug("SSH", "-", "  使用内置默认 Ciphers 配置")
-		// 使用内置的兼容性配置
-		sshConfig.Config.Ciphers = []string{
-			// 1. 官方推荐的最安全的现代算法（AEAD）
-			ssh.CipherAES128GCM,
-			ssh.CipherAES256GCM,
-			ssh.CipherChaCha20Poly1305,
-
-			// 2. 安全的传统对称加密算法（CTR 模式）
-			ssh.CipherAES128CTR,
-			ssh.CipherAES192CTR,
-			ssh.CipherAES256CTR,
-
-			// 3. 为了兼容老旧网络设备添加的不安全算法（CBC 模式及 RC4）
-			ssh.InsecureCipherAES128CBC,
-			"aes192-cbc", // golang.org/x/crypto/ssh 默认未公开此常量
-			"aes256-cbc",
-			ssh.InsecureCipherTripleDESCBC,
-			ssh.InsecureCipherRC4,
-			ssh.InsecureCipherRC4128,
-			ssh.InsecureCipherRC4256,
-		}
+		sshConfig.Config.Ciphers = append([]string(nil), SecurePreset.Ciphers...)
 	}
 
 	if len(keyExchanges) > 0 {
-		logger.Debug("SSH", "-", "  使用返回的 KeyExchanges 配置(%d个)", len(keyExchanges))
-		sshConfig.Config.KeyExchanges = keyExchanges
+		sshConfig.Config.KeyExchanges = append([]string(nil), keyExchanges...)
 	} else {
-		logger.Debug("SSH", "-", "  使用内置默认 KeyExchanges 配置")
-		sshConfig.Config.KeyExchanges = []string{
-			// 1. 官方推荐的最安全的现代算法（包含抗量子和椭圆曲线）
-			ssh.KeyExchangeMLKEM768X25519,
-			ssh.KeyExchangeCurve25519,
-			ssh.KeyExchangeECDHP256,
-			ssh.KeyExchangeECDHP384,
-			ssh.KeyExchangeECDHP521,
-
-			// 2. 安全的传统 DH 算法
-			ssh.KeyExchangeDH14SHA256,
-			ssh.KeyExchangeDH16SHA512,
-			ssh.KeyExchangeDHGEXSHA256,
-
-			// 3. 为了兼容老旧网络设备（如旧 Cisco/H3C）添加的不安全算法
-			ssh.InsecureKeyExchangeDH14SHA1,  // 官方默认包含了这个
-			ssh.InsecureKeyExchangeDH1SHA1,   // diffie-hellman-group1-sha1
-			ssh.InsecureKeyExchangeDHGEXSHA1, // diffie-hellman-group-exchange-sha1
-		}
+		sshConfig.Config.KeyExchanges = append([]string(nil), SecurePreset.KeyExchanges...)
 	}
 
 	if len(macs) > 0 {
-		logger.Debug("SSH", "-", "  使用返回的 MACs 配置(%d个)", len(macs))
-		sshConfig.Config.MACs = macs
+		sshConfig.Config.MACs = append([]string(nil), macs...)
 	} else {
-		logger.Debug("SSH", "-", "  使用内置默认 MACs 配置")
-		sshConfig.Config.MACs = []string{
-			// 1. 官方推荐的最安全的现代算法（AEAD 模式不需要 MAC，但以防万一也可配置）
-			ssh.HMACSHA256ETM,
-			ssh.HMACSHA512ETM,
-
-			// 2. 安全的传统哈希算法
-			ssh.HMACSHA256,
-			ssh.HMACSHA512,
-
-			// 3. 为了兼容老旧网络设备添加的不安全算法（SHA1）
-			ssh.HMACSHA1,
-			ssh.InsecureHMACSHA196,
-		}
+		sshConfig.Config.MACs = append([]string(nil), SecurePreset.MACs...)
 	}
 
 	if len(hostKeyAlgorithms) > 0 {
-		logger.Debug("SSH", "-", "  使用返回的 HostKeyAlgorithms 配置(%d个)", len(hostKeyAlgorithms))
-		sshConfig.HostKeyAlgorithms = hostKeyAlgorithms
+		sshConfig.HostKeyAlgorithms = append([]string(nil), hostKeyAlgorithms...)
 	} else {
-		logger.Debug("SSH", "-", "  使用内置默认 HostKeyAlgorithms 配置")
-		sshConfig.HostKeyAlgorithms = []string{
-			// 1. 官方推荐的最安全的现代算法（椭圆曲线和 ED25519）
-			ssh.KeyAlgoED25519,
-			ssh.KeyAlgoECDSA256,
-			ssh.KeyAlgoECDSA384,
-			ssh.KeyAlgoECDSA521,
-
-			// 2. 基于硬件安全密钥 (SK, FIDO2/U2F) 的现代算法
-			ssh.KeyAlgoSKED25519,
-			ssh.KeyAlgoSKECDSA256,
-
-			// 3. 基于 OpenSSH 证书签发的现代/传统算法
-			ssh.CertAlgoED25519v01,
-			ssh.CertAlgoECDSA256v01,
-			ssh.CertAlgoECDSA384v01,
-			ssh.CertAlgoECDSA521v01,
-			ssh.CertAlgoSKED25519v01,
-			ssh.CertAlgoSKECDSA256v01,
-			ssh.CertAlgoRSASHA512v01,
-			ssh.CertAlgoRSASHA256v01,
-			ssh.CertAlgoRSAv01,
-
-			// 4. 安全的传统 RSA 算法（使用 SHA2）
-			ssh.KeyAlgoRSASHA512,
-			ssh.KeyAlgoRSASHA256,
-
-			// 5. 为了兼容老旧网络设备添加的不安全算法或弃用证书（SHA1 和 DSS）
-			ssh.KeyAlgoRSA,
-			ssh.InsecureKeyAlgoDSA,
-			ssh.InsecureCertAlgoDSAv01,
-		}
+		sshConfig.HostKeyAlgorithms = append([]string(nil), SecurePreset.HostKeyAlgorithms...)
 	}
 }

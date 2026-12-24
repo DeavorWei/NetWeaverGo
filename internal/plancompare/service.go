@@ -190,21 +190,23 @@ func (s *Service) CompareByRunID(runID string, planID string) (*models.CompareRe
 	}
 
 	actualRefs := make([]edgeRef, 0, len(edges))
-	actualByKey := make(map[string][]edgeRef)
-	actualByPair := make(map[string][]edgeRef)
+	actualByKeyIdx := make(map[string][]int)
+	actualByPairIdx := make(map[string][]int)
 	for _, e := range edges {
 		ref, ok := buildEdgeRef(e)
 		if !ok {
 			continue
 		}
+		idx := len(actualRefs)
 		actualRefs = append(actualRefs, ref)
-		actualByKey[ref.EdgeKey] = append(actualByKey[ref.EdgeKey], ref)
-		actualByPair[ref.PairKey] = append(actualByPair[ref.PairKey], ref)
+		actualByKeyIdx[ref.EdgeKey] = append(actualByKeyIdx[ref.EdgeKey], idx)
+		actualByPairIdx[ref.PairKey] = append(actualByPairIdx[ref.PairKey], idx)
 	}
 
 	reportID := "diff_" + uuid.NewString()
 	matched := 0
-	usedActualKeys := make(map[string]struct{})
+	usedActual := make([]bool, len(actualRefs))
+	matchedPlan := make([]bool, len(plannedRefs))
 	var missing []models.DiffItem
 	var inconsistent []models.DiffItem
 	var unexpected []models.DiffItem
@@ -212,44 +214,52 @@ func (s *Service) CompareByRunID(runID string, planID string) (*models.CompareRe
 	// 用于追踪同一设备对已消费的边，用于处理多链路场景
 	pairConsumedCount := make(map[string]int)
 
-	for _, p := range plannedRefs {
-		if refs := actualByKey[p.EdgeKey]; len(refs) > 0 {
-			matched++
-			usedActualKeys[p.EdgeKey] = struct{}{}
-			pairConsumedCount[p.PairKey]++
+	// 第一趟：先完成全部精确 EdgeKey 匹配，按实际边索引标记已消费
+	for i, p := range plannedRefs {
+		for _, actualIdx := range actualByKeyIdx[p.EdgeKey] {
+			if !usedActual[actualIdx] {
+				usedActual[actualIdx] = true
+				matchedPlan[i] = true
+				matched++
+				pairConsumedCount[p.PairKey]++
+				break
+			}
+		}
+	}
+
+	// 第二趟：仅对未精确匹配的规划链路做设备对模糊匹配，杜绝同一实际边被双重消费掩盖 missing_link
+	for i, p := range plannedRefs {
+		if matchedPlan[i] {
 			continue
 		}
 
-		if refs := actualByPair[p.PairKey]; len(refs) > 0 {
-			// 寻找第一个未消费的边进行匹配
-			var matchedRef *edgeRef
-			for i := range refs {
-				if _, used := usedActualKeys[refs[i].EdgeKey]; !used {
-					matchedRef = &refs[i]
-					usedActualKeys[refs[i].EdgeKey] = struct{}{}
-					pairConsumedCount[p.PairKey]++
-					break
-				}
+		var matchedRef *edgeRef
+		for _, actualIdx := range actualByPairIdx[p.PairKey] {
+			if !usedActual[actualIdx] {
+				usedActual[actualIdx] = true
+				matchedRef = &actualRefs[actualIdx]
+				pairConsumedCount[p.PairKey]++
+				break
 			}
+		}
 
-			if matchedRef != nil {
-				item := models.DiffItem{
-					ReportID:    reportID,
-					DiffType:    classifyPairMismatch(p, *matchedRef),
-					ADeviceName: p.Raw.ADeviceName,
-					AMgmtIP:     p.Raw.AMgmtIP,
-					AIf:         p.Raw.AIf,
-					BDeviceName: p.Raw.BDeviceName,
-					BMgmtIP:     p.Raw.BMgmtIP,
-					BIf:         p.Raw.BIf,
-					ExpectedIf:  fmt.Sprintf("%s <-> %s", p.NormAIf, p.NormBIf),
-					ActualIf:    fmt.Sprintf("%s <-> %s", matchedRef.AIf, matchedRef.BIf),
-					Reason:      "设备对存在，但接口或聚合口不一致",
-					Evidence:    []string{matchedRef.EdgeID},
-				}
-				inconsistent = append(inconsistent, item)
-				continue
+		if matchedRef != nil {
+			item := models.DiffItem{
+				ReportID:    reportID,
+				DiffType:    classifyPairMismatch(p, *matchedRef),
+				ADeviceName: p.Raw.ADeviceName,
+				AMgmtIP:     p.Raw.AMgmtIP,
+				AIf:         p.Raw.AIf,
+				BDeviceName: p.Raw.BDeviceName,
+				BMgmtIP:     p.Raw.BMgmtIP,
+				BIf:         p.Raw.BIf,
+				ExpectedIf:  fmt.Sprintf("%s <-> %s", p.NormAIf, p.NormBIf),
+				ActualIf:    fmt.Sprintf("%s <-> %s", matchedRef.AIf, matchedRef.BIf),
+				Reason:      "设备对存在，但接口或聚合口不一致",
+				Evidence:    []string{matchedRef.EdgeID},
 			}
+			inconsistent = append(inconsistent, item)
+			continue
 		}
 
 		reason := "未在实际拓扑中找到对应链路"
@@ -272,8 +282,8 @@ func (s *Service) CompareByRunID(runID string, planID string) (*models.CompareRe
 		})
 	}
 
-	for _, a := range actualRefs {
-		if _, ok := usedActualKeys[a.EdgeKey]; ok {
+	for i, a := range actualRefs {
+		if usedActual[i] {
 			continue
 		}
 
@@ -512,17 +522,37 @@ func formatIPForExport(ip, name string) string {
 	return val
 }
 
+// sanitizeCSVCell 中和电子表格公式注入（=, +, -, @ 及前导 Tab/CR）
+func sanitizeCSVCell(v string) string {
+	if v == "" {
+		return v
+	}
+	if v[0] == '\t' || v[0] == '\r' {
+		return "'" + v
+	}
+	trimmed := strings.TrimLeft(v, " \t\r\n")
+	if trimmed == "" {
+		return v
+	}
+	switch trimmed[0] {
+	case '=', '+', '-', '@':
+		return "'" + v
+	default:
+		return v
+	}
+}
+
 func writeItemsCSV(w *csv.Writer, items []models.DiffItem) {
 	for _, item := range items {
 		_ = w.Write([]string{
-			item.DiffType,
-			formatIPForExport(item.AMgmtIP, item.ADeviceName),
-			item.AIf,
-			formatIPForExport(item.BMgmtIP, item.BDeviceName),
-			item.BIf,
-			item.ExpectedIf,
-			item.ActualIf,
-			item.Reason,
+			sanitizeCSVCell(item.DiffType),
+			sanitizeCSVCell(formatIPForExport(item.AMgmtIP, item.ADeviceName)),
+			sanitizeCSVCell(item.AIf),
+			sanitizeCSVCell(formatIPForExport(item.BMgmtIP, item.BDeviceName)),
+			sanitizeCSVCell(item.BIf),
+			sanitizeCSVCell(item.ExpectedIf),
+			sanitizeCSVCell(item.ActualIf),
+			sanitizeCSVCell(item.Reason),
 		})
 	}
 }

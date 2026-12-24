@@ -92,6 +92,7 @@ func (e *TracertEngine) runRound(ctx context.Context, targetIP string, progress 
 	var wg sync.WaitGroup
 
 	// 启动并发探测（全量探测，不提前停止）
+launchLoop:
 	for ttl := 1; ttl <= maxHops; ttl++ {
 		// 检查取消（仅响应外部取消请求）
 		select {
@@ -105,7 +106,7 @@ func (e *TracertEngine) runRound(ctx context.Context, targetIP string, progress 
 					MinRtt: -1,
 				}
 			}
-			break
+			break launchLoop
 		default:
 		}
 
@@ -353,6 +354,11 @@ func (e *TracertEngine) probeHop(ctx context.Context, destIP net.IP, ttl int, op
 	}
 	conn := e.sockets[ttl-1]
 	e.socketsMu.RUnlock()
+	if conn == nil {
+		hop.Status = "error"
+		hop.ErrorMsg = "Socket未初始化"
+		return hop
+	}
 
 	seq := nextSeq()
 	id := icmpID()

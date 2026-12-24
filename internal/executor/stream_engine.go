@@ -70,6 +70,14 @@ func (e *StreamEngine) runID() string {
 	return e.executor.runID
 }
 
+// deviceIP 返回当前设备 IP（executor 未注入时返回空字符串，避免解引用 panic）
+func (e *StreamEngine) deviceIP() string {
+	if e.executor == nil {
+		return ""
+	}
+	return e.executor.IP
+}
+
 // NewStreamEngine 创建新的流处理引擎
 func NewStreamEngine(executor *DeviceExecutor, conn connutil.DeviceConnection, commands []string, width int) *StreamEngine {
 	var m *matcher.StreamMatcher
@@ -112,6 +120,12 @@ func (e *StreamEngine) SetErrorMatcher(m *matcher.StreamMatcher) {
 // mode=playbook 时消费整队列
 // mode=single 时只消费一条命令并返回单结果
 func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout time.Duration) ([]*CommandResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
 	if e.conn != nil {
 		// 初始化阶段可能设置过底层 TCP read deadline，这里统一清零，避免影响正式执行流。
 		_ = e.conn.SetReadDeadline(time.Time{})
@@ -152,7 +166,7 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 			buf := make([]byte, 4096)
 			for {
 				select {
-				case <-ctx.Done():
+				case <-runCtx.Done():
 					return
 				default:
 					// 使用非阻塞读取，避免在连接异常时长时间阻塞
@@ -193,6 +207,11 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 		}()
 
 		for {
+			select {
+			case <-runCtx.Done():
+				return
+			default:
+			}
 			n, err := outReader.Read(buf)
 			// 关键修复：立即复制数据，避免竞态条件
 			// 主线程稍后取数据时，buf 可能已被下一次读取覆盖
@@ -203,7 +222,7 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 			}
 			select {
 			case readCh <- readResult{data: data, err: err}:
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				return
 			}
 			if err != nil {
@@ -215,7 +234,7 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 	// 主事件循环
 	for {
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			// R-001 修复：强制设置 ReadDeadline 解除阻塞的 Read 调用
 			// 当 ctx 被取消时，底层 TCP 连接上的 Read 可能仍在阻塞，
 			// 设置一个已过期的 deadline 可以强制解除阻塞，让后台读取协程退出
@@ -223,10 +242,10 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 				_ = e.conn.SetReadDeadline(time.Now())
 			}
 			e.adapter.MarkFailed("上下文取消")
-			return e.adapter.Results(), ctx.Err()
+			return e.adapter.Results(), runCtx.Err()
 
 		case <-timer.C:
-			shouldContinue, err := e.handleReadTimeout(ctx, currentTimeout, timer)
+			shouldContinue, err := e.handleReadTimeout(runCtx, currentTimeout, timer)
 			if shouldContinue {
 				continue
 			}
@@ -261,7 +280,7 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 				chunk := string(data)
 				batch := e.processChunkBatch(chunk)
 
-				if err := e.executeBatch(batch, &currentTimeout, defaultTimeout, timer); err != nil {
+				if err := e.executeBatch(runCtx, batch, &currentTimeout, defaultTimeout, timer); err != nil {
 					e.adapter.MarkFailed(err.Error())
 					return e.adapter.Results(), err
 				}
@@ -294,12 +313,12 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 	}
 }
 
-func (e *StreamEngine) executeBatch(batch *TransitionBatch, currentTimeout *time.Duration, defaultTimeout time.Duration, timer *time.Timer) error {
+func (e *StreamEngine) executeBatch(ctx context.Context, batch *TransitionBatch, currentTimeout *time.Duration, defaultTimeout time.Duration, timer *time.Timer) error {
 	if batch == nil || batch.IsEmpty() {
 		return nil
 	}
 	for _, effect := range batch.Effects {
-		if err := e.executeSessionEffect(effect, currentTimeout, defaultTimeout, timer); err != nil {
+		if err := e.executeSessionEffect(ctx, effect, currentTimeout, defaultTimeout, timer); err != nil {
 			return err
 		}
 	}

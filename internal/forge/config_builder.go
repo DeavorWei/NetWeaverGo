@@ -1,6 +1,7 @@
 package forge
 
 import (
+	"errors"
 	"strings"
 )
 
@@ -40,18 +41,25 @@ func NewConfigBuilder() *ConfigBuilder {
 //  5. 使用 strings.NewReplacer 预编译所有替换对，单次遍历完成全部替换
 //  6. 返回构建结果
 func (b *ConfigBuilder) Build(req *BuildRequest) (*BuildResult, error) {
+	if req == nil {
+		return nil, errors.New("构建请求不能为空")
+	}
+
 	result := &BuildResult{
 		Blocks:   []string{},
 		Warnings: []string{},
 	}
 
-	// 1. 转换变量输入格式
-	variables := make([]Variable, len(req.Variables))
-	for i, v := range req.Variables {
-		variables[i] = Variable{
+	// 1. 转换变量输入格式（跳过空变量名，防止 strings.NewReplacer 字符间插值污染）
+	variables := make([]Variable, 0, len(req.Variables))
+	for _, v := range req.Variables {
+		if strings.TrimSpace(v.Name) == "" {
+			continue
+		}
+		variables = append(variables, Variable{
 			Name:        v.Name,
 			ValueString: v.ValueString,
-		}
+		})
 	}
 
 	// 2. 解析变量并展开语法糖
@@ -91,6 +99,9 @@ func (b *ConfigBuilder) Build(req *BuildRequest) (*BuildResult, error) {
 		// 为当前批次预编译所有变量替换对
 		replArgs := make([]string, 0, len(sortedVars)*2)
 		for _, v := range sortedVars {
+			if strings.TrimSpace(v.Name) == "" {
+				continue
+			}
 			valIndex := i
 			if valIndex >= len(v.Values) {
 				valIndex = len(v.Values) - 1
@@ -131,6 +142,10 @@ type ExpandResult struct {
 // ExpandValues 展开变量值（单独调用）
 // 用于前端实时预览展开结果
 func (b *ConfigBuilder) ExpandValues(req *ExpandRequest) (*ExpandResult, error) {
+	if req == nil {
+		return nil, errors.New("展开请求不能为空")
+	}
+
 	result := &ExpandResult{
 		Warnings: []string{},
 	}
@@ -177,6 +192,10 @@ type PreviewResult struct {
 
 // PreviewBlock 预览单个配置块
 func (b *ConfigBuilder) PreviewBlock(req *PreviewRequest) (*PreviewResult, error) {
+	if req == nil {
+		return nil, errors.New("预览请求不能为空")
+	}
+
 	block := req.Template
 
 	// 精确替换
@@ -188,7 +207,7 @@ func (b *ConfigBuilder) PreviewBlock(req *PreviewRequest) (*PreviewResult, error
 		valIndex = 0
 	}
 
-	if len(req.Values) > 0 {
+	if len(req.Values) > 0 && strings.TrimSpace(req.VariableName) != "" {
 		val := req.Values[valIndex]
 		block = strings.ReplaceAll(block, req.VariableName, val)
 	}

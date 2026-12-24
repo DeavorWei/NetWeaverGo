@@ -134,3 +134,76 @@ func TestVendorSanitizer_LoggerCascade(t *testing.T) {
 	assert.NotContains(t, sanitized, "$1a$X#K$819238129381928391823918239128391283")
 	assert.Contains(t, sanitized, "****")
 }
+
+func TestVendorSanitizer_MultiCaptureGroupAndPrefixRules(t *testing.T) {
+	vs := GetDefaultVendorSanitizer()
+
+	// 1. password MySecret123（ALU/NOKIA/ZTE 规则，之前捕获组 1 掩码了关键字而漏出密码）
+	maskedPwd := vs.Sanitize("ALU", "", "password MySecret123")
+	assert.NotContains(t, maskedPwd, "MySecret123")
+	assert.Equal(t, "password ****", maskedPwd)
+
+	maskedZTE := vs.Sanitize("ZTE", "", "password MySecret123")
+	assert.NotContains(t, maskedZTE, "MySecret123")
+	assert.Equal(t, "password ****", maskedZTE)
+
+	// 2. encrypted MySecret123（通用规则 + 多厂商规则，之前掩码了 encrypted 而漏出密码）
+	maskedEnc := vs.Sanitize("", "", "encrypted MySecret123")
+	assert.NotContains(t, maskedEnc, "MySecret123")
+	assert.Equal(t, "encrypted ****", maskedEnc)
+
+	// 3. H3C 可选修饰捕获组：super password(?: level \d+)? simple ([^\s]*) 不得掩码 level 修饰词而漏出密码
+	maskedH3C := vs.Sanitize("H3C", "display current-configuration", "super password level 3 simple H3CSecret99")
+	assert.NotContains(t, maskedH3C, "H3CSecret99")
+	assert.Contains(t, maskedH3C, "super password")
+	assert.Contains(t, maskedH3C, "****")
+	// 单独验证 H3C 规则本身只掩码密码而不掩码可选修饰组
+	h3cOnlyVS, err := NewVendorSanitizerFromBytes([]byte(`[{"category":"H3C","commands":[],"pattern":"super password(?: level \\d+)? simple ([^\\s]*)","replacement":"****","isRegex":true}]`))
+	require.NoError(t, err)
+	assert.Equal(t, "super password level 3 simple ****", h3cOnlyVS.Sanitize("H3C", "", "super password level 3 simple H3CSecret99"))
+	assert.Equal(t, "super password simple ****", h3cOnlyVS.Sanitize("H3C", "", "super password simple H3CSecret88"))
+
+	// 4. 多敏感捕获组：User:admin---Password:MyPass--- 必须同时掩码用户名与密码且保留关键字
+	headerLine := "header login information Welcome User:admin---Password:MyPass---"
+	maskedHeader := vs.Sanitize("DC", "display current-configuration", headerLine)
+	assert.NotContains(t, maskedHeader, "admin")
+	assert.NotContains(t, maskedHeader, "MyPass")
+	assert.Contains(t, maskedHeader, "User:****---Password:****---")
+
+	// 5. 防火墙 SNMPv3 双密钥捕获组：auth 与 priv 密钥均须掩码
+	fwLine := "snmp-agent usm-user v3 Testuser Testgroup authentication-mode sha AuthSecret99 privacy-mode aes128 PrivSecret88"
+	maskedFW := vs.Sanitize("Firewall", "display current-configuration", fwLine)
+	assert.NotContains(t, maskedFW, "AuthSecret99")
+	assert.NotContains(t, maskedFW, "PrivSecret88")
+	assert.Contains(t, maskedFW, "authentication-mode sha **** privacy-mode aes128 ****")
+}
+
+func TestLiteralPrefix_AlternationAndQuantifiers(t *testing.T) {
+	// 顶层 | 必须返回空串，避免漏筛后续分支
+	assert.Equal(t, "", literalPrefix(`password \S+|secret \S+`))
+	assert.Equal(t, "", literalPrefix(`(?i)foo|bar`))
+	assert.Equal(t, "", literalPrefix(`alpha|beta`))
+
+	// 括号内 | 属于非顶层，前导字面量仍可安全提取
+	assert.Equal(t, "super", literalPrefix(`super (?:password|secret) (\S+)`))
+
+	// 遇 ? / * / { 回退 1 字节，避免可选字符引发漏筛
+	assert.Equal(t, "passwo", literalPrefix(`passwor?d (\S+)`))
+	assert.Equal(t, "passwo", literalPrefix(`passwor*d (\S+)`))
+	assert.Equal(t, "passwo", literalPrefix(`passwor{0,1}d (\S+)`))
+	assert.Equal(t, "", literalPrefix(`abc? (\S+)`)) // 回退后仅剩 "ab"（<3）
+
+	// 端到端验证：自定义规则包含顶层 | 与 ? 量词时均不得漏脱敏
+	rulesJSON := `[
+		{"category":"","commands":[],"pattern":"alpha (\\S+)|beta (\\S+)","replacement":"****","isRegex":true},
+		{"category":"","commands":[],"pattern":"passwor?d (\\S+)","replacement":"****","isRegex":true}
+	]`
+	customVS, err := NewVendorSanitizerFromBytes([]byte(rulesJSON))
+	require.NoError(t, err)
+
+	resAlt := customVS.Sanitize("", "", "beta SecretBeta123")
+	assert.Equal(t, "beta ****", resAlt)
+
+	resOpt := customVS.Sanitize("", "", "passwod SecretOpt123")
+	assert.Equal(t, "passwod ****", resOpt)
+}

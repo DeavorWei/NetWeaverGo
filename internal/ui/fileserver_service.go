@@ -19,12 +19,13 @@ import (
 
 // FileServerService 文件服务器管理服务
 type FileServerService struct {
-	wailsApp   *application.App
-	publisher  *deskEvents.BatchPublisher
-	manager    *fileserver.ServerManager
-	db         *gorm.DB
-	startingMu sync.Mutex
-	starting   map[string]bool
+	wailsApp    *application.App
+	publisherMu sync.Mutex
+	publisher   *deskEvents.BatchPublisher
+	manager     *fileserver.ServerManager
+	db          *gorm.DB
+	startingMu  sync.Mutex
+	starting    map[string]bool
 }
 
 // NewFileServerService 创建文件服务器服务实例
@@ -41,32 +42,46 @@ func NewFileServerService(db *gorm.DB) *FileServerService {
 func (s *FileServerService) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
 	logger.Debug("FileServerService", "-", "ServiceStartup 被调用")
 	s.wailsApp = application.Get()
-	s.publisher = deskEvents.NewBatchPublisher(func(topic string, payload any) {
+	pub := deskEvents.NewBatchPublisher(func(topic string, payload any) {
 		if s.wailsApp != nil && s.wailsApp.Event != nil {
 			s.wailsApp.Event.Emit(topic, payload)
 		}
 	})
-	s.manager.SetLogPublisher(eventport.FuncPublisher(func(topic string, payload any) {
-		if logEvent, ok := payload.(fileserver.LogEvent); ok && s.publisher != nil {
-			s.publisher.PublishFileServerLog(logEvent)
-		}
-		if s.wailsApp == nil || s.wailsApp.Event == nil {
-			logger.Warn("FileServer", "-", "Wails app 未设置，无法发送前端事件")
+	s.publisherMu.Lock()
+	s.publisher = pub
+	s.publisherMu.Unlock()
+
+	s.manager.SetLogPublisher(eventport.FuncPublisher(func(_ string, payload any) {
+		logEvent, ok := payload.(fileserver.LogEvent)
+		if !ok {
 			return
 		}
-		s.wailsApp.Event.Emit(topic, payload)
+		s.publisherMu.Lock()
+		p := s.publisher
+		s.publisherMu.Unlock()
+		if p != nil {
+			p.PublishFileServerLog(logEvent)
+		}
 	}))
 	logger.Info("FileServerService", "-", "文件服务器服务已启动")
 	return nil
 }
 
-// ServiceShutdown 关闭批量发布器，确保退出前刷出积压日志。
+// ServiceShutdown 先停止所有运行中的文件服务器，再在锁保护下关闭批量发布器，确保退出前刷出积压日志。
 func (s *FileServerService) ServiceShutdown() error {
-	if s.publisher != nil {
-		s.publisher.Close()
-		s.publisher = nil
+	stopErr := s.StopAll()
+
+	s.manager.SetLogPublisher(nil)
+
+	s.publisherMu.Lock()
+	pub := s.publisher
+	s.publisher = nil
+	s.publisherMu.Unlock()
+
+	if pub != nil {
+		pub.Close()
 	}
-	return nil
+	return stopErr
 }
 
 // GetServerConfig 获取指定协议的服务器配置
@@ -234,13 +249,21 @@ func (s *FileServerService) GetAllServerStatus() (map[string]bool, error) {
 	return status, nil
 }
 
+// defaultFileServerHomeDir 返回隔离的默认文件服务器根目录并确保目录存在，绝不直接暴露含数据库的 StorageRoot。
+func defaultFileServerHomeDir() string {
+	pm := config.GetPathManager()
+	defaultHome := filepath.Join(pm.GetStorageRoot(), "fileserver_root")
+	if err := os.MkdirAll(defaultHome, 0755); err != nil {
+		logger.Warn("FileServerService", "-", "创建默认文件服务器根目录失败 (%s): %v", defaultHome, err)
+	}
+	return defaultHome
+}
+
 // getDefaultConfig 获取默认配置
 func (s *FileServerService) getDefaultConfig(protocol string) *models.FileServerConfig {
 	logger.Debug("FileServerService", "-", "getDefaultConfig 被调用: protocol=%s", protocol)
 
-	// 获取默认数据目录
-	pm := config.GetPathManager()
-	defaultHome := pm.GetStorageRoot()
+	defaultHome := defaultFileServerHomeDir()
 	logger.Verbose("FileServerService", "-", "默认根目录: %s", defaultHome)
 
 	switch protocol {
@@ -276,6 +299,8 @@ func (s *FileServerService) getDefaultConfig(protocol string) *models.FileServer
 			Protocol: "tftp",
 			Port:     6969,
 			HomeDir:  defaultHome,
+			AllowGet: true,
+			AllowPut: false,
 		}
 	case "http":
 		logger.Verbose("FileServerService", "-", "返回 HTTP 默认配置: Port=8080")
@@ -286,8 +311,8 @@ func (s *FileServerService) getDefaultConfig(protocol string) *models.FileServer
 			Username:    "",
 			Password:    "",
 			AllowGet:    true,
-			AllowPut:    true,
-			AllowDel:    true,
+			AllowPut:    false,
+			AllowDel:    false,
 			AllowRename: false,
 		}
 	default:
@@ -296,6 +321,7 @@ func (s *FileServerService) getDefaultConfig(protocol string) *models.FileServer
 			Protocol: protocol,
 			Port:     2121,
 			HomeDir:  defaultHome,
+			AllowGet: true,
 		}
 	}
 }
@@ -326,27 +352,12 @@ func (s *FileServerService) GetExecutableDir() (string, error) {
 	return exeDir, nil
 }
 
-// GetDefaultHomeDir 获取文件服务器默认根目录
-// 优先使用程序可执行目录，失败时回退到当前工作目录
+// GetDefaultHomeDir 获取文件服务器默认根目录（独立 fileserver_root 子目录）
 func (s *FileServerService) GetDefaultHomeDir() (string, error) {
 	logger.Debug("FileServerService", "-", "GetDefaultHomeDir 被调用")
-
-	// 尝试获取可执行文件目录
-	exeDir, err := s.GetExecutableDir()
-	if err == nil && exeDir != "" {
-		logger.Verbose("FileServerService", "-", "返回程序目录作为默认根目录: %s", exeDir)
-		return exeDir, nil
-	}
-
-	// 回退到当前工作目录
-	cwd, err := os.Getwd()
-	if err != nil {
-		logger.Error("FileServerService", "-", "获取当前工作目录失败: %v", err)
-		return "", fmt.Errorf("获取默认目录失败: %w", err)
-	}
-
-	logger.Verbose("FileServerService", "-", "返回工作目录作为默认根目录: %s", cwd)
-	return cwd, nil
+	defaultHome := defaultFileServerHomeDir()
+	logger.Verbose("FileServerService", "-", "返回独立默认根目录: %s", defaultHome)
+	return defaultHome, nil
 }
 
 // StopAll 停止所有服务器（应用退出时调用）

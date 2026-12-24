@@ -155,7 +155,8 @@ func GetPreset(presetMode string) *models.SSHAlgorithmSettings {
 }
 
 // GetEffectiveAlgorithms 获取实际生效的算法配置
-// 优先级：自定义配置 > 预设配置 > 内置默认配置
+// 优先级：自定义配置 > 预设配置 > 安全默认配置 (SecurePreset)
+// custom 模式下未填写的维度默认填充 SecurePreset，避免静默启用 legacy 弱算法。
 func GetEffectiveAlgorithms(settings models.SSHAlgorithmSettings) (ciphers, keyExchanges, macs, hostKeyAlgorithms []string) {
 	logger.Debug("SSH", "-", "GetEffectiveAlgorithms 被调用: PresetMode=%s", settings.PresetMode)
 	logger.Debug("SSH", "-", "  - 输入 Ciphers(%d): %v", len(settings.Ciphers), settings.Ciphers)
@@ -163,44 +164,48 @@ func GetEffectiveAlgorithms(settings models.SSHAlgorithmSettings) (ciphers, keyE
 	logger.Debug("SSH", "-", "  - 输入 MACs(%d): %v", len(settings.MACs), settings.MACs)
 	logger.Debug("SSH", "-", "  - 输入 HostKeyAlgorithms(%d): %v", len(settings.HostKeyAlgorithms), settings.HostKeyAlgorithms)
 
-	// 如果是自定义模式且有配置，使用自定义配置
+	// custom 模式：已填写的维度按用户显式配置，未填写的维度统一回退到 SecurePreset（绝不放开 legacy 弱算法）
 	if settings.PresetMode == "custom" {
 		logger.Debug("SSH", "-", "  进入 custom 模式处理逻辑")
 		if len(settings.Ciphers) > 0 {
-			ciphers = settings.Ciphers
+			ciphers = append([]string(nil), settings.Ciphers...)
+		} else {
+			ciphers = append([]string(nil), SecurePreset.Ciphers...)
 		}
 		if len(settings.KeyExchanges) > 0 {
-			keyExchanges = settings.KeyExchanges
+			keyExchanges = append([]string(nil), settings.KeyExchanges...)
+		} else {
+			keyExchanges = append([]string(nil), SecurePreset.KeyExchanges...)
 		}
 		if len(settings.MACs) > 0 {
-			macs = settings.MACs
+			macs = append([]string(nil), settings.MACs...)
+		} else {
+			macs = append([]string(nil), SecurePreset.MACs...)
 		}
 		if len(settings.HostKeyAlgorithms) > 0 {
-			hostKeyAlgorithms = settings.HostKeyAlgorithms
+			hostKeyAlgorithms = append([]string(nil), settings.HostKeyAlgorithms...)
+		} else {
+			hostKeyAlgorithms = append([]string(nil), SecurePreset.HostKeyAlgorithms...)
 		}
-		// 如果自定义模式下有任何配置，直接返回
-		hasConfig := len(ciphers) > 0 || len(keyExchanges) > 0 || len(macs) > 0 || len(hostKeyAlgorithms) > 0
-		logger.Debug("SSH", "-", "  custom 模式 hasConfig=%v", hasConfig)
-		if hasConfig {
-			logger.Debug("SSH", "-", "  使用自定义配置返回")
-			return
-		}
-		logger.Debug("SSH", "-", "  custom 模式无配置，继续向下执行")
+		return ciphers, keyExchanges, macs, hostKeyAlgorithms
 	}
 
-	// 尝试获取预设配置
+	// 尝试获取预设配置（仅 compatible 预设显式包含 legacy 兼容算法）
 	preset := GetPreset(settings.PresetMode)
 	logger.Debug("SSH", "-", "  GetPreset(%s) 返回: %v", settings.PresetMode, preset != nil)
 	if preset != nil {
-		ciphers = preset.Ciphers
-		keyExchanges = preset.KeyExchanges
-		macs = preset.MACs
-		hostKeyAlgorithms = preset.HostKeyAlgorithms
+		ciphers = append([]string(nil), preset.Ciphers...)
+		keyExchanges = append([]string(nil), preset.KeyExchanges...)
+		macs = append([]string(nil), preset.MACs...)
+		hostKeyAlgorithms = append([]string(nil), preset.HostKeyAlgorithms...)
 		logger.Debug("SSH", "-", "  使用预设配置返回: %s", settings.PresetMode)
-		return
+		return ciphers, keyExchanges, macs, hostKeyAlgorithms
 	}
 
-	// 返回空，表示使用内置默认配置
-	logger.Debug("SSH", "-", "  返回空(将使用内置默认配置)")
-	return nil, nil, nil, nil
+	// 未指定或未知预设模式：默认使用 SecurePreset，避免静默启用弱算法
+	logger.Debug("SSH", "-", "  未匹配预设，回退至 SecurePreset")
+	return append([]string(nil), SecurePreset.Ciphers...),
+		append([]string(nil), SecurePreset.KeyExchanges...),
+		append([]string(nil), SecurePreset.MACs...),
+		append([]string(nil), SecurePreset.HostKeyAlgorithms...)
 }

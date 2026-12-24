@@ -3,6 +3,8 @@ package bizcompare
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,7 +91,7 @@ type SnapshotStore interface {
 type DefaultSnapshotStore struct {
 	db     *gorm.DB
 	mu     sync.RWMutex
-	memory map[string]*DeviceSnapshot // key: runID + "|" + deviceIP
+	memory map[string]*DeviceSnapshot // key: runID + "|" + deviceIP + "|" + phase
 }
 
 var (
@@ -119,67 +121,78 @@ func GetGlobalSnapshotStore() *DefaultSnapshotStore {
 	return globalSnapshotStore
 }
 
-func snapshotKey(runID, deviceIP string) string {
-	return runID + "|" + deviceIP
+func snapshotKey(runID, deviceIP, phase string) string {
+	return runID + "|" + deviceIP + "|" + strings.TrimSpace(phase)
 }
 
-// SaveSnapshot 保存快照
+func snapshotFromRecord(record models.BizSnapshot) *DeviceSnapshot {
+	snap := NewDeviceSnapshot(record.RunID, record.DeviceIP, record.Domain, record.SceneID, record.Phase)
+	snap.CreatedAt = record.CreatedAt
+	if record.Status != "" {
+		snap.Status = record.Status
+	}
+	snap.Error = record.Error
+	var items map[string]SnapshotItem
+	if err := json.Unmarshal([]byte(record.DataJSON), &items); err == nil && items != nil {
+		snap.Items = items
+	}
+	return snap
+}
+
+// SaveSnapshot 保存快照（透传 json.Marshal 与 DB 写入错误；内存键纳入 phase 避免 before/after 互相覆盖）
 func (s *DefaultSnapshotStore) SaveSnapshot(snap *DeviceSnapshot) error {
 	if snap == nil {
 		return errors.New("快照不能为空")
 	}
 
-	s.mu.Lock()
-	s.memory[snapshotKey(snap.RunID, snap.DeviceIP)] = snap
-	s.mu.Unlock()
+	dataBytes, err := json.Marshal(snap.Items)
+	if err != nil {
+		return fmt.Errorf("序列化快照数据失败: %w", err)
+	}
 
-	db := s.db
-	if db != nil {
-		dataBytes, err := json.Marshal(snap.Items)
-		if err == nil {
-			record := models.BizSnapshot{
-				RunID:     snap.RunID,
-				DeviceIP:  snap.DeviceIP,
-				Domain:    snap.Domain,
-				SceneID:   snap.SceneID,
-				Phase:     snap.Phase,
-				Status:    snap.Status,
-				Error:     snap.Error,
-				DataJSON:  string(dataBytes),
-				CreatedAt: snap.CreatedAt,
-			}
-			_ = db.Create(&record).Error
+	if db := s.db; db != nil {
+		record := models.BizSnapshot{
+			RunID:     snap.RunID,
+			DeviceIP:  snap.DeviceIP,
+			Domain:    snap.Domain,
+			SceneID:   snap.SceneID,
+			Phase:     snap.Phase,
+			Status:    snap.Status,
+			Error:     snap.Error,
+			DataJSON:  string(dataBytes),
+			CreatedAt: snap.CreatedAt,
+		}
+		if err := db.Create(&record).Error; err != nil {
+			return fmt.Errorf("持久化快照失败: %w", err)
 		}
 	}
+
+	s.mu.Lock()
+	s.memory[snapshotKey(snap.RunID, snap.DeviceIP, snap.Phase)] = snap
+	s.mu.Unlock()
 
 	return nil
 }
 
-// GetSnapshot 获取指定设备和运行的快照
-func (s *DefaultSnapshotStore) GetSnapshot(runID, deviceIP string) (*DeviceSnapshot, error) {
+// GetSnapshotByPhase 获取指定运行、设备与阶段的快照
+func (s *DefaultSnapshotStore) GetSnapshotByPhase(runID, deviceIP, phase string) (*DeviceSnapshot, error) {
+	phase = strings.TrimSpace(phase)
+	key := snapshotKey(runID, deviceIP, phase)
+
 	s.mu.RLock()
-	snap, ok := s.memory[snapshotKey(runID, deviceIP)]
+	snap, ok := s.memory[key]
 	s.mu.RUnlock()
 	if ok {
 		return snap, nil
 	}
 
-	db := s.db
-	if db != nil {
+	if db := s.db; db != nil {
 		var record models.BizSnapshot
-		if err := db.Where("run_id = ? AND device_ip = ?", runID, deviceIP).First(&record).Error; err == nil {
-			snap := NewDeviceSnapshot(record.RunID, record.DeviceIP, record.Domain, record.SceneID, record.Phase)
-			snap.CreatedAt = record.CreatedAt
-			if record.Status != "" {
-				snap.Status = record.Status
-			}
-			snap.Error = record.Error
-			var items map[string]SnapshotItem
-			if err := json.Unmarshal([]byte(record.DataJSON), &items); err == nil {
-				snap.Items = items
-			}
+		if err := db.Where("run_id = ? AND device_ip = ? AND phase = ?", runID, deviceIP, phase).
+			Order("id DESC").First(&record).Error; err == nil {
+			snap := snapshotFromRecord(record)
 			s.mu.Lock()
-			s.memory[snapshotKey(runID, deviceIP)] = snap
+			s.memory[snapshotKey(record.RunID, record.DeviceIP, record.Phase)] = snap
 			s.mu.Unlock()
 			return snap, nil
 		}
@@ -188,40 +201,102 @@ func (s *DefaultSnapshotStore) GetSnapshot(runID, deviceIP string) (*DeviceSnaps
 	return nil, errors.New("快照不存在")
 }
 
-// ListSnapshots 获取指定 runID 的全部设备快照
-func (s *DefaultSnapshotStore) ListSnapshots(runID string) ([]*DeviceSnapshot, error) {
-	var results []*DeviceSnapshot
+// GetSnapshot 获取指定设备和运行的快照（兼容不指定 phase 的历史调用）
+func (s *DefaultSnapshotStore) GetSnapshot(runID, deviceIP string) (*DeviceSnapshot, error) {
 	s.mu.RLock()
+	var matched *DeviceSnapshot
 	for _, snap := range s.memory {
+		if snap.RunID == runID && snap.DeviceIP == deviceIP {
+			if matched == nil || snap.CreatedAt.After(matched.CreatedAt) {
+				matched = snap
+			}
+		}
+	}
+	s.mu.RUnlock()
+	if matched != nil {
+		return matched, nil
+	}
+
+	if db := s.db; db != nil {
+		var record models.BizSnapshot
+		if err := db.Where("run_id = ? AND device_ip = ?", runID, deviceIP).
+			Order("id DESC").First(&record).Error; err == nil {
+			snap := snapshotFromRecord(record)
+			s.mu.Lock()
+			s.memory[snapshotKey(record.RunID, record.DeviceIP, record.Phase)] = snap
+			s.mu.Unlock()
+			return snap, nil
+		}
+	}
+
+	return nil, errors.New("快照不存在")
+}
+
+// ListSnapshots 获取指定 runID 的全部设备快照（s.db != nil 时与 DB 合并并以 DB 为准，避免内存缓存截断其余设备）
+func (s *DefaultSnapshotStore) ListSnapshots(runID string) ([]*DeviceSnapshot, error) {
+	merged := make(map[string]*DeviceSnapshot)
+
+	s.mu.RLock()
+	for k, snap := range s.memory {
 		if snap.RunID == runID {
-			results = append(results, snap)
+			merged[k] = snap
 		}
 	}
 	s.mu.RUnlock()
 
-	if len(results) > 0 {
-		return results, nil
+	if db := s.db; db != nil {
+		var records []models.BizSnapshot
+		if err := db.Where("run_id = ?", runID).Order("id ASC").Find(&records).Error; err != nil {
+			return nil, fmt.Errorf("查询快照列表失败: %w", err)
+		}
+		s.mu.Lock()
+		for _, record := range records {
+			snap := snapshotFromRecord(record)
+			key := snapshotKey(snap.RunID, snap.DeviceIP, snap.Phase)
+			merged[key] = snap
+			s.memory[key] = snap
+		}
+		s.mu.Unlock()
 	}
 
-	db := s.db
-	if db != nil {
-		var records []models.BizSnapshot
-		if err := db.Where("run_id = ?", runID).Find(&records).Error; err == nil {
-			for _, record := range records {
-				snap := NewDeviceSnapshot(record.RunID, record.DeviceIP, record.Domain, record.SceneID, record.Phase)
-				snap.CreatedAt = record.CreatedAt
-				if record.Status != "" {
-					snap.Status = record.Status
-				}
-				snap.Error = record.Error
-				var items map[string]SnapshotItem
-				if err := json.Unmarshal([]byte(record.DataJSON), &items); err == nil {
-					snap.Items = items
-				}
-				results = append(results, snap)
-			}
+	results := make([]*DeviceSnapshot, 0, len(merged))
+	for _, snap := range merged {
+		results = append(results, snap)
+	}
+	return results, nil
+}
+
+// ListSnapshotsByPhase 获取指定 runID 与 phase 的全部设备快照
+func (s *DefaultSnapshotStore) ListSnapshotsByPhase(runID, phase string) ([]*DeviceSnapshot, error) {
+	phase = strings.TrimSpace(phase)
+	merged := make(map[string]*DeviceSnapshot)
+
+	s.mu.RLock()
+	for k, snap := range s.memory {
+		if snap.RunID == runID && strings.TrimSpace(snap.Phase) == phase {
+			merged[k] = snap
 		}
 	}
+	s.mu.RUnlock()
 
+	if db := s.db; db != nil {
+		var records []models.BizSnapshot
+		if err := db.Where("run_id = ? AND phase = ?", runID, phase).Order("id ASC").Find(&records).Error; err != nil {
+			return nil, fmt.Errorf("查询阶段快照列表失败: %w", err)
+		}
+		s.mu.Lock()
+		for _, record := range records {
+			snap := snapshotFromRecord(record)
+			key := snapshotKey(snap.RunID, snap.DeviceIP, snap.Phase)
+			merged[key] = snap
+			s.memory[key] = snap
+		}
+		s.mu.Unlock()
+	}
+
+	results := make([]*DeviceSnapshot, 0, len(merged))
+	for _, snap := range merged {
+		results = append(results, snap)
+	}
 	return results, nil
 }

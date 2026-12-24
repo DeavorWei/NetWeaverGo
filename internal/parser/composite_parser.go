@@ -93,9 +93,16 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 		}
 	}()
 
+	mode := EngineModeAuto
+	if p.modeProvider != nil {
+		if m := p.modeProvider(); m != "" {
+			mode = m
+		}
+	}
+
 	// A3-β 路由优先级（方案要求）：XmlConfig → 用户模板 → Aggregate → Tree → Regex。
-	// XmlConfig 命中且成功产出时优先返回；解析失败或无产出则回退模板引擎链（保留旧行为兜底）。
-	if p.xmlconfig != nil {
+	// 仅在 EngineModeAuto 模式下启用 XmlConfig 优先路由，确保 legacy_only / tree_only 应急开关生效。
+	if mode == EngineModeAuto && p.xmlconfig != nil {
 		if _, found := p.xmlconfig.ResolveConfig(p.vendor, commandKey); found {
 			xmlResults, xmlErr := p.xmlconfig.ParseWithVendor(p.vendor, commandKey, rawText)
 			if xmlErr == nil && len(xmlResults) > 0 {
@@ -121,11 +128,6 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 			Fallback:   isFallback,
 			DurationMs: time.Since(start).Milliseconds(),
 		}
-	}
-
-	mode := EngineModeAuto
-	if p.modeProvider != nil {
-		mode = p.modeProvider()
 	}
 
 	switch mode {

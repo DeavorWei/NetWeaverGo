@@ -86,7 +86,11 @@ func CheckContentSanitizedDetailed(content string) (bool, []CheckViolation) {
 		}
 
 		for _, up := range unmaskedPatterns {
-			if m := up.pattern.FindStringSubmatch(trimmed); len(m) > 1 {
+			matches := up.pattern.FindAllStringSubmatch(trimmed, -1)
+			for _, m := range matches {
+				if len(m) <= 1 {
+					continue
+				}
 				matchedVal := strings.TrimSpace(m[1])
 				// 若匹配值包含 **** 或为模式指示词 (cipher/simple/plain)，则忽略
 				if strings.Contains(matchedVal, "****") ||

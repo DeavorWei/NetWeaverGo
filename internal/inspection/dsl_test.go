@@ -244,3 +244,142 @@ func TestDSLInterpreter_PreCollectAndInheritance(t *testing.T) {
 		t.Errorf("预期继承父规则并消费 ContextVars 评估 Pass，实际: %s, 原因: %s", res.Status, res.Problem)
 	}
 }
+
+func TestDSLInterpreter_Evaluate_FieldScopedMustContainAndNotContain(t *testing.T) {
+	interp := NewDSLInterpreter()
+	if err := interp.LoadBuiltin(); err != nil {
+		t.Fatalf("LoadBuiltin 失败: %v", err)
+	}
+
+	// REL-010: rawEcho 本身包含 "Alarm"（字段标签），但提取值 tx_power_alarm 为 "Normal"，不应误报失败
+	rel010 := interp.FindRule("REL-010")
+	if rel010 == nil {
+		t.Fatal("应加载内置规则 REL-010")
+	}
+	resOk := interp.Evaluate(rel010, &EvaluateInput{
+		RunID:    "run-rel-10",
+		DeviceIP: "10.0.0.1",
+		RawEcho:  "Tx Power Low Alarm : Normal\nRx Power Low Alarm : Normal",
+	})
+	if resOk.Status != string(ResultPass) {
+		t.Fatalf("REL-010 正常回显不应误报失败: status=%s actual=%q problem=%s", resOk.Status, resOk.ActualValue, resOk.Problem)
+	}
+
+	resBad := interp.Evaluate(rel010, &EvaluateInput{
+		RunID:    "run-rel-10",
+		DeviceIP: "10.0.0.1",
+		RawEcho:  "Tx Power Low Alarm : Alarm",
+	})
+	if resBad.Status != string(ResultFail) {
+		t.Fatalf("REL-010 告警回显应判定失败: status=%s", resBad.Status)
+	}
+
+	// REL-011: 同样校验仅针对提取字段 rx_power_alarm
+	rel011 := interp.FindRule("REL-011")
+	if rel011 == nil {
+		t.Fatal("应加载内置规则 REL-011")
+	}
+	resRxOk := interp.Evaluate(rel011, &EvaluateInput{
+		RunID:    "run-rel-11",
+		DeviceIP: "10.0.0.1",
+		RawEcho:  "Rx Power Low Alarm : Normal",
+	})
+	if resRxOk.Status != string(ResultPass) {
+		t.Fatalf("REL-011 正常回显不应误报失败: status=%s problem=%s", resRxOk.Status, resRxOk.Problem)
+	}
+
+	// must_contain: rawEcho 包含关键字但指定字段提取值不包含时必须判定失败
+	ruleContain := &DSLRule{
+		CheckNo: "TEST-CONTAIN",
+		Extract: ExtractSpec{
+			Fields: []FieldExtract{
+				{Name: "sync_status", Pattern: "HA Status\\s*:\\s*(\\S+)", Group: 1},
+			},
+		},
+		Assert: AssertSpec{
+			Type:  "must_contain",
+			Field: "sync_status",
+			Expr:  "Sync",
+		},
+	}
+	resContainFail := interp.Evaluate(ruleContain, &EvaluateInput{
+		RawEcho: "Data Sync Check\nHA Status : Ready",
+	})
+	if resContainFail.Status != string(ResultFail) {
+		t.Fatalf("must_contain 当提取字段不含目标词时应失败，实际: %s", resContainFail.Status)
+	}
+}
+
+func TestDSLInterpreter_Evaluate_ThresholdOperatorsAndParseError(t *testing.T) {
+	interp := NewDSLInterpreter()
+
+	// 1. 无效数值门限应返回 TEST_EXCEPT 而非按 0 静默比较
+	invalidLimitRule := &DSLRule{
+		CheckNo: "TEST-BAD-LIMIT",
+		Extract: ExtractSpec{
+			Fields: []FieldExtract{{Name: "val", Pattern: "val=(\\d+)", Group: 1}},
+		},
+		Assert: AssertSpec{
+			Type:     "threshold",
+			Field:    "val",
+			Expr:     "not-a-number",
+			Operator: "<=",
+		},
+	}
+	resBadLimit := interp.Evaluate(invalidLimitRule, &EvaluateInput{RawEcho: "val=0"})
+	if resBadLimit.Status != string(ResultExcept) {
+		t.Fatalf("无法解析门限时应返回 TEST_EXCEPT，实际: %s", resBadLimit.Status)
+	}
+
+	// 2. != 操作符
+	notEqRule := &DSLRule{
+		CheckNo: "TEST-NEQ",
+		Extract: ExtractSpec{
+			Fields: []FieldExtract{{Name: "val", Pattern: "val=(\\d+)", Group: 1}},
+		},
+		Assert: AssertSpec{
+			Type:     "threshold",
+			Field:    "val",
+			Expr:     0.0,
+			Operator: "!=",
+		},
+	}
+	if res := interp.Evaluate(notEqRule, &EvaluateInput{RawEcho: "val=3"}); res.Status != string(ResultPass) {
+		t.Fatalf("3 != 0 应 PASS，实际: %s", res.Status)
+	}
+	if res := interp.Evaluate(notEqRule, &EvaluateInput{RawEcho: "val=0"}); res.Status != string(ResultFail) {
+		t.Fatalf("0 != 0 应 FAIL，实际: %s", res.Status)
+	}
+
+	// 3. between 操作符（数组与字符串格式 + 非法格式）
+	betweenArrRule := &DSLRule{
+		CheckNo: "TEST-BETWEEN-ARR",
+		Extract: ExtractSpec{
+			Fields: []FieldExtract{{Name: "temp", Pattern: "temp=([0-9.-]+)", Group: 1}},
+		},
+		Assert: AssertSpec{
+			Type:     "threshold",
+			Field:    "temp",
+			Expr:     []interface{}{10.0, 65.0},
+			Operator: "between",
+		},
+	}
+	if res := interp.Evaluate(betweenArrRule, &EvaluateInput{RawEcho: "temp=42.5"}); res.Status != string(ResultPass) {
+		t.Fatalf("42.5 between [10, 65] 应 PASS，实际: %s", res.Status)
+	}
+	if res := interp.Evaluate(betweenArrRule, &EvaluateInput{RawEcho: "temp=70"}); res.Status != string(ResultFail) {
+		t.Fatalf("70 between [10, 65] 应 FAIL，实际: %s", res.Status)
+	}
+
+	betweenStrRule := *betweenArrRule
+	betweenStrRule.Assert.Expr = "10,65"
+	if res := interp.Evaluate(&betweenStrRule, &EvaluateInput{RawEcho: "temp=10"}); res.Status != string(ResultPass) {
+		t.Fatalf("10 between '10,65' 应 PASS，实际: %s", res.Status)
+	}
+
+	betweenBadRule := *betweenArrRule
+	betweenBadRule.Assert.Expr = "invalid-range"
+	if res := interp.Evaluate(&betweenBadRule, &EvaluateInput{RawEcho: "temp=20"}); res.Status != string(ResultExcept) {
+		t.Fatalf("非法 between 门限应返回 TEST_EXCEPT，实际: %s", res.Status)
+	}
+}

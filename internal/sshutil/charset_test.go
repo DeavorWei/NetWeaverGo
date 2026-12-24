@@ -2,6 +2,7 @@ package sshutil
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -118,5 +119,111 @@ func TestNewCharsetReader_GB18030_And_Big5(t *testing.T) {
 	outBig5, err := io.ReadAll(readerBig5)
 	if err != nil || string(outBig5) != srcBig5 {
 		t.Fatalf("Big5 转码失败: %v, got %s", err, string(outBig5))
+	}
+}
+
+type chunkedReader struct {
+	chunks []struct {
+		data []byte
+		err  error
+	}
+	idx int
+}
+
+func (c *chunkedReader) Read(p []byte) (int, error) {
+	if c.idx >= len(c.chunks) {
+		return 0, io.EOF
+	}
+	ch := c.chunks[c.idx]
+	c.idx++
+	n := copy(p, ch.data)
+	return n, ch.err
+}
+
+func TestAutoDetectCharsetReader_ASCIIPrefixThenGBK(t *testing.T) {
+	gbkBytes, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("接口物理状态正常"))
+	if err != nil {
+		t.Fatalf("构造 GBK 数据失败: %v", err)
+	}
+
+	src := &chunkedReader{
+		chunks: []struct {
+			data []byte
+			err  error
+		}{
+			{data: []byte("<Huawei> display interface\n"), err: nil},
+			{data: []byte("GigabitEthernet0/0/1 "), err: nil},
+			{data: gbkBytes, err: io.EOF},
+		},
+	}
+
+	reader := NewCharsetReader(src, "auto")
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("读取失败: %v", err)
+	}
+	want := "<Huawei> display interface\nGigabitEthernet0/0/1 接口物理状态正常"
+	if string(got) != want {
+		t.Fatalf("纯 ASCII 首块不应锁死 UTF-8: got=%q, want=%q", string(got), want)
+	}
+}
+
+func TestAutoDetectCharsetReader_PreservesDataAndError(t *testing.T) {
+	sentinelErr := errors.New("stream broken")
+
+	// 1. 纯 ASCII 数据伴随非 EOF 错误
+	asciiSrc := &chunkedReader{
+		chunks: []struct {
+			data []byte
+			err  error
+		}{
+			{data: []byte("ascii-header"), err: sentinelErr},
+		},
+	}
+	r1 := NewCharsetReader(asciiSrc, "auto")
+	buf := make([]byte, 64)
+	n, err := r1.Read(buf)
+	if string(buf[:n]) != "ascii-header" || !errors.Is(err, sentinelErr) {
+		t.Fatalf("ASCII 伴随错误被吞掉: data=%q, err=%v", string(buf[:n]), err)
+	}
+
+	// 2. GBK 数据伴随非 EOF 错误
+	gbkBytes, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("告警信息"))
+	if err != nil {
+		t.Fatalf("构造 GBK 失败: %v", err)
+	}
+	gbkSrc := &chunkedReader{
+		chunks: []struct {
+			data []byte
+			err  error
+		}{
+			{data: gbkBytes, err: sentinelErr},
+		},
+	}
+	r2 := NewCharsetReader(gbkSrc, "auto")
+	gotBytes, gotErr := io.ReadAll(r2)
+	if !errors.Is(gotErr, sentinelErr) {
+		t.Fatalf("GBK 伴随错误被吞掉: gotErr=%v, want=%v", gotErr, sentinelErr)
+	}
+	if string(gotBytes) != "告警信息" {
+		t.Fatalf("GBK 数据解码不正确: got=%q", string(gotBytes))
+	}
+
+	// 3. UTF-8 数据伴随非 EOF 错误
+	utf8Src := &chunkedReader{
+		chunks: []struct {
+			data []byte
+			err  error
+		}{
+			{data: []byte("中文UTF8"), err: sentinelErr},
+		},
+	}
+	r3 := NewCharsetReader(utf8Src, "auto")
+	gotBytes3, gotErr3 := io.ReadAll(r3)
+	if !errors.Is(gotErr3, sentinelErr) {
+		t.Fatalf("UTF-8 伴随错误被吞掉: gotErr=%v, want=%v", gotErr3, sentinelErr)
+	}
+	if string(gotBytes3) != "中文UTF8" {
+		t.Fatalf("UTF-8 数据不正确: got=%q", string(gotBytes3))
 	}
 }

@@ -49,6 +49,9 @@ func (l *RawLogger) Write(p []byte) (int, error) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return 0, os.ErrClosed
+	}
 
 	l.lineBuf = append(l.lineBuf, p...)
 
@@ -89,6 +92,9 @@ func (l *RawLogger) WriteMarker(format string, args ...interface{}) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writer == nil {
+		return
+	}
 	_, _ = l.writer.WriteString(sanitized)
 	_ = l.writer.Flush()
 }

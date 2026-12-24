@@ -187,3 +187,119 @@ func TestBatchPublisherConcurrentClose(t *testing.T) {
 	wg.Wait()
 	p.Close()
 }
+
+func TestBatchPublisherFullSnapshotAndDeltaNotMixed(t *testing.T) {
+	ch := make(chan emission, 4)
+	p := NewBatchPublisher(func(topic string, payload any) { ch <- emission{topic, payload} }, time.Hour)
+	defer p.Close()
+
+	fullSnap := &taskexec.ExecutionSnapshot{RunID: "run-a"}
+	p.PublishTaskItem("run-a", TaskEventItem{Message: "full"}, &taskexec.SnapshotDelta{
+		RunID:    "run-a",
+		BaseSeq:  0,
+		Seq:      1,
+		Snapshot: fullSnap,
+	}, false)
+	p.PublishTaskItem("run-a", TaskEventItem{Message: "inc"}, &taskexec.SnapshotDelta{
+		RunID:   "run-a",
+		BaseSeq: 1,
+		Seq:     2,
+		Ops:     []taskexec.SnapshotDeltaOp{{Type: taskexec.SnapshotDeltaOpUnitUpsert}},
+	}, false)
+
+	// 收到增量前应先将包含全量快照的旧批次独立刷出，不与新 Ops 混装
+	first := receive(t, ch).payload.(TaskSnapshotBatchEvent)
+	if len(first.Events) != 1 || first.Events[0].Message != "full" {
+		t.Fatalf("unexpected first batch events: %+v", first.Events)
+	}
+	if first.SnapshotDelta == nil || first.SnapshotDelta.Snapshot != fullSnap || len(first.SnapshotDelta.Ops) != 0 || first.SnapshotDelta.Seq != 1 {
+		t.Fatalf("full snapshot batch should not mix ops: %+v", first.SnapshotDelta)
+	}
+
+	p.Flush()
+	second := receive(t, ch).payload.(TaskSnapshotBatchEvent)
+	if len(second.Events) != 1 || second.Events[0].Message != "inc" {
+		t.Fatalf("unexpected second batch events: %+v", second.Events)
+	}
+	if second.SnapshotDelta == nil || second.SnapshotDelta.Snapshot != nil || second.SnapshotDelta.BaseSeq != 1 || second.SnapshotDelta.Seq != 2 || len(second.SnapshotDelta.Ops) != 1 {
+		t.Fatalf("incremental batch malformed: %+v", second.SnapshotDelta)
+	}
+}
+
+func TestBatchPublisherSeqGapFlushesSeparately(t *testing.T) {
+	ch := make(chan emission, 4)
+	p := NewBatchPublisher(func(topic string, payload any) { ch <- emission{topic, payload} }, time.Hour)
+	defer p.Close()
+
+	p.PublishTaskItem("run-a", TaskEventItem{Message: "step-1"}, &taskexec.SnapshotDelta{
+		RunID:   "run-a",
+		BaseSeq: 0,
+		Seq:     1,
+		Ops:     []taskexec.SnapshotDeltaOp{{Type: taskexec.SnapshotDeltaOpRunPatch}},
+	}, false)
+	// seq gap: previous.Seq=1, next.BaseSeq=2 (missing seq 1->2)
+	p.PublishTaskItem("run-a", TaskEventItem{Message: "step-3"}, &taskexec.SnapshotDelta{
+		RunID:   "run-a",
+		BaseSeq: 2,
+		Seq:     3,
+		Ops:     []taskexec.SnapshotDeltaOp{{Type: taskexec.SnapshotDeltaOpUnitUpsert}},
+	}, false)
+
+	first := receive(t, ch).payload.(TaskSnapshotBatchEvent)
+	if len(first.Events) != 1 || first.Events[0].Message != "step-1" {
+		t.Fatalf("unexpected first batch events: %+v", first.Events)
+	}
+	if first.SnapshotDelta == nil || first.SnapshotDelta.BaseSeq != 0 || first.SnapshotDelta.Seq != 1 || len(first.SnapshotDelta.Ops) != 1 {
+		t.Fatalf("first batch should flush intact before seq gap: %+v", first.SnapshotDelta)
+	}
+
+	p.Flush()
+	second := receive(t, ch).payload.(TaskSnapshotBatchEvent)
+	if len(second.Events) != 1 || second.Events[0].Message != "step-3" {
+		t.Fatalf("unexpected second batch events: %+v", second.Events)
+	}
+	if second.SnapshotDelta == nil || second.SnapshotDelta.BaseSeq != 2 || second.SnapshotDelta.Seq != 3 || len(second.SnapshotDelta.Ops) != 1 {
+		t.Fatalf("second batch should preserve seq gap BaseSeq=2: %+v", second.SnapshotDelta)
+	}
+}
+
+func TestBatchPublisherStaleDeltaIgnored(t *testing.T) {
+	ch := make(chan emission, 4)
+	p := NewBatchPublisher(func(topic string, payload any) { ch <- emission{topic, payload} }, time.Hour)
+	defer p.Close()
+
+	p.PublishTaskItem("run-a", TaskEventItem{Message: "newer"}, &taskexec.SnapshotDelta{
+		RunID:   "run-a",
+		BaseSeq: 4,
+		Seq:     5,
+		Ops:     []taskexec.SnapshotDeltaOp{{Type: taskexec.SnapshotDeltaOpRunPatch}},
+	}, false)
+	// 过期乱序增量 (Seq < previous.Seq)
+	p.PublishTaskItem("run-a", TaskEventItem{Message: "stale-older"}, &taskexec.SnapshotDelta{
+		RunID:   "run-a",
+		BaseSeq: 2,
+		Seq:     3,
+		Ops:     []taskexec.SnapshotDeltaOp{{Type: taskexec.SnapshotDeltaOpUnitUpsert}},
+	}, false)
+	// 重复序号增量 (Seq == previous.Seq)
+	p.PublishTaskItem("run-a", TaskEventItem{Message: "stale-equal"}, &taskexec.SnapshotDelta{
+		RunID:   "run-a",
+		BaseSeq: 4,
+		Seq:     5,
+		Ops:     []taskexec.SnapshotDeltaOp{{Type: taskexec.SnapshotDeltaOpStageUpsert}},
+	}, false)
+
+	if len(ch) != 0 {
+		t.Fatalf("stale deltas should not trigger premature flush, got %d emissions", len(ch))
+	}
+
+	p.Flush()
+	batch := receive(t, ch).payload.(TaskSnapshotBatchEvent)
+	if len(batch.Events) != 3 {
+		t.Fatalf("expected 3 buffered items, got %d", len(batch.Events))
+	}
+	delta := batch.SnapshotDelta
+	if delta == nil || delta.BaseSeq != 4 || delta.Seq != 5 || len(delta.Ops) != 1 || delta.Ops[0].Type != taskexec.SnapshotDeltaOpRunPatch {
+		t.Fatalf("stale deltas must be discarded while keeping previous delta: %+v", delta)
+	}
+}

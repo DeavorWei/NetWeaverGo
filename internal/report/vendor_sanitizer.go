@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/NetWeaverGo/core/internal/logger"
 )
@@ -32,6 +33,46 @@ type VendorSanitizeRule struct {
 	Literal     string         `json:"-"` // 前导字面量（性能优化：不包含则跳过正则）
 }
 
+// hasTopLevelAlternation 检查正则是否存在顶层（不在括号或字符类内的）分支符 `|`。
+// 存在顶层 `|` 时无法提取所有分支共享的必然字面量前缀，必须放弃预筛以避免漏检。
+func hasTopLevelAlternation(s string) bool {
+	depth := 0
+	inClass := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if inClass {
+			if ch == ']' {
+				inClass = false
+			}
+			continue
+		}
+		switch ch {
+		case '[':
+			inClass = true
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case '|':
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // literalPrefix 提取正则的"必然出现"字面量前缀（跳过零宽前缀后遇到元字符即停止），
 // 用于快速预筛：文本中不含该字面量时，正则必然无法匹配，可安全跳过。
 // 返回空串表示无法预筛（该规则始终执行）。
@@ -52,11 +93,27 @@ func literalPrefix(raw string) string {
 		}
 	}
 
+	// 顶层存在 `|` 分支时，前导字面量仅属于第一个分支，绝不可用于预筛
+	if hasTopLevelAlternation(s) {
+		return ""
+	}
+
 	// 2. 提取到第一个元字符为止
 	end := len(s)
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
-		case '\\', '(', '[', '{', '.', '*', '+', '?', '|', '^', '$':
+		case '|':
+			return ""
+		case '?', '*', '{':
+			// 量词 ?, *, {m,n} 可能使前一个字符出现 0 次，回退 1 个字符避免漏筛
+			if i > 0 {
+				_, size := utf8.DecodeLastRuneInString(s[:i])
+				end = i - size
+			} else {
+				end = 0
+			}
+			i = len(s)
+		case '\\', '(', '[', '.', '+', '^', '$':
 			end = i
 			i = len(s)
 		}
@@ -360,7 +417,7 @@ func (vs *VendorSanitizer) Sanitize(category, command, text string) string {
 	return currentText
 }
 
-// applyMaskRule 执行单条规则正则替换，支持捕获组掩码
+// applyMaskRule 执行单条规则正则替换，支持多捕获组掩码（遍历所有非空、非重叠捕获组）
 func applyMaskRule(re *regexp.Regexp, replacement, text string) string {
 	indices := re.FindAllStringSubmatchIndex(text, -1)
 	if len(indices) == 0 {
@@ -371,21 +428,46 @@ func applyMaskRule(re *regexp.Regexp, replacement, text string) string {
 	lastIdx := 0
 
 	for _, loc := range indices {
-		// loc: [matchStart, matchEnd, group1Start, group1End, ...]
-		if len(loc) >= 4 && loc[2] >= 0 && loc[3] >= 0 {
-			// 有捕获组 1，只替换捕获组 1 内容
-			g1Start := loc[2]
-			g1End := loc[3]
-			sb.WriteString(text[lastIdx:g1Start])
-			sb.WriteString(replacement)
-			lastIdx = g1End
+		// loc: [matchStart, matchEnd, group1Start, group1End, group2Start, group2End, ...]
+		if len(loc) >= 4 {
+			anyGroupPresent := false
+			for g := 2; g+1 < len(loc); g += 2 {
+				gStart, gEnd := loc[g], loc[g+1]
+				if gStart < 0 || gEnd < 0 {
+					continue // 未参与匹配的可选捕获组
+				}
+				anyGroupPresent = true
+				if gStart == gEnd {
+					continue // 空捕获组不插入多余掩码
+				}
+				if gStart < lastIdx {
+					// 重叠/嵌套捕获组：若已被前置掩码覆盖则跳过，否则从 lastIdx 截齐
+					if gEnd <= lastIdx {
+						continue
+					}
+					gStart = lastIdx
+				}
+				sb.WriteString(text[lastIdx:gStart])
+				sb.WriteString(replacement)
+				lastIdx = gEnd
+			}
+			if !anyGroupPresent {
+				// 定义了捕获组但均未参与匹配（如 foo|(bar) 命中 foo），回退替换整个匹配段
+				matchStart, matchEnd := loc[0], loc[1]
+				if matchStart >= lastIdx {
+					sb.WriteString(text[lastIdx:matchStart])
+					sb.WriteString(replacement)
+					lastIdx = matchEnd
+				}
+			}
 		} else {
-			// 无有效捕获组，替换整个匹配段
-			matchStart := loc[0]
-			matchEnd := loc[1]
-			sb.WriteString(text[lastIdx:matchStart])
-			sb.WriteString(replacement)
-			lastIdx = matchEnd
+			// 无捕获组规则，替换整个匹配段
+			matchStart, matchEnd := loc[0], loc[1]
+			if matchStart >= lastIdx {
+				sb.WriteString(text[lastIdx:matchStart])
+				sb.WriteString(replacement)
+				lastIdx = matchEnd
+			}
 		}
 	}
 	sb.WriteString(text[lastIdx:])

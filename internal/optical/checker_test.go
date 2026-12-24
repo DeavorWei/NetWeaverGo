@@ -115,3 +115,58 @@ func TestChecker_OverloadAndTemperature(t *testing.T) {
 		t.Errorf("预期至少2个问题(接收过载+高温)，实际 %d", len(res.Issues))
 	}
 }
+
+func TestChecker_BuiltinSeedRulesMatch(t *testing.T) {
+	checker := NewChecker(DefaultOpticalRules()...)
+
+	// 1. 命中内置规则 1: ("*", "10GE-*"), MinRxPower = -18.0
+	res10GNorm := checker.Check(TransceiverMetric{
+		DeviceIP:        "10.0.0.1",
+		Port:            "10GE1/0/1",
+		Vendor:          "huawei",
+		TransceiverType: "10GE-LR",
+		RxPower:         -15.0,
+		TxPower:         -2.0,
+	})
+	if res10GNorm.Level != LevelNormal {
+		t.Errorf("10GE-LR -15.0 dBm 应为 normal，实际 %s", res10GNorm.Level)
+	}
+	res10GWeak := checker.Check(TransceiverMetric{
+		DeviceIP:        "10.0.0.1",
+		Port:            "10GE1/0/2",
+		Vendor:          "huawei",
+		TransceiverType: "10GE-SR",
+		RxPower:         -19.0,
+		TxPower:         -2.0,
+	})
+	if res10GWeak.Level != LevelWarning || !res10GWeak.IsWeakOptical {
+		t.Errorf("10GE-SR -19.0 dBm 应命中 10GE-* 规则报 warning，实际 level=%s isWeak=%v", res10GWeak.Level, res10GWeak.IsWeakOptical)
+	}
+
+	// 2. 命中内置规则 2: ("*", "100GE-*"), MinRxPower = -13.0（若回退默认 -18.0 则会误判 normal）
+	res100GWeak := checker.Check(TransceiverMetric{
+		DeviceIP:        "10.0.0.1",
+		Port:            "100GE1/0/1",
+		Vendor:          "h3c",
+		TransceiverType: "100GE-SR4",
+		RxPower:         -14.5,
+		TxPower:         -1.0,
+	})
+	if res100GWeak.Level != LevelWarning || !res100GWeak.IsWeakOptical {
+		t.Errorf("100GE-SR4 -14.5 dBm 应命中 100GE-* 规则(-13.0)报 warning，实际 level=%s isWeak=%v", res100GWeak.Level, res100GWeak.IsWeakOptical)
+	}
+
+	// 3. 命中内置规则 3: ("*", "*") 百分比模式兜底 (Warning 15%, Crit 30%)
+	resGlobalPct := checker.Check(TransceiverMetric{
+		DeviceIP:        "10.0.0.2",
+		Port:            "GE0/0/1",
+		Vendor:          "cisco",
+		TransceiverType: "SFP-GE-SX",
+		RxPower:         -14.0,
+		NominalRxPower:  -10.0, // 偏离 40% >= 30% -> critical
+		TxPower:         -2.0,
+	})
+	if resGlobalPct.Level != LevelCritical || !resGlobalPct.IsWeakOptical {
+		t.Errorf("SFP-GE-SX 应命中全局 (*,*) 百分比规则报 critical，实际 level=%s isWeak=%v", resGlobalPct.Level, resGlobalPct.IsWeakOptical)
+	}
+}

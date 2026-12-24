@@ -219,37 +219,49 @@ func (m *ParserManager) GetParserForDevice(vendor, model, version string) (CliPa
 }
 
 // calculateTemplateSpecificity 计算模板针对特定款型与版本的多维特异度评分 (A3-β / P1-7)
+// 款型与版本各维度取最高命中分值（不累加），避免多条粗通配叠加超过精准型号匹配。
 func calculateTemplateSpecificity(applies *models.TemplateAppliesTo, model, version string) int {
 	if applies == nil {
 		return 0
 	}
-	score := 0
-	// 1. 款型匹配度细化
+
+	// 1. 款型匹配度细化（取最大特异度）
+	maxModelScore := 0
 	for _, m := range applies.Models {
 		m = strings.TrimSpace(m)
+		cur := 0
 		if m == "" || m == "*" {
-			score += 1
+			cur = 1
 		} else if strings.EqualFold(m, model) {
-			score += 100 // 完全精准型号匹配
+			cur = 100 // 完全精准型号匹配
 		} else if strings.EqualFold(m, device.ConvertSeries(model)) {
-			score += 50 // 系列归一化型号匹配
+			cur = 50 // 系列归一化型号匹配
 		} else if strings.HasSuffix(m, "*") && strings.HasPrefix(strings.ToLower(model), strings.ToLower(strings.TrimSuffix(m, "*"))) {
-			score += 10 + len(m) // 前缀通配，前缀越长权重越高
+			cur = 10 + len(m) // 前缀通配，前缀越长权重越高
+		}
+		if cur > maxModelScore {
+			maxModelScore = cur
 		}
 	}
 
-	// 2. 版本匹配度细化
+	// 2. 版本匹配度细化（取最大特异度）
+	maxVersionScore := 0
 	for _, v := range applies.Versions {
 		v = strings.TrimSpace(v)
+		cur := 0
 		if v == "" || v == "*" {
-			score += 1
+			cur = 1
 		} else if strings.EqualFold(v, version) {
-			score += 50 // 完全精准版本匹配
+			cur = 50 // 完全精准版本匹配
 		} else if strings.HasSuffix(v, "*") && strings.HasPrefix(strings.ToLower(version), strings.ToLower(strings.TrimSuffix(v, "*"))) {
-			score += 5 + len(v) // 版本前缀匹配
+			cur = 5 + len(v) // 版本前缀匹配
+		}
+		if cur > maxVersionScore {
+			maxVersionScore = cur
 		}
 	}
-	return score
+
+	return maxModelScore + maxVersionScore
 }
 
 // matchesAppliesTo 检查 model 和 version 是否符合 AppliesTo 约束
@@ -314,6 +326,8 @@ func matchesAppliesTo(applies *models.TemplateAppliesTo, model, version string) 
 // ReloadVendor 重载指定厂商的解析器快照（实现 ParserReloader 接口）
 // 执行流程：加载内置模板 -> 合并数据库用户模板（同 commandKey 覆盖） -> 编译 -> 原子发布快照
 func (m *ParserManager) ReloadVendor(vendor string) error {
+	vendor = strings.ToLower(strings.TrimSpace(vendor))
+
 	// 1. 加载内置模板
 	builtinTemplates, err := m.loadBuiltinTemplates(vendor)
 	if err != nil {
@@ -528,8 +542,9 @@ func (m *ParserManager) compileTemplate(tpl *RegexTemplate) (*CompiledTemplate, 
 
 // GetSnapshot 获取指定厂商的解析器快照（返回具体类型，便于高级操作）
 func (m *ParserManager) GetSnapshot(vendor string) (*CompositeParser, error) {
+	v := strings.ToLower(strings.TrimSpace(vendor))
 	m.mu.RLock()
-	parser := m.snapshots[vendor]
+	parser := m.snapshots[v]
 	m.mu.RUnlock()
 
 	if parser == nil {

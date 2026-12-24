@@ -52,9 +52,12 @@ type dnsCacheEntry struct {
 type PingService struct {
 	wailsApp   *application.App
 	engine     *icmp.BatchPingEngine
+	isRunning  bool               // 显式运行状态标记（覆盖 DNS 预解析 + Ping 全流程，防并发双启）
+	runCancel  context.CancelFunc // 当前任务取消函数
+	runSeq     uint64             // 任务序号，防止旧任务退出时误清新任务状态
 	progress   *icmp.BatchPingProgress
 	progressMu sync.RWMutex
-	engineMu   sync.Mutex // 保护 engine 创建和状态检查
+	engineMu   sync.Mutex // 保护 engine、isRunning、runCancel、runSeq 创建和状态检查
 	repo       repository.DeviceRepository
 
 	// DNS 预解析取消控制
@@ -67,6 +70,7 @@ type PingService struct {
 	dnsCacheTTL time.Duration
 
 	// 清理控制
+	cleanupMu     sync.Mutex
 	cleanupStopCh chan struct{}
 
 	// P1-10：智能 Ping 诊断报告（批量 Ping 完成后自动生成）
@@ -77,10 +81,9 @@ type PingService struct {
 // NewPingService creates a new PingService instance.
 func NewPingService() *PingService {
 	return &PingService{
-		repo:          repository.NewDeviceRepository(),
-		dnsCache:      make(map[string]dnsCacheEntry),
-		dnsCacheTTL:   5 * time.Minute,
-		cleanupStopCh: make(chan struct{}),
+		repo:        repository.NewDeviceRepository(),
+		dnsCache:    make(map[string]dnsCacheEntry),
+		dnsCacheTTL: 5 * time.Minute,
 	}
 }
 
@@ -93,34 +96,47 @@ func (s *PingService) ServiceStartup(ctx context.Context, options application.Se
 
 // ServiceShutdown Wails service shutdown lifecycle hook.
 func (s *PingService) ServiceShutdown() error {
+	if err := s.StopBatchPing(); err != nil {
+		logger.Warn("PingService", "-", "关闭服务时停止批量 Ping 失败: %v", err)
+	}
 	s.stopDNSCacheCleanup() // 终止定时清理，防泄漏
 	return nil
 }
 
 // 启动定期清理
 func (s *PingService) startDNSCacheCleanup() {
-	if s.cleanupStopCh == nil {
-		s.cleanupStopCh = make(chan struct{})
+	s.cleanupMu.Lock()
+	if s.cleanupStopCh != nil {
+		s.cleanupMu.Unlock()
+		return
 	}
-	go func() {
+	stopCh := make(chan struct{})
+	s.cleanupStopCh = stopCh
+	s.cleanupMu.Unlock()
+
+	go func(ch <-chan struct{}) {
 		ticker := time.NewTicker(1 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
 				s.cleanupDNSCache()
-			case <-s.cleanupStopCh:
+			case <-ch:
 				return
 			}
 		}
-	}()
+	}(stopCh)
 }
 
 // 停止定期清理
 func (s *PingService) stopDNSCacheCleanup() {
-	if s.cleanupStopCh != nil {
-		close(s.cleanupStopCh)
-		s.cleanupStopCh = nil
+	s.cleanupMu.Lock()
+	stopCh := s.cleanupStopCh
+	s.cleanupStopCh = nil
+	s.cleanupMu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
 	}
 }
 
@@ -212,8 +228,14 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 		return nil, fmt.Errorf("批量 Ping 正在运行中，请先停止当前任务")
 	}
 
-	// Create new engine（在锁保护下创建）
-	s.engine = icmp.NewBatchPingEngine(config)
+	// Create new engine（在锁保护下创建并设置显式运行状态标记）
+	engine := icmp.NewBatchPingEngine(config)
+	runCtx, runCancel := context.WithCancel(context.Background())
+	s.runSeq++
+	currentSeq := s.runSeq
+	s.engine = engine
+	s.runCancel = runCancel
+	s.isRunning = true
 	logger.Debug("PingService", "-", "创建新的 Ping 引擎")
 
 	// 初始化 progress
@@ -223,20 +245,58 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 
 	logger.Info("PingService", "-", "批量 Ping 已启动: totalIPs=%d", len(ips))
 
-	// 3. 后台执行（无需锁）
-	go func() {
+	// 3. 后台执行（传入局部 engine，后台协程内不再无锁读 s.engine）
+	go func(eng *icmp.BatchPingEngine, taskCtx context.Context, taskCancel context.CancelFunc, seq uint64) {
+		defer func() {
+			taskCancel()
+			s.engineMu.Lock()
+			if s.runSeq == seq {
+				if s.engine == eng {
+					s.engine = nil
+				}
+				s.runCancel = nil
+				s.isRunning = false
+			}
+			s.engineMu.Unlock()
+		}()
+
 		logger.Debug("PingService", "-", "启动后台执行 goroutine")
 
 		// DNS 预解析（如果启用）
 		var hostNameMap map[string]string
 		if options.ResolveHostName {
 			logger.Debug("PingService", "-", "开始 DNS 预解析: ipCount=%d, timeout=%v", len(ips), options.DNSTimeout)
-			dnsCtx, dnsCancel := context.WithCancel(context.Background())
-			s.dnsCancelMu.Lock()
-			s.dnsCancel = dnsCancel
-			s.dnsCancelMu.Unlock()
-			hostNameMap = s.resolveHostNames(dnsCtx, ips, options.DNSTimeout)
+			hostNameMap = func() map[string]string {
+				dnsCtx, dnsCancel := context.WithCancel(taskCtx)
+				s.dnsCancelMu.Lock()
+				s.dnsCancel = dnsCancel
+				s.dnsCancelMu.Unlock()
+				defer func() {
+					dnsCancel()
+					s.dnsCancelMu.Lock()
+					s.dnsCancel = nil
+					s.dnsCancelMu.Unlock()
+				}()
+				return s.resolveHostNames(dnsCtx, ips, options.DNSTimeout)
+			}()
 			logger.Debug("PingService", "-", "DNS 预解析完成: resolvedCount=%d", len(hostNameMap))
+		}
+
+		// 若在 DNS 预解析阶段任务已被取消，直接收尾退出，不再启动 ICMP 探测
+		if taskCtx.Err() != nil {
+			s.progressMu.Lock()
+			var cancelledProgress *icmp.BatchPingProgress
+			if s.progress != nil {
+				cancelledProgress = s.progress.Clone()
+				cancelledProgress.Finish()
+				s.progress = cancelledProgress
+			}
+			s.progressMu.Unlock()
+			if cancelledProgress != nil {
+				s.emitProgress(cancelledProgress)
+			}
+			logger.Info("PingService", "-", "批量 Ping 在 DNS 预解析阶段被取消")
+			return
 		}
 
 		// 自适应节流：根据IP数量调整节流间隔
@@ -268,41 +328,46 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 			}
 		}
 
-		progress := s.engine.RunWithOptions(context.Background(), ips, icmp.RunOptions{
+		progress := eng.RunWithOptions(taskCtx, ips, icmp.RunOptions{
 			OnUpdate: func(p *icmp.BatchPingProgress) {
-				// 合并 DNS 结果到 progress（加锁保护，避免与 GetPingProgress 并发读取竞争）
+				if p == nil {
+					return
+				}
+				// 深拷贝后再合并 DNS 主机名，避免无锁修改引擎共享切片或与 GetPingProgress 竞争
+				snapshot := p.Clone()
 				if hostNameMap != nil {
-					s.progressMu.Lock()
-					for i := range p.Results {
-						if hostName, ok := hostNameMap[p.Results[i].IP]; ok {
-							p.Results[i].HostName = hostName
+					for i := range snapshot.Results {
+						if hostName, ok := hostNameMap[snapshot.Results[i].IP]; ok {
+							snapshot.Results[i].HostName = hostName
 						}
 					}
-					s.progressMu.Unlock()
 				}
-				s.setProgress(p)
-				s.emitProgress(p)
+				s.setProgress(snapshot)
+				s.emitProgress(snapshot)
 			},
 			OnSinglePing: nil, // 不再使用 realtime 事件
 			OnHostUpdate: onHostUpdate,
 		})
 
-		// 最终结果也合并 DNS
-		if hostNameMap != nil {
-			for i := range progress.Results {
-				if hostName, ok := hostNameMap[progress.Results[i].IP]; ok {
-					progress.Results[i].HostName = hostName
+		// 最终结果深拷贝后合并 DNS，避免修改共享进度对象
+		var finalProgress *icmp.BatchPingProgress
+		if progress != nil {
+			finalProgress = progress.Clone()
+			if hostNameMap != nil {
+				for i := range finalProgress.Results {
+					if hostName, ok := hostNameMap[finalProgress.Results[i].IP]; ok {
+						finalProgress.Results[i].HostName = hostName
+					}
 				}
 			}
+			s.setProgress(finalProgress)
+			s.emitProgress(finalProgress)
 		}
-
-		s.setProgress(progress)
-		s.emitProgress(progress)
 		logger.Info("PingService", "-", "批量 Ping 后台执行完成")
 
 		// P1-10：批量 Ping 结果接入智能 Ping 诊断引擎（逐主机质量诊断）
-		s.setSmartPingReports(s.analyzeWithSmartPing(progress, "default"))
-	}()
+		s.setSmartPingReports(s.analyzeWithSmartPing(finalProgress, "default"))
+	}(engine, runCtx, runCancel, currentSeq)
 
 	return s.GetPingProgress(), nil
 }
@@ -376,26 +441,36 @@ func (s *PingService) StopBatchPing() error {
 	s.dnsCancelMu.Unlock()
 
 	s.engineMu.Lock()
-	if s.engine == nil {
+	if !s.isRunning && s.engine == nil {
 		s.engineMu.Unlock()
 		logger.Debug("PingService", "-", "没有正在运行的引擎，无需停止")
 		return nil
 	}
 	engine := s.engine
+	runCancel := s.runCancel
 	s.engine = nil // 立即清理引用，防止后续误用已停止的引擎
+	s.runCancel = nil
 	s.engineMu.Unlock()
 
-	logger.Debug("PingService", "-", "调用引擎停止方法")
-	engine.Stop()
+	if runCancel != nil {
+		runCancel()
+	}
+	if engine != nil {
+		logger.Debug("PingService", "-", "调用引擎停止方法")
+		engine.Stop()
+	}
 
-	// 等待引擎实际停止（带超时，避免永久阻塞）
+	// 等待任务与引擎实际停止（带超时，避免永久阻塞）
 	timeout := time.After(5 * time.Second)
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
-			if !engine.IsRunning() {
+			s.engineMu.Lock()
+			stillRunning := s.isRunning || (engine != nil && engine.IsRunning())
+			s.engineMu.Unlock()
+			if !stillRunning {
 				logger.Debug("PingService", "-", "引擎已停止")
 				return nil
 			}
@@ -420,7 +495,7 @@ func (s *PingService) GetPingProgress() *icmp.BatchPingProgress {
 // isRunningLocked 在已持有 engineMu 锁的情况下检查运行状态
 // 必须在 engineMu.Lock() 保护下调用
 func (s *PingService) isRunningLocked() bool {
-	return s.engine != nil && s.engine.IsRunning()
+	return s.isRunning || (s.engine != nil && s.engine.IsRunning())
 }
 
 // IsRunning returns whether a ping operation is running.
@@ -904,24 +979,30 @@ func (s *PingService) resolveHostNames(ctx context.Context, ips []string, timeou
 		}
 	}
 
-	// 并行解析未缓存的 IP（无并发限制，依赖 context 超时控制）
+	// 并行解析未缓存的 IP（有界并发信号量，避免万级 IP 协程风暴）
+	const maxDNSConcurrency = 32
+	sem := make(chan struct{}, maxDNSConcurrency)
+
+resolveLoop:
 	for _, ip := range needResolve {
+		if ctx.Err() != nil {
+			// 上下文已取消，真正退出循环停止添加新任务
+			break
+		}
+
 		select {
 		case <-ctx.Done():
-			// 上下文已取消，停止添加新任务
-			break
-		default:
+			break resolveLoop
+		case sem <- struct{}{}:
 		}
 
 		wg.Add(1)
 		go func(targetIP string) {
 			defer wg.Done()
+			defer func() { <-sem }()
 
-			// 检查上下文是否已取消
-			select {
-			case <-ctx.Done():
+			if ctx.Err() != nil {
 				return
-			default:
 			}
 
 			resolveCtx, cancel := context.WithTimeout(ctx, timeout)

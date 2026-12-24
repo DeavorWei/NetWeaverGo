@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -69,19 +68,24 @@ func (s *WebServer) Start(config *models.FileServerConfig) error {
 		return fmt.Errorf("HTTP 服务器启动失败: %v", err)
 	}
 
-	// 创建 HTTP 服务器
-	s.httpServer = &http.Server{
-		Handler: s.authMiddleware(mux),
+	// 创建 HTTP 服务器（显式配置超时防止 Slowloris / 空闲连接耗尽）
+	srv := &http.Server{
+		Handler:           s.authMiddleware(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
+	s.httpServer = srv
 
 	s.running = true
 
 	// 使用 safeGo 启动服务器，传入已绑定的 listener
-	safeGo("HTTP-Serve", func() {
+	safeGo(ProtocolHTTP, "HTTP-Serve", func() {
 		logger.Info("FileServer:HTTP", "-", "HTTP 服务器 goroutine 已启动，开始处理请求...")
-		if err := s.httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			s.mu.Lock()
-			s.running = false
+			if s.httpServer == srv {
+				s.running = false
+			}
 			s.mu.Unlock()
 			logger.Error("FileServer:HTTP", "-", "HTTP 服务器运行错误: %v", err)
 			s.manager.emitLog(LogEvent{
@@ -109,27 +113,33 @@ func (s *WebServer) Start(config *models.FileServerConfig) error {
 // Stop 停止 HTTP 服务器
 func (s *WebServer) Stop() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	logger.Debug("FileServer:HTTP", "-", "Stop 方法被调用")
 
 	if !s.running || s.httpServer == nil {
+		s.mu.Unlock()
 		logger.Verbose("FileServer:HTTP", "-", "HTTP 服务器未运行，无需停止")
 		return nil
 	}
 
+	s.running = false
+	srv := s.httpServer
+	s.httpServer = nil
+	s.mu.Unlock()
+
 	logger.Verbose("FileServer:HTTP", "-", "正在关闭 HTTP 服务器...")
 
-	// 创建一个带超时的上下文用于优雅关闭
+	// 在锁外执行 Shutdown 与 connWg.Wait，避免与活跃请求的 RLock 发生死锁
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := s.httpServer.Shutdown(ctx); err != nil {
-		logger.Error("FileServer:HTTP", "-", "停止 HTTP 服务器失败: %v", err)
-		return fmt.Errorf("停止 HTTP 服务器失败: %v", err)
+	var shutdownErr error
+	if err := srv.Shutdown(ctx); err != nil {
+		logger.Warn("FileServer:HTTP", "-", "优雅关闭 HTTP 服务器超时或失败，强制关闭连接: %v", err)
+		shutdownErr = err
+		if closeErr := srv.Close(); closeErr != nil {
+			logger.Error("FileServer:HTTP", "-", "强制关闭 HTTP 服务器失败: %v", closeErr)
+		}
 	}
-
-	s.running = false
 
 	logger.Verbose("FileServer:HTTP", "-", "等待所有连接处理完成...")
 	s.connWg.Wait()
@@ -142,6 +152,10 @@ func (s *WebServer) Stop() error {
 		Action:   ActionDisconnect,
 		Message:  "HTTP 服务器已停止",
 	})
+
+	if shutdownErr != nil {
+		return fmt.Errorf("停止 HTTP 服务器失败: %v", shutdownErr)
+	}
 
 	return nil
 }
@@ -244,75 +258,17 @@ func (s *WebServer) requestAuth(w http.ResponseWriter) {
 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
 }
 
-// safePath 安全检查路径，防止路径穿越攻击
+// safePath 安全检查路径，防止路径穿越与符号链接逃逸攻击
 func (s *WebServer) safePath(homeDir, requestedPath string) (string, error) {
-	// 清理请求路径
-	cleanedPath := filepath.Clean(requestedPath)
-
-	// 防止路径穿越
-	if strings.Contains(cleanedPath, "..") {
-		return "", fmt.Errorf("路径包含非法字符")
-	}
-
-	// 构建完整路径
-	fullPath := filepath.Join(homeDir, cleanedPath)
-
-	// 确保解析后的路径仍在 homeDir 内
-	resolvedPath, err := filepath.EvalSymlinks(fullPath)
-	if err != nil {
-		// 文件不存在时，对父目录进行符号链接解析而非直接回退
-		parentDir := filepath.Dir(fullPath)
-		resolvedParent, parentErr := filepath.EvalSymlinks(parentDir)
-		if parentErr != nil {
-			return "", fmt.Errorf("无法解析父目录: %v", parentErr)
-		}
-		resolvedPath = filepath.Join(resolvedParent, filepath.Base(fullPath))
-	}
-
-	// 添加路径分隔符以确保前缀匹配正确
-	homeDirAbs, err := filepath.Abs(homeDir)
-	if err != nil {
-		return "", fmt.Errorf("无法解析根目录: %v", err)
-	}
-
-	resolvedAbs, err := filepath.Abs(resolvedPath)
-	if err != nil {
-		return "", fmt.Errorf("无法解析请求路径: %v", err)
-	}
-
-	// 确保路径以根目录开头
-	if !strings.HasPrefix(resolvedAbs, homeDirAbs+string(filepath.Separator)) && resolvedAbs != homeDirAbs {
-		return "", fmt.Errorf("路径超出根目录范围")
-	}
-
-	return resolvedAbs, nil
+	return resolveSafePath(homeDir, requestedPath)
 }
 
 // getClientIP 获取客户端 IP 地址
+// 默认直接使用 r.RemoteAddr，避免无条件信任可伪造的 X-Forwarded-For / X-Real-Ip 请求头
 func (s *WebServer) getClientIP(r *http.Request) string {
-	// 优先从 X-Forwarded-For 获取（代理场景）
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff != "" {
-		parts := strings.Split(xff, ",")
-		if len(parts) > 0 {
-			return strings.TrimSpace(parts[0])
-		}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
 	}
-
-	// 其次从 X-Real-Ip 获取
-	xri := r.Header.Get("X-Real-Ip")
-	if xri != "" {
-		return xri
-	}
-
-	// 最后使用 RemoteAddr
-	ip := r.RemoteAddr
-	// 移除端口部分
-	if idx := strings.LastIndex(ip, ":"); idx != -1 {
-		ip = ip[:idx]
-	}
-	// 移除 IPv6 的方括号
-	ip = strings.Trim(ip, "[]")
-
-	return ip
+	return strings.Trim(r.RemoteAddr, "[]")
 }

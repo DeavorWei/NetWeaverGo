@@ -327,6 +327,31 @@ func TestTreeEngine_CyclicDependency(t *testing.T) {
 	assert.ErrorIs(t, err, ErrCyclicTreeRule)
 }
 
+func TestTreeEngine_IsolatedCyclicDependency(t *testing.T) {
+	// 同时存在合法根规则 Root 与孤立环 A <-> B，必须检出 ErrCyclicTreeRule
+	rules := []TreeRule{
+		{
+			ParseItem:  "Root",
+			ParentItem: "",
+			IsOutput:   true,
+		},
+		{
+			ParseItem:  "A",
+			ParentItem: "B",
+			IsOutput:   true,
+		},
+		{
+			ParseItem:  "B",
+			ParentItem: "A",
+			IsOutput:   true,
+		},
+	}
+
+	_, _, err := CompileTreeRules(rules)
+	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrCyclicTreeRule)
+}
+
 func TestTreeEngine_MissingParent(t *testing.T) {
 	rules := []TreeRule{
 		{

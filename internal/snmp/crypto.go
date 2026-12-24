@@ -67,6 +67,12 @@ func getKeyFilePath() string {
 // loadOrGenerateKey 从环境变量、密钥文件加载或自动生成新密钥
 // 返回 32-byte AES-256 密钥
 func loadOrGenerateKey() ([]byte, error) {
+	return loadOrGenerateKeyAt(getKeyFilePath())
+}
+
+// loadOrGenerateKeyAt 从环境变量或指定密钥文件加载，仅在文件不存在时生成新密钥。
+// 文件存在但读取失败（权限不足、I/O 故障或内容损坏）时直接返回错误，绝不覆写已有密钥文件。
+func loadOrGenerateKeyAt(keyFilePath string) ([]byte, error) {
 	logger.Debug("SNMP-Crypto", "-", "开始加载或生成 SNMP 加密密钥")
 
 	// 优先级 1: 环境变量（最高优先级，适用于容器化部署）
@@ -81,22 +87,29 @@ func loadOrGenerateKey() ([]byte, error) {
 	}
 
 	// 优先级 2: 从密钥文件加载
-	keyFilePath := getKeyFilePath()
 	logger.Debug("SNMP-Crypto", "-", "尝试从密钥文件加载: %s", keyFilePath)
 	if key, err := loadKeyFile(keyFilePath); err == nil {
 		logger.Info("SNMP-Crypto", "-", "从密钥文件加载加密密钥成功: %s", keyFilePath)
 		return key, nil
 	} else if !os.IsNotExist(err) {
-		// 文件存在但读取失败（权限问题或损坏）
-		logger.Warn("SNMP-Crypto", "-", "密钥文件读取失败: %v，将尝试生成新密钥", err)
+		// 文件存在但读取失败（权限问题、I/O 错误或长度损坏），绝不覆写已有 snmp_key.bin
+		logger.Error("SNMP-Crypto", "-", "密钥文件读取失败（拒绝覆盖已有密钥文件）: %s, err=%v", keyFilePath, err)
+		return nil, fmt.Errorf("读取已有密钥文件失败 (%s): %w", keyFilePath, err)
 	} else {
 		logger.Debug("SNMP-Crypto", "-", "密钥文件不存在: %s", keyFilePath)
 	}
 
-	// 优先级 3: 自动生成新密钥并写入文件
+	// 优先级 3: 自动生成新密钥并独占写入文件（O_CREATE|O_EXCL|O_WRONLY）
 	logger.Info("SNMP-Crypto", "-", "密钥文件不存在，自动生成新的随机密钥")
 	key, err := generateAndSaveKey(keyFilePath)
 	if err != nil {
+		// 若并发启动时另一方抢先创建了密钥文件，尝试回读已有密钥
+		if errors.Is(err, os.ErrExist) {
+			if existingKey, loadErr := loadKeyFile(keyFilePath); loadErr == nil {
+				logger.Info("SNMP-Crypto", "-", "检测到并发创建的密钥文件，已加载已有密钥: %s", keyFilePath)
+				return existingKey, nil
+			}
+		}
 		logger.Error("SNMP-Crypto", "-", "生成并保存密钥失败: %v", err)
 		return nil, fmt.Errorf("生成并保存密钥失败: %w", err)
 	}
@@ -139,12 +152,27 @@ func generateAndSaveKey(path string) ([]byte, error) {
 	return key, nil
 }
 
-// writeKeyFile 写入密钥文件（权限 0600）
+// writeKeyFile 独占创建并写入密钥文件（权限 0600，绝不覆写已有文件）
 func writeKeyFile(path string, key []byte) error {
-	// 使用 0600 权限写入（仅所有者可读写，防止其他用户访问）
-	err := os.WriteFile(path, key, 0600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
+		logger.Error("SNMP-Crypto", "-", "独占创建密钥文件失败: %s, %v", path, err)
+		return err
+	}
+	if _, err := file.Write(key); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
 		logger.Error("SNMP-Crypto", "-", "写入密钥文件失败: %s, %v", path, err)
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		logger.Error("SNMP-Crypto", "-", "同步密钥文件失败: %s, %v", path, err)
+		return err
+	}
+	if err := file.Close(); err != nil {
+		logger.Error("SNMP-Crypto", "-", "关闭密钥文件失败: %s, %v", path, err)
 		return err
 	}
 	logger.Info("SNMP-Crypto", "-", "密钥文件已写入（权限 0600）: %s", path)
@@ -258,21 +286,20 @@ func (c *CredentialCrypto) DecryptCredential(ciphertext string) (string, error) 
 // 辅助函数
 // ============================================================================
 
-// IsEncrypted 判断字符串是否已加密
-// 新格式：检查 ENC1: 前缀，可靠识别加密数据
-// 旧格式兼容：尝试 Base64 解码并检查长度是否足够包含 nonce + tag
+// IsEncrypted 判断字符串是否已加密。
+// 仅识别带明确版本前缀（ENC1:）且载荷为合法 Base64（长度至少包含 12 字节 nonce + 16 字节 GCM tag）的密文，
+// 避免将 ≥40 字符且恰好符合 Base64 字符集的合法明文口令误判为密文。
 func IsEncrypted(s string) bool {
-	if s == "" {
+	if !strings.HasPrefix(s, EncryptedPrefix) {
 		return false
 	}
 
-	// 新格式：检查前缀标记（可靠）
-	if strings.HasPrefix(s, EncryptedPrefix) {
-		return true
+	payload := strings.TrimPrefix(s, EncryptedPrefix)
+	if payload == "" {
+		return false
 	}
 
-	// 旧格式兼容：尝试 Base64 解码并检查长度
-	decoded, err := base64.StdEncoding.DecodeString(s)
+	decoded, err := base64.StdEncoding.DecodeString(payload)
 	if err != nil {
 		return false
 	}

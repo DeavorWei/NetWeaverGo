@@ -36,10 +36,15 @@ func (e *AggregateEngine) ParseWithTemplate(tpl *CompiledTemplate, rawText strin
 	var results []map[string]string
 	var currentRecord map[string]string
 	var filldownValues map[string]string
+	var filldownSet map[string]bool
 
 	// 初始化 filldown 存储
 	if len(tpl.Aggregation.Filldown) > 0 {
 		filldownValues = make(map[string]string)
+		filldownSet = make(map[string]bool, len(tpl.Aggregation.Filldown))
+		for _, field := range tpl.Aggregation.Filldown {
+			filldownSet[field] = true
+		}
 	}
 
 	for _, line := range lines {
@@ -71,24 +76,19 @@ func (e *AggregateEngine) ParseWithTemplate(tpl *CompiledTemplate, rawText strin
 			for k, v := range captures {
 				currentRecord[k] = v
 				// 更新 filldown 值
-				if filldownValues != nil {
-					for _, field := range tpl.Aggregation.Filldown {
-						if field == k {
-							filldownValues[k] = v
-							break
-						}
-					}
+				if filldownSet[k] {
+					filldownValues[k] = v
 				}
 			}
 
-			// 尝试从起始行捕获字段
-			e.applyCaptureRules(tpl.CompiledCaptureRules, line, currentRecord)
+			// 尝试从起始行捕获字段，并同步回写 filldownValues
+			e.applyCaptureRules(tpl.CompiledCaptureRules, line, currentRecord, filldownSet, filldownValues)
 			continue
 		}
 
-		// 如果当前有记录，尝试应用捕获规则
+		// 如果当前有记录，尝试应用捕获规则，并同步回写 filldownValues
 		if currentRecord != nil {
-			e.applyCaptureRules(tpl.CompiledCaptureRules, line, currentRecord)
+			e.applyCaptureRules(tpl.CompiledCaptureRules, line, currentRecord, filldownSet, filldownValues)
 		}
 	}
 
@@ -132,8 +132,8 @@ func (e *AggregateEngine) matchAndExtractFromRecordStart(patterns []*regexp.Rege
 	return false, nil
 }
 
-// applyCaptureRules 应用捕获规则到当前记录
-func (e *AggregateEngine) applyCaptureRules(rules []CompiledCaptureRule, line string, record map[string]string) {
+// applyCaptureRules 应用捕获规则到当前记录，并同步回写 filldownValues
+func (e *AggregateEngine) applyCaptureRules(rules []CompiledCaptureRule, line string, record map[string]string, filldownSet map[string]bool, filldownValues map[string]string) {
 	for _, rule := range rules {
 		match := rule.Pattern.FindStringSubmatch(line)
 		if match == nil {
@@ -164,6 +164,10 @@ func (e *AggregateEngine) applyCaptureRules(rules []CompiledCaptureRule, line st
 				default:
 					// 默认为 set 模式
 					record[name] = value
+				}
+
+				if filldownSet[name] && filldownValues != nil {
+					filldownValues[name] = record[name]
 				}
 			}
 		}

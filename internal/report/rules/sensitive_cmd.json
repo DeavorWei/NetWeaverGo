@@ -5125,7 +5125,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(encrypted|cipher|simple) ([^\\s]*)",
+    "pattern": "(?:encrypted|cipher|simple) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -6222,7 +6222,7 @@
       "display saved-configuration*",
       "display mac-authentication"
     ],
-    "pattern": "super password( level \\d+)? simple ([^\\s]*)",
+    "pattern": "super password(?: level \\d+)? simple ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -6233,7 +6233,7 @@
       "display saved-configuration*",
       "display mac-authentication"
     ],
-    "pattern": "super password( level \\d+)? cipher ([^\\s]*)",
+    "pattern": "super password(?: level \\d+)? cipher ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -7112,7 +7112,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(encrypted|cipher|simple) ([^\\s]*)",
+    "pattern": "(?:encrypted|cipher|simple) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -7162,7 +7162,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(password|secret|md5) ([^\\s]*)",
+    "pattern": "(?:password|secret|md5) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -7187,7 +7187,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(administrative-key|des-key) ([^\\s]*)",
+    "pattern": "(?:administrative-key|des-key) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -7312,7 +7312,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(admin-password|password) \"([^\\s]*)\"",
+    "pattern": "(?:admin-password|password) \"([^\\s]*)\"",
     "replacement": "****",
     "isRegex": true
   },
@@ -7512,7 +7512,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(encrypted|cipher|simple) ([^\\s]*)",
+    "pattern": "(?:encrypted|cipher|simple) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -7562,7 +7562,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(password|secret|md5) ([^\\s]*)",
+    "pattern": "(?:password|secret|md5) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -7587,7 +7587,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(administrative-key|des-key) ([^\\s]*)",
+    "pattern": "(?:administrative-key|des-key) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -7712,7 +7712,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(admin-password|password) \"([^\\s]*)\"",
+    "pattern": "(?:admin-password|password) \"([^\\s]*)\"",
     "replacement": "****",
     "isRegex": true
   },
@@ -7887,7 +7887,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(CISCO|HUAWEI) HMD5-key : ([^\\s]*)",
+    "pattern": "(?:CISCO|HUAWEI) HMD5-key : ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -7912,7 +7912,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(password|encrypted|boot-password) ([^\\s]*)",
+    "pattern": "(?:password|encrypted|boot-password) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -8212,7 +8212,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(encrypted|cipher|simple|irreversible-cipher) ([^\\s]*)",
+    "pattern": "(?:encrypted|cipher|simple|irreversible-cipher) ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -8437,7 +8437,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(authentication-key|message-digest-key) \\d+ md5 ([^\\s]*)",
+    "pattern": "(?:authentication-key|message-digest-key) \\d+ md5 ([^\\s]*)",
     "replacement": "****",
     "isRegex": true
   },
@@ -8562,7 +8562,7 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "(ssh-rsa|ascii-text) \"([\\s\\S]*)\"",
+    "pattern": "(?:ssh-rsa|ascii-text) \"([\\s\\S]*)\"",
     "replacement": "****",
     "isRegex": true
   },

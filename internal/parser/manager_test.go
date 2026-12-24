@@ -292,4 +292,25 @@ func TestCalculateTemplateSpecificity_Priority(t *testing.T) {
 	assert.Greater(t, exactScore, seriesScore, "精准匹配得分应高于系列归一化")
 	assert.Greater(t, seriesScore, wildcardScore, "系列归一化得分应高于粗粒度前缀通配")
 	assert.Greater(t, wildcardScore, globalScore, "前缀通配得分应高于全量通配")
+
+	// 多条粗通配取最大特异度而非累加，绝不能反超精准型号匹配
+	multiCoarseApplies := &models.TemplateAppliesTo{
+		Models: []string{"S5735-*", "S573*", "S57*", "S5*", "S*", "S5700", "*"},
+	}
+	multiCoarseScore := calculateTemplateSpecificity(multiCoarseApplies, model, "V200")
+	assert.Equal(t, seriesScore, multiCoarseScore, "模型维度应取最高特异度(50)而非累加")
+	assert.Greater(t, exactScore, multiCoarseScore, "精准型号匹配必须高于多条粗通配组合")
+}
+
+func TestParserManager_VendorNormalization(t *testing.T) {
+	mgr := NewParserManager()
+	require.NoError(t, mgr.ReloadVendor("  HUAWEI  "))
+
+	snap, err := mgr.GetSnapshot("Huawei")
+	require.NoError(t, err)
+	assert.Equal(t, "huawei", snap.Vendor())
+
+	p, err := mgr.GetParser("HUAWEI")
+	require.NoError(t, err)
+	assert.NotNil(t, p)
 }

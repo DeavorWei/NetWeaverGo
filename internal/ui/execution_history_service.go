@@ -4,13 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/NetWeaverGo/core/internal/config"
+	"github.com/NetWeaverGo/core/internal/desktop"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/taskexec"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -21,11 +20,22 @@ type ExecutionHistoryService struct {
 	wailsApp             *application.App
 	taskExecutionService *taskexec.TaskExecutionService
 	repo                 taskexec.Repository // 新增：直接依赖 Repository
+	osBridge             *desktop.OSBridge
 }
 
 // NewExecutionHistoryService 创建历史记录服务实例
 func NewExecutionHistoryService(repo taskexec.Repository) *ExecutionHistoryService {
-	return &ExecutionHistoryService{repo: repo}
+	return &ExecutionHistoryService{
+		repo:     repo,
+		osBridge: desktop.NewOSBridge(),
+	}
+}
+
+func (s *ExecutionHistoryService) getOSBridge() *desktop.OSBridge {
+	if s.osBridge != nil {
+		return s.osBridge
+	}
+	return desktop.NewOSBridge()
 }
 
 // SetTaskExecutionService 设置统一任务执行服务（阶段5：统一执行历史）
@@ -651,7 +661,6 @@ func calculateUnitProgress(unit taskexec.TaskRunUnit) int {
 // ==================== 文件操作 API ====================
 
 // OpenFileLocation 使用系统资源管理器打开文件所在文件夹并选中文件
-// 仅支持 Windows 系统
 func (s *ExecutionHistoryService) OpenFileLocation(req FileLocationRequest) (*FileLocationResponse, error) {
 	logger.Info("ExecutionHistoryService", req.RunID, "打开文件位置: type=%s, unitId=%s", req.FileType, req.UnitID)
 
@@ -680,10 +689,8 @@ func (s *ExecutionHistoryService) OpenFileLocation(req FileLocationRequest) (*Fi
 		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("访问文件失败: %v", err)}, nil
 	}
 
-	// 4. Windows: 使用 explorer /select,"filepath" 选中文件
-	cmd := exec.Command("explorer", "/select,", filePath)
-
-	if err := cmd.Start(); err != nil {
+	// 4. 委托 OSBridge 打开文件所在位置并选中文件
+	if err := s.getOSBridge().OpenFileLocation(filePath); err != nil {
 		logger.Error("ExecutionHistoryService", "-", "打开文件位置失败: %v", err)
 		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("打开失败: %v", err)}, nil
 	}
@@ -731,18 +738,8 @@ func (s *ExecutionHistoryService) OpenFileWithDefaultApp(req OpenFileWithDefault
 		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("访问文件失败: %v", err)}, nil
 	}
 
-	// 4. 使用系统默认应用打开文件
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "", filePath)
-	case "darwin":
-		cmd = exec.Command("open", filePath)
-	default: // linux and others
-		cmd = exec.Command("xdg-open", filePath)
-	}
-
-	if err := cmd.Start(); err != nil {
+	// 4. 委托 OSBridge 使用系统默认应用打开文件（消除 cmd /c start 注入风险）
+	if err := s.getOSBridge().OpenFileWithDefaultApp(filePath); err != nil {
 		logger.Error("ExecutionHistoryService", "-", "打开文件失败: %v", err)
 		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("打开失败: %v", err)}, nil
 	}

@@ -26,18 +26,24 @@ import (
 var version = "dev"
 
 func main() {
+	if err := run(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	// 注入构建版本号，供升级前数据库备份等场景使用
 	config.SetAppVersion(version)
 
 	pm := config.GetPathManager()
 	if err := pm.EnsureDirectories(); err != nil {
 		fmt.Printf("存储目录初始化失败: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
 	if err := logger.InitGlobalLogger(pm.GetAppLogPath()); err != nil {
 		fmt.Printf("日志系统初始化失败: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
 	// 初始化前端日志写入器
@@ -50,9 +56,19 @@ func main() {
 	dbs, err := bootstrap.InitDatabases(pm)
 	if err != nil {
 		logger.Error("System", "-", "数据库初始化失败: %v", err)
-		os.Exit(1)
+		logger.CloseFrontendLogWriter()
+		return err
 	}
+	// 优雅退出 LIFO 顺序：
+	// 1. taskScheduler.Stop()
+	// 2. fileServerService.ServiceShutdown()
+	// 3. pingService.StopBatchPing()
+	// 4. tracertService.StopTracert()
+	// 5. taskExecutionService.Stop()
+	// 6. logger.CloseFrontendLogWriter()
+	// 7. dbs.Close()
 	defer dbs.Close()
+	defer logger.CloseFrontendLogWriter()
 
 	// 脱敏引擎启动自检（P2-3）：输出有效/损坏规则清单，损坏规则逐条 WARN
 	report.LogSanitizerHealth()
@@ -67,10 +83,10 @@ func main() {
 	// A3-α/P2-1：启动阶段预热 XmlConfig 引擎，触发不兼容清单与正则改写留痕告警
 	_ = parser.GetDefaultXmlConfigEngine()
 
-	runGUI(dbs)
+	return runGUI(dbs)
 }
 
-func runGUI(dbs *bootstrap.Databases) {
+func runGUI(dbs *bootstrap.Databases) error {
 	logger.Info("System", "-", "正在初始化 Wails GUI 环境...")
 
 	// 初始化解析器管理器并挂载用户模板持久化数据源（打通断头路 #2）
@@ -79,7 +95,7 @@ func runGUI(dbs *bootstrap.Databases) {
 	parserManager.SetUserTemplateSource(parseTemplateRepo)
 	if err := parserManager.Bootstrap(); err != nil {
 		logger.Error("System", "-", "解析器管理器初始化失败: %v", err)
-		os.Exit(1)
+		return fmt.Errorf("解析器管理器初始化失败: %w", err)
 	}
 
 	// §10.3 解析引擎灰度模式设置接通（支持 auto / tree_only / legacy_only 应急回退）
@@ -97,6 +113,7 @@ func runGUI(dbs *bootstrap.Databases) {
 	// 创建应用级共享的统一任务执行服务（阶段1：统一运行时服务化）
 	taskExecutionService := taskexec.NewTaskExecutionService(dbs.Main, parserManager)
 	taskExecutionService.Start()
+	defer taskExecutionService.Stop()
 	logger.Info("System", "-", "统一任务执行服务已启动")
 
 	// 创建 CEAS 硬件清单与批次预警管理服务（P3）
@@ -129,6 +146,22 @@ func runGUI(dbs *bootstrap.Databases) {
 	pingService := ui.NewPingService()                       // 批量 Ping 服务
 	tracertService := ui.NewTracertService()                 // Tracert 路径探测服务
 	fileServerService := ui.NewFileServerService(dbs.Main)   // 文件服务器服务
+	// 按逆序注册退出清理钩子（LIFO）：fileServerService -> pingService -> tracertService -> taskExecutionService
+	defer func() {
+		if err := tracertService.StopTracert(); err != nil {
+			logger.Warn("System", "-", "停止 Tracert 服务失败: %v", err)
+		}
+	}()
+	defer func() {
+		if err := pingService.StopBatchPing(); err != nil {
+			logger.Warn("System", "-", "停止批量 Ping 服务失败: %v", err)
+		}
+	}()
+	defer func() {
+		if err := fileServerService.ServiceShutdown(); err != nil {
+			logger.Warn("System", "-", "关闭文件服务器服务失败: %v", err)
+		}
+	}()
 	frontendLogService := ui.NewFrontendLogService()         // 前端日志服务
 	bizCompareService := ui.NewBizCompareService(dbs.Main)   // 业务比对服务
 	riskCommandService := ui.NewRiskCommandService(dbs.Main) // 高危命令管理服务
@@ -150,7 +183,7 @@ func runGUI(dbs *bootstrap.Databases) {
 	assetsFS, err := fs.Sub(core.FrontendAssets, "frontend/dist")
 	if err != nil {
 		logger.Error("System", "-", "无法初始化嵌入资产子集: %v", err)
-		return
+		return fmt.Errorf("无法初始化嵌入资产子集: %w", err)
 	}
 
 	// 调试：打印资源列表，确保 index.html 存在于子 FS 根目录
@@ -224,13 +257,17 @@ func runGUI(dbs *bootstrap.Databases) {
 	if err := taskScheduler.Start(); err != nil {
 		logger.Error("System", "-", "任务调度器启动失败，定时调度功能将不可用: %v", err)
 	}
-	defer taskScheduler.Stop()
+	defer func() {
+		if err := taskScheduler.Stop(); err != nil {
+			logger.Warn("System", "-", "停止任务调度器失败: %v", err)
+		}
+	}()
 
 	logger.Info("System", "-", "正在启动 Wails 应用主循环...")
 	if err := app.Run(); err != nil {
 		logger.Error("System", "-", "GUI 应用程序崩溃或异常退出: %v", err)
+		return fmt.Errorf("GUI 应用程序崩溃或异常退出: %w", err)
 	}
 
-	// 关闭前端日志写入器
-	logger.CloseFrontendLogWriter()
+	return nil
 }

@@ -2,53 +2,52 @@ package fileserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	urlpath "path"
 	"path/filepath"
+	"strings"
 
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
+const maxHTTPUploadBytes int64 = 512 << 20 // 512MB 上传上限
+
 // handleRequest 处理所有 HTTP 请求
 func (s *WebServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	config := s.config
-	running := s.running
-	s.mu.RUnlock()
-
-	if !running {
+	if !s.running {
+		s.mu.RUnlock()
 		http.Error(w, "Server not running", http.StatusServiceUnavailable)
 		return
 	}
-
-	// 增加连接计数
+	config := s.config
 	s.connWg.Add(1)
+	s.mu.RUnlock()
 	defer s.connWg.Done()
 
 	// 获取客户端 IP
 	clientIP := s.getClientIP(r)
 
-	// 清理路径 - 使用正斜杠确保 URL 格式正确
-	path := filepath.Clean(r.URL.Path)
-	if path == "." {
-		path = "/"
+	reqPath := r.URL.Path
+	if reqPath == "" {
+		reqPath = "/"
 	}
-	// Windows 下 filepath.Clean 会使用反斜杠，需要转换为正斜杠
-	path = filepath.ToSlash(path)
 
-	logger.Verbose("FileServer:HTTP", clientIP, "%s %s", r.Method, path)
+	logger.Verbose("FileServer:HTTP", clientIP, "%s %s", r.Method, reqPath)
 
 	// 路由请求
 	switch r.Method {
 	case http.MethodGet:
-		s.handleGet(w, r, config, clientIP, path)
+		s.handleGet(w, r, config, clientIP, reqPath)
 	case http.MethodPut, http.MethodPost:
-		s.handleUpload(w, r, config, clientIP, path)
+		s.handleUpload(w, r, config, clientIP, reqPath)
 	case http.MethodDelete:
-		s.handleDelete(w, r, config, clientIP, path)
+		s.handleDelete(w, r, config, clientIP, reqPath)
 	case http.MethodOptions:
 		s.handleOptions(w, r)
 	default:
@@ -93,7 +92,8 @@ func (s *WebServer) handleGet(w http.ResponseWriter, r *http.Request, config *mo
 
 	// 如果是目录，处理目录请求
 	if info.IsDir() {
-		s.handleDirectoryBrowse(w, r, config, clientIP, safePath, path)
+		displayPath := urlpath.Clean("/" + strings.TrimLeft(strings.ReplaceAll(path, "\\", "/"), "/"))
+		s.handleDirectoryBrowse(w, r, config, clientIP, safePath, displayPath)
 		return
 	}
 
@@ -190,11 +190,24 @@ func (s *WebServer) handleUpload(w http.ResponseWriter, r *http.Request, config 
 		return
 	}
 
-	// 安全检查：防止路径穿越
+	// 安全检查：防止路径穿越与符号链接逃逸
 	safePath, err := s.safePath(config.HomeDir, path)
 	if err != nil {
 		logger.Warn("FileServer:HTTP", clientIP, "路径安全检查失败: %s, err: %v", path, err)
 		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	homeDirAbs, err := resolveCanonicalRoot(config.HomeDir)
+	if err != nil || isSamePath(homeDirAbs, safePath) {
+		logger.Warn("FileServer:HTTP", clientIP, "拒绝上传覆盖根目录: %s", path)
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	if existingInfo, statErr := os.Stat(safePath); statErr == nil && existingInfo.IsDir() {
+		logger.Warn("FileServer:HTTP", clientIP, "拒绝上传覆盖目录: %s", path)
+		http.Error(w, "Bad request: target is a directory", http.StatusBadRequest)
 		return
 	}
 
@@ -206,22 +219,48 @@ func (s *WebServer) handleUpload(w http.ResponseWriter, r *http.Request, config 
 		return
 	}
 
-	// 创建文件
-	file, err := os.Create(safePath)
+	// 限制上传大小，先写临时文件，全部写入成功后再原子替换，失败清理残缺文件
+	limitedBody := http.MaxBytesReader(w, r.Body, maxHTTPUploadBytes)
+	tmpFile, err := os.CreateTemp(dir, ".upload-*.tmp")
 	if err != nil {
-		logger.Error("FileServer:HTTP", clientIP, "创建文件失败: %s, err: %v", path, err)
+		logger.Error("FileServer:HTTP", clientIP, "创建临时文件失败: %s, err: %v", path, err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	defer file.Close()
+	tmpPath := tmpFile.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
-	// 复制请求体到文件
-	size, err := io.Copy(file, r.Body)
+	size, err := io.Copy(tmpFile, limitedBody)
 	if err != nil {
-		logger.Error("FileServer:HTTP", clientIP, "写入文件失败: %s, err: %v", path, err)
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			logger.Warn("FileServer:HTTP", clientIP, "上传文件超出大小限制 (%d bytes): %s", maxHTTPUploadBytes, path)
+			http.Error(w, "Request entity too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		logger.Error("FileServer:HTTP", clientIP, "写入临时文件失败: %s, err: %v", path, err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
+
+	if err := tmpFile.Close(); err != nil {
+		logger.Error("FileServer:HTTP", clientIP, "关闭临时文件失败: %s, err: %v", path, err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	if err := os.Rename(tmpPath, safePath); err != nil {
+		logger.Error("FileServer:HTTP", clientIP, "移动临时文件失败: %s, err: %v", path, err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+	committed = true
 
 	logger.Info("FileServer:HTTP", clientIP, "上传文件成功: %s (%d bytes)", path, size)
 	s.manager.emitLog(LogEvent{
@@ -257,11 +296,27 @@ func (s *WebServer) handleDelete(w http.ResponseWriter, r *http.Request, config 
 		return
 	}
 
-	// 安全检查：防止路径穿越
+	// 安全检查：防止路径穿越与符号链接逃逸
 	safePath, err := s.safePath(config.HomeDir, path)
 	if err != nil {
 		logger.Warn("FileServer:HTTP", clientIP, "路径安全检查失败: %s, err: %v", path, err)
 		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	// 严禁删除根目录本身
+	homeDirAbs, err := resolveCanonicalRoot(config.HomeDir)
+	if err != nil || isSamePath(homeDirAbs, safePath) {
+		logger.Warn("FileServer:HTTP", clientIP, "拒绝删除根目录: %s", path)
+		s.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolHTTP,
+			ClientIP: clientIP,
+			Action:   ActionError,
+			Message:  "拒绝删除根目录",
+			File:     path,
+		})
+		http.Error(w, "Forbidden: cannot delete root directory", http.StatusForbidden)
 		return
 	}
 

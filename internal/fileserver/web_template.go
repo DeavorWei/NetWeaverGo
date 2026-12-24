@@ -1,6 +1,7 @@
 package fileserver
 
 import (
+	"encoding/json"
 	"fmt"
 	"html"
 	"net/http"
@@ -67,7 +68,7 @@ func (s *WebServer) renderDirectoryListing(w http.ResponseWriter, urlPath string
 	canDelete := config.AllowDel
 
 	// HTML 头部和样式 - 简洁风格
-	html := `<!DOCTYPE html>
+	htmlContent := `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 	   <meta charset="UTF-8">
@@ -108,8 +109,8 @@ func (s *WebServer) renderDirectoryListing(w http.ResponseWriter, urlPath string
 		if !strings.HasSuffix(parentPath, "/") {
 			parentPath += "/"
 		}
-		html += `                <tr>
-	                   <td><a href="` + parentPath + `" class="file-link"><span class="icon">📁</span> ..</a></td>
+		htmlContent += `                <tr>
+	                   <td><a href="` + html.EscapeString(parentPath) + `" class="file-link"><span class="icon">📁</span> ..</a></td>
 	                   <td class="size">-</td>
 	                   <td class="modified">-</td>
 	                   <td class="actions">-</td>
@@ -134,18 +135,17 @@ func (s *WebServer) renderDirectoryListing(w http.ResponseWriter, urlPath string
 		return t.Format("2006-01-02 15:04")
 	}
 
-	// 先添加目录，再添加文件（对文件名和路径进行 HTML 转义防止 XSS）
+	// 先添加目录，再添加文件（对文件名和路径进行 HTML 转义，使用 data-* 属性防止 XSS）
 	for _, f := range files {
 		if f.IsDir {
 			safeName := escapeHTML(f.Name)
 			dirPath := urlPath + f.Name + "/"
 			safeDirPath := escapeHTML(dirPath)
-			jsDirPath := escapeJS(dirPath)
 			deleteBtn := ""
 			if canDelete {
-				deleteBtn = `<button class="btn btn-delete" onclick="deleteItem('` + jsDirPath + `', true)" title="删除">删除</button>`
+				deleteBtn = `<button type="button" class="btn btn-delete" data-path="` + safeDirPath + `" data-isdir="true" title="删除">删除</button>`
 			}
-			html += `                <tr>
+			htmlContent += `                <tr>
 	                   <td><a href="` + safeDirPath + `" class="file-link"><span class="icon">📁</span> ` + safeName + `/</a></td>
 	                   <td class="size">-</td>
 	                   <td class="modified">` + formatTime(f.ModTime) + `</td>
@@ -160,19 +160,18 @@ func (s *WebServer) renderDirectoryListing(w http.ResponseWriter, urlPath string
 			safeName := escapeHTML(f.Name)
 			filePath := urlPath + f.Name
 			safeFilePath := escapeHTML(filePath)
-			jsFilePath := escapeJS(filePath)
 			// 构建操作按钮
 			var actionBtns string
 			if canDownload {
 				actionBtns += `<a href="` + safeFilePath + `" download class="btn btn-download" title="下载">下载</a>`
 			}
 			if canDelete {
-				actionBtns += ` <button class="btn btn-delete" onclick="deleteItem('` + jsFilePath + `', false)" title="删除">删除</button>`
+				actionBtns += ` <button type="button" class="btn btn-delete" data-path="` + safeFilePath + `" data-isdir="false" title="删除">删除</button>`
 			}
 			if actionBtns == "" {
 				actionBtns = "-"
 			}
-			html += `                <tr>
+			htmlContent += `                <tr>
 	                   <td><a href="` + safeFilePath + `" class="file-link"><span class="icon">📄</span> ` + safeName + `</a></td>
 	                   <td class="size">` + formatSize(f.Size) + `</td>
 	                   <td class="modified">` + formatTime(f.ModTime) + `</td>
@@ -184,11 +183,16 @@ func (s *WebServer) renderDirectoryListing(w http.ResponseWriter, urlPath string
 
 	// 如果目录为空（除了可能有的上级目录）
 	if len(files) == 0 && urlPath == "/" {
-		html += `                <tr><td colspan="4" class="empty">目录为空</td></tr>
+		htmlContent += `                <tr><td colspan="4" class="empty">目录为空</td></tr>
 `
 	}
 
-	html += `            </tbody>
+	currentPathJSON, err := json.Marshal(urlPath)
+	if err != nil {
+		currentPathJSON = []byte(`"/"`)
+	}
+
+	htmlContent += `            </tbody>
 	       </table>
 	       <div class="footer">
 	           NetWeaverGo HTTP File Server
@@ -196,10 +200,21 @@ func (s *WebServer) renderDirectoryListing(w http.ResponseWriter, urlPath string
 	   </div>
 	   <div class="drop-zone" id="dropZone">拖放文件到此处上传</div>
 	   <script>
-	       // 当前目录路径
-	       const currentPath = '` + urlPath + `';
+	       // 当前目录路径（经 JSON 编码注入，自动转义特殊字符与闭合标签）
+	       const currentPath = ` + string(currentPathJSON) + `;
 	       const canUpload = ` + fmt.Sprintf("%v", canUpload) + `;
 	       const canDelete = ` + fmt.Sprintf("%v", canDelete) + `;
+
+	       // 事件委托处理删除按钮，避免内联 JS 字符串拼接
+	       document.addEventListener('click', (e) => {
+	           const btn = e.target.closest('.btn-delete[data-path]');
+	           if (!btn) return;
+	           const itemPath = btn.getAttribute('data-path');
+	           const isDir = btn.getAttribute('data-isdir') === 'true';
+	           if (itemPath) {
+	               deleteItem(itemPath, isDir);
+	           }
+	       });
 
 	       // 显示提示消息
 	       function showToast(message, type) {
@@ -350,20 +365,10 @@ func (s *WebServer) renderDirectoryListing(w http.ResponseWriter, urlPath string
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(html))
+	w.Write([]byte(htmlContent))
 }
 
 // escapeHTML 转义 HTML 特殊字符，防止 XSS 攻击
 func escapeHTML(s string) string {
 	return html.EscapeString(s)
-}
-
-// escapeJS 转义 JavaScript 字符串中的特殊字符，防止 onclick 注入
-func escapeJS(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `'`, `\'`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	s = strings.ReplaceAll(s, "\n", `\n`)
-	s = strings.ReplaceAll(s, "\r", `\r`)
-	return s
 }

@@ -22,7 +22,7 @@ const (
 	hostKeyPolicyInsecure  = "insecure"
 )
 
-var knownHostsWriteMu sync.Mutex
+var knownHostsMu sync.RWMutex
 
 func resolveHostKeyPolicy(cfg Config) (string, string) {
 	policy := strings.ToLower(strings.TrimSpace(cfg.HostKeyPolicy))
@@ -78,24 +78,44 @@ func strictKnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 	if err := ensureKnownHostsFile(path); err != nil {
 		return nil, err
 	}
-	cb, err := knownhosts.New(path)
+	knownHostsMu.RLock()
+	_, err := knownhosts.New(path)
+	knownHostsMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
-	return cb, nil
+
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		knownHostsMu.RLock()
+		cb, err := knownhosts.New(path)
+		knownHostsMu.RUnlock()
+		if err != nil {
+			return err
+		}
+		return cb(hostname, remote, key)
+	}, nil
 }
 
 func acceptNewKnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 	if err := ensureKnownHostsFile(path); err != nil {
 		return nil, err
 	}
-	strictCB, err := knownhosts.New(path)
+	knownHostsMu.RLock()
+	_, err := knownhosts.New(path)
+	knownHostsMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
 
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		err := strictCB(hostname, remote, key)
+		knownHostsMu.RLock()
+		strictCB, err := knownhosts.New(path)
+		knownHostsMu.RUnlock()
+		if err != nil {
+			return err
+		}
+
+		err = strictCB(hostname, remote, key)
 		if err == nil {
 			return nil
 		}
@@ -107,10 +127,9 @@ func acceptNewKnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 
 		// Want 为空表示未记录该主机，按 accept_new 策略写入并放行。
 		if len(keyErr.Want) == 0 {
-			if appendErr := appendKnownHost(path, hostname, key); appendErr != nil {
-				return fmt.Errorf("新增 known_hosts 失败: %w", appendErr)
+			if appendErr := appendKnownHost(path, hostname, remote, key); appendErr != nil {
+				return appendErr
 			}
-			logger.Info("SSH", hostname, "检测到新主机密钥，已写入 known_hosts")
 			return nil
 		}
 		return fmt.Errorf("主机密钥不匹配: %w", err)
@@ -118,6 +137,12 @@ func acceptNewKnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 }
 
 func ensureKnownHostsFile(path string) error {
+	knownHostsMu.Lock()
+	defer knownHostsMu.Unlock()
+	return ensureKnownHostsFileLocked(path)
+}
+
+func ensureKnownHostsFileLocked(path string) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("known_hosts 路径为空")
 	}
@@ -139,45 +164,79 @@ func ensureKnownHostsFile(path string) error {
 	return file.Close()
 }
 
-func appendKnownHost(path string, hostname string, key ssh.PublicKey) error {
-	knownHostsWriteMu.Lock()
-	defer knownHostsWriteMu.Unlock()
+func appendKnownHost(path string, hostname string, remote net.Addr, key ssh.PublicKey) error {
+	knownHostsMu.Lock()
+	defer knownHostsMu.Unlock()
+
+	if err := ensureKnownHostsFileLocked(path); err != nil {
+		return fmt.Errorf("新增 known_hosts 失败: %w", err)
+	}
+
+	// 写锁内重读并二次校验同主机密钥，防止并发写入重复条目或静默覆盖/追加冲突密钥
+	strictCB, err := knownhosts.New(path)
+	if err != nil {
+		return fmt.Errorf("新增 known_hosts 失败: %w", err)
+	}
+	if checkErr := strictCB(hostname, remote, key); checkErr == nil {
+		// 已被其他并发连接写入相同主机密钥，幂等放行
+		return nil
+	} else {
+		var keyErr *knownhosts.KeyError
+		if !errors.As(checkErr, &keyErr) {
+			return fmt.Errorf("新增 known_hosts 失败: %w", checkErr)
+		}
+		if len(keyErr.Want) > 0 {
+			return fmt.Errorf("主机密钥不匹配: %w", checkErr)
+		}
+	}
 
 	normalizedHost := knownhosts.Normalize(hostname)
 	line := knownhosts.Line([]string{normalizedHost}, key)
 
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
-		return err
+		return fmt.Errorf("新增 known_hosts 失败: %w", err)
 	}
-	defer func() { _ = file.Close() }()
 
 	writer := bufio.NewWriter(file)
 	if _, err := writer.WriteString(line + "\n"); err != nil {
-		return err
+		_ = file.Close()
+		return fmt.Errorf("新增 known_hosts 失败: %w", err)
 	}
-	return writer.Flush()
+	if err := writer.Flush(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("新增 known_hosts 失败: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("新增 known_hosts 失败: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("新增 known_hosts 失败: %w", err)
+	}
+
+	logger.Info("SSH", hostname, "检测到新主机密钥，已写入 known_hosts")
+	return nil
 }
 
 // RemoveKnownHost 删除 known_hosts 中与指定主机完全匹配的记录。
 func RemoveKnownHost(path string, hostname string) (bool, error) {
-	if err := ensureKnownHostsFile(path); err != nil {
-		return false, err
-	}
-
 	normalizedHost := knownhosts.Normalize(strings.TrimSpace(hostname))
 	if normalizedHost == "" {
 		return false, fmt.Errorf("主机地址为空")
 	}
 
-	knownHostsWriteMu.Lock()
-	defer knownHostsWriteMu.Unlock()
+	knownHostsMu.Lock()
+	defer knownHostsMu.Unlock()
+
+	if err := ensureKnownHostsFileLocked(path); err != nil {
+		return false, err
+	}
 
 	file, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = file.Close() }()
 
 	keptLines := make([]string, 0)
 	removed := false
@@ -211,16 +270,58 @@ func RemoveKnownHost(path string, hostname string) (bool, error) {
 
 		keptLines = append(keptLines, line)
 	}
-	if err := scanner.Err(); err != nil {
-		return false, err
+	scanErr := scanner.Err()
+	// 先显式关闭读句柄，确保 Windows 下后续 os.Rename 原子替换不会因句柄占用失败
+	closeErr := file.Close()
+	if scanErr != nil {
+		return false, scanErr
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+
+	if !removed {
+		return false, nil
 	}
 
 	content := strings.Join(keptLines, "\n")
 	if len(keptLines) > 0 {
 		content += "\n"
 	}
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+
+	// 同目录创建临时文件 -> 0600 权限 -> 写入 -> Sync -> Close -> os.Rename 原子替换
+	dir := filepath.Dir(path)
+	tmpFile, err := os.CreateTemp(dir, ".known_hosts.tmp-*")
+	if err != nil {
 		return false, err
 	}
-	return removed, nil
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmpFile.Chmod(0600); err != nil {
+		_ = tmpFile.Close()
+		return false, err
+	}
+	if _, err := tmpFile.WriteString(content); err != nil {
+		_ = tmpFile.Close()
+		return false, err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return false, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return false, err
+	}
+
+	if err := os.Rename(tmpPath, path); err != nil {
+		return false, err
+	}
+	cleanupTmp = false
+	return true, nil
 }

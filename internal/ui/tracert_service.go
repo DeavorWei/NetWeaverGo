@@ -54,7 +54,8 @@ type TracertService struct {
 	continuousMu     sync.Mutex
 
 	// Geo resolver (进程级单例引用，通过 GetGlobalGeoResolver 获取)
-	geoResolver *TracertGeoResolver
+	geoResolver   *TracertGeoResolver
+	geoResolverMu sync.RWMutex
 }
 
 // NewTracertService creates a new TracertService instance.
@@ -92,7 +93,20 @@ func (s *TracertService) emitHeartbeat(round int64, elapsedMs int64, isResolving
 
 // getIsResolving 检查Geo解析器是否还有待查询的IP
 func (s *TracertService) getIsResolving() bool {
-	return s.geoResolver != nil && s.geoResolver.HasPendingIPs()
+	s.geoResolverMu.RLock()
+	resolver := s.geoResolver
+	s.geoResolverMu.RUnlock()
+	return resolver != nil && resolver.HasPendingIPs()
+}
+
+// getMinReachedTTL 在读锁保护下读取当前最小到达 TTL
+func (s *TracertService) getMinReachedTTL() int32 {
+	s.progressMu.RLock()
+	defer s.progressMu.RUnlock()
+	if s.progress == nil {
+		return 0
+	}
+	return atomic.LoadInt32(&s.progress.MinReachedTTL)
 }
 
 // StartTracert starts a tracert operation.
@@ -136,13 +150,13 @@ func (s *TracertService) StartTracert(req TracertRequest) (*icmp.TracertProgress
 	}
 
 	// Create new engine
-	s.engine = icmp.NewTracertEngine(config)
+	engine := icmp.NewTracertEngine(config)
 
-	if err := s.engine.InitSockets(); err != nil {
-		s.engine = nil
+	if err := engine.InitSockets(); err != nil {
 		s.engineMu.Unlock()
 		return nil, fmt.Errorf("Socket 初始化失败: %v", err)
 	}
+	s.engine = engine
 
 	// 生成唯一 sessionId
 	sessionID := fmt.Sprintf("%s-%d", target, time.Now().UnixMilli())
@@ -153,9 +167,12 @@ func (s *TracertService) StartTracert(req TracertRequest) (*icmp.TracertProgress
 	initialProgress.SessionID = sessionID
 	s.setProgress(initialProgress)
 
-	// 获取全局 Geo 解析器单例并设置 sessionId
-	s.geoResolver = GetGlobalGeoResolver(s.emitEvent)
-	s.geoResolver.SetSessionID(sessionID)
+	// 获取全局 Geo 解析器单例并设置 sessionId（加锁保护 s.geoResolver 写入）
+	geoResolver := GetGlobalGeoResolver(s.emitEvent)
+	geoResolver.SetSessionID(sessionID)
+	s.geoResolverMu.Lock()
+	s.geoResolver = geoResolver
+	s.geoResolverMu.Unlock()
 
 	s.engineMu.Unlock()
 
@@ -170,40 +187,51 @@ func (s *TracertService) StartTracert(req TracertRequest) (*icmp.TracertProgress
 	s.continuousCancel = continuousCancel
 	s.continuousMu.Unlock()
 
-	// Background execution
-	go func() {
-		defer continuousCancel()
+	// Background execution（传入局部 engine 与 geoResolver，退出时释放 ICMP socket）
+	go func(eng *icmp.TracertEngine, resolver *TracertGeoResolver) {
+		defer func() {
+			continuousCancel()
+			eng.Close()
+			s.engineMu.Lock()
+			if s.engine == eng {
+				s.engine = nil
+			}
+			s.engineMu.Unlock()
+		}()
 
 		if req.Continuous {
-			s.runContinuous(continuousCtx, target, config, time.Duration(repeatInterval)*time.Millisecond)
+			s.runContinuous(continuousCtx, eng, resolver, target, config, time.Duration(repeatInterval)*time.Millisecond)
 		} else {
-			s.runSingle(continuousCtx, target, config)
+			s.runSingle(continuousCtx, eng, resolver, target, config)
 		}
-	}()
+	}(engine, geoResolver)
 
 	return s.GetTracertProgress(), nil
 }
 
 // runSingle runs a single tracert round.
-func (s *TracertService) runSingle(ctx context.Context, target string, config icmp.TracertConfig) {
+func (s *TracertService) runSingle(ctx context.Context, engine *icmp.TracertEngine, geoResolver *TracertGeoResolver, target string, config icmp.TracertConfig) {
 	logger.Debug("TracertService", target, "执行单轮探测")
 
-	resolvedIP, err := s.engine.ResolveTarget(ctx, target)
+	resolvedIP, err := engine.ResolveTarget(ctx, target)
 	if err != nil {
 		logger.Error("TracertService", target, "DNS 解析失败: %v", err)
 		progress := icmp.NewTracertProgress(target, config.MaxHops)
 		progress.IsRunning = false
 		s.setProgress(progress)
-		s.emitProgress(progress)
+		s.emitProgress(progress.Clone())
 		return
 	}
 
-	s.engine.DrainAllSockets()
+	engine.DrainAllSockets()
 
-	progress := s.engine.RunRound(ctx, target, resolvedIP, icmp.TracertRunOptions{
+	progress := engine.RunRound(ctx, target, resolvedIP, icmp.TracertRunOptions{
 		OnUpdate: func(p *icmp.TracertProgress) {
+			if p == nil {
+				return
+			}
 			s.setProgress(p)
-			s.emitProgress(p)
+			s.emitProgress(p.Clone())
 		},
 		OnHopUpdate: func(hu icmp.TracertHopUpdate) {
 			s.emitHopUpdate(hu)
@@ -212,23 +240,23 @@ func (s *TracertService) runSingle(ctx context.Context, target string, config ic
 	log.Printf("[TRACERT SVC] runSingle() engine.Run returned: MinReachedTTL=%d, hopsCount=%d", progress.MinReachedTTL, len(progress.Hops))
 
 	// 立即推送进度（不等待Geo解析）
-	reachedTTL := progress.MinReachedTTL
+	reachedTTL := atomic.LoadInt32(&progress.MinReachedTTL)
 	filteredProgress := progress.CloneForDisplay(reachedTTL)
 	log.Printf("[TRACERT SVC] runSingle() sending filtered: reachedTTL=%d, filteredHops=%d", reachedTTL, len(filteredProgress.Hops))
 	s.setProgress(filteredProgress)
-	s.emitProgress(filteredProgress)
+	s.emitProgress(filteredProgress.Clone())
 	logger.Info("TracertService", target, "单轮探测完成，Geo异步查询中")
 
 	// 收集本轮发现的新IP并触发异步Geo查询
 	newIPs := s.collectNewIPsFromHops(progress.Hops)
-	if len(newIPs) > 0 && s.geoResolver != nil {
+	if len(newIPs) > 0 && geoResolver != nil {
 		logger.Debug("TracertService", target, "触发异步Geo查询: %d 个新IP", len(newIPs))
 		s.progressMu.Lock()
 		if s.progress != nil {
 			s.progress.IsResolvingGeo = true
 		}
 		s.progressMu.Unlock()
-		s.geoResolver.ResolveAsync(ctx, newIPs)
+		geoResolver.ResolveAsync(ctx, newIPs)
 	}
 
 	// 在等待Geo查询期间发送心跳
@@ -253,24 +281,18 @@ func (s *TracertService) runSingle(ctx context.Context, target string, config ic
 			return
 		case <-heartbeatTicker.C:
 			// 检查Geo查询是否全部完成
-			isResolvingGeo := s.getIsResolving()
+			isResolvingGeo := geoResolver != nil && geoResolver.HasPendingIPs()
 			s.progressMu.Lock()
-			if s.progress != nil {
-				s.progress.IsResolvingGeo = isResolvingGeo
-			}
-			s.progressMu.Unlock()
-
-			// 发送心跳事件
-			s.progressMu.RLock()
 			round := int64(0)
 			elapsedMs := int64(0)
 			resolvingGeo := false
 			if s.progress != nil {
+				s.progress.IsResolvingGeo = isResolvingGeo
 				round = int64(s.progress.Round)
 				elapsedMs = s.progress.ElapsedMs
 				resolvingGeo = s.progress.IsResolvingGeo
 			}
-			s.progressMu.RUnlock()
+			s.progressMu.Unlock()
 			s.emitHeartbeat(round, elapsedMs, resolvingGeo)
 
 			// 如果Geo查询已全部完成，停止心跳
@@ -282,16 +304,16 @@ func (s *TracertService) runSingle(ctx context.Context, target string, config ic
 }
 
 // runContinuous runs continuous tracert rounds.
-func (s *TracertService) runContinuous(ctx context.Context, target string, config icmp.TracertConfig, interval time.Duration) {
+func (s *TracertService) runContinuous(ctx context.Context, engine *icmp.TracertEngine, geoResolver *TracertGeoResolver, target string, config icmp.TracertConfig, interval time.Duration) {
 	logger.Info("TracertService", target, "启动持续探测模式: interval=%v", interval)
 
-	resolvedIP, err := s.engine.ResolveTarget(ctx, target)
+	resolvedIP, err := engine.ResolveTarget(ctx, target)
 	if err != nil {
 		logger.Error("TracertService", target, "DNS 解析失败: %v", err)
 		progress := icmp.NewTracertProgress(target, config.MaxHops)
 		progress.IsRunning = false
 		s.setProgress(progress)
-		s.emitProgress(progress)
+		s.emitProgress(progress.Clone())
 		return
 	}
 
@@ -315,21 +337,25 @@ func (s *TracertService) runContinuous(ctx context.Context, target string, confi
 		}
 		s.progressMu.Unlock()
 
-		s.engine.DrainAllSockets()
+		engine.DrainAllSockets()
 
 		// Run single round
-		roundProgress := s.engine.RunRound(ctx, target, resolvedIP, icmp.TracertRunOptions{
+		roundProgress := engine.RunRound(ctx, target, resolvedIP, icmp.TracertRunOptions{
 			OnUpdate: func(p *icmp.TracertProgress) {
+				if p == nil {
+					return
+				}
 				// Merge round number
-				s.progressMu.Lock()
+				s.progressMu.RLock()
 				if s.progress != nil {
 					p.Round = s.progress.Round
 				}
-				s.progressMu.Unlock()
+				s.progressMu.RUnlock()
 				s.mergeRoundResult(p)
-				// 发送过滤后的进度（只包含 TTL <= MinReachedTTL 的结果）
-				reachedTTL := atomic.LoadInt32(&s.progress.MinReachedTTL)
-				s.emitProgress(s.progress.CloneForDisplay(reachedTTL))
+				// 在 progressMu 保护下克隆过滤后的进度并推送
+				if displayProgress := s.GetTracertProgress(); displayProgress != nil {
+					s.emitProgress(displayProgress)
+				}
 			},
 			OnHopUpdate: func(hu icmp.TracertHopUpdate) {
 				s.emitHopUpdate(hu)
@@ -344,40 +370,44 @@ func (s *TracertService) runContinuous(ctx context.Context, target string, confi
 		default:
 		}
 
-		// 检测路径变化：记录合并前的 MinReachedTTL
-		oldMinReachedTTL := atomic.LoadInt32(&s.progress.MinReachedTTL)
+		// 检测路径变化：在读锁保护下记录合并前的 MinReachedTTL
+		oldMinReachedTTL := s.getMinReachedTTL()
 
 		// Final merge for this round
 		s.mergeRoundResult(roundProgress)
 
 		// 检测路径变化：如果路径变长，发送扩展通知
-		newMinReachedTTL := atomic.LoadInt32(&s.progress.MinReachedTTL)
+		newMinReachedTTL := s.getMinReachedTTL()
 		if newMinReachedTTL > oldMinReachedTTL && oldMinReachedTTL > 0 {
 			log.Printf("[TRACERT SVC] 路径变长: %d → %d 跳", oldMinReachedTTL, newMinReachedTTL)
 		}
 
-		// Update running state
+		// Update running state and clone filtered progress under progressMu
 		s.progressMu.Lock()
+		var displayProgress *icmp.TracertProgress
 		if s.progress != nil {
 			s.progress.IsRunning = true
+			reachedTTL := atomic.LoadInt32(&s.progress.MinReachedTTL)
+			displayProgress = s.progress.CloneForDisplay(reachedTTL)
 		}
 		s.progressMu.Unlock()
 
 		// 立即推送进度（不等待Geo解析）
-		reachedTTL := atomic.LoadInt32(&s.progress.MinReachedTTL)
-		s.emitProgress(s.progress.CloneForDisplay(reachedTTL))
+		if displayProgress != nil {
+			s.emitProgress(displayProgress)
+		}
 		logger.Debug("TracertService", target, "第 %d 轮探测完成，立即推送进度，Geo异步查询中", round)
 
 		// 收集本轮发现的新IP并触发异步Geo查询
 		newIPs := s.collectNewIPsFromHops(roundProgress.Hops)
-		if len(newIPs) > 0 && s.geoResolver != nil {
+		if len(newIPs) > 0 && geoResolver != nil {
 			logger.Debug("TracertService", target, "触发异步Geo查询: %d 个新IP", len(newIPs))
 			s.progressMu.Lock()
 			if s.progress != nil {
 				s.progress.IsResolvingGeo = true
 			}
 			s.progressMu.Unlock()
-			s.geoResolver.ResolveAsync(ctx, newIPs)
+			geoResolver.ResolveAsync(ctx, newIPs)
 		}
 
 		// 设置定时器等待interval后进入下一轮
@@ -395,21 +425,16 @@ func (s *TracertService) runContinuous(ctx context.Context, target string, confi
 
 			case <-heartbeatTicker.C:
 				// 检查Geo查询状态并发送心跳事件
-				isResolvingGeo := s.getIsResolving()
+				isResolvingGeo := geoResolver != nil && geoResolver.HasPendingIPs()
 				s.progressMu.Lock()
-				if s.progress != nil {
-					s.progress.IsResolvingGeo = isResolvingGeo
-				}
-				s.progressMu.Unlock()
-
-				s.progressMu.RLock()
 				roundNum := int64(0)
 				elapsedMs := int64(0)
 				if s.progress != nil {
+					s.progress.IsResolvingGeo = isResolvingGeo
 					roundNum = int64(s.progress.Round)
 					elapsedMs = s.progress.ElapsedMs
 				}
-				s.progressMu.RUnlock()
+				s.progressMu.Unlock()
 				s.emitHeartbeat(roundNum, elapsedMs, isResolvingGeo)
 
 			case <-intervalTimer.C:
@@ -558,11 +583,14 @@ func (s *TracertService) StopTracert() error {
 	}
 	s.continuousMu.Unlock()
 
-	// Clear Geo resolver pending state (保留缓存跨会话复用)
-	if s.geoResolver != nil {
-		s.geoResolver.ClearPending()
-		s.geoResolver.SetSessionID("")
-		s.geoResolver = nil
+	// Clear Geo resolver pending state (保留缓存跨会话复用，加锁保护 s.geoResolver)
+	s.geoResolverMu.Lock()
+	resolver := s.geoResolver
+	s.geoResolver = nil
+	s.geoResolverMu.Unlock()
+	if resolver != nil {
+		resolver.ClearPending()
+		resolver.SetSessionID("")
 	}
 
 	// Stop engine
@@ -589,29 +617,37 @@ func (s *TracertService) StopTracert() error {
 		case <-ticker.C:
 			if !engine.IsRunning() {
 				logger.Debug("TracertService", "-", "引擎已停止")
-				// Mark progress as stopped
+				// Mark progress as stopped and clone under progressMu
 				s.progressMu.Lock()
+				var p *icmp.TracertProgress
 				if s.progress != nil {
 					s.progress.IsRunning = false
 					s.progress.UpdateProgress()
+					reachedTTL := atomic.LoadInt32(&s.progress.MinReachedTTL)
+					p = s.progress.CloneForDisplay(reachedTTL)
 				}
-				p := s.progress
 				s.progressMu.Unlock()
 				// 推送最终状态到前端
-				s.emitProgress(p)
+				if p != nil {
+					s.emitProgress(p)
+				}
 				return nil
 			}
 		case <-timeout:
 			logger.Warn("TracertService", "-", "等待引擎停止超时(5s)")
 			s.progressMu.Lock()
+			var p *icmp.TracertProgress
 			if s.progress != nil {
 				s.progress.IsRunning = false
 				s.progress.UpdateProgress()
+				reachedTTL := atomic.LoadInt32(&s.progress.MinReachedTTL)
+				p = s.progress.CloneForDisplay(reachedTTL)
 			}
-			p := s.progress
 			s.progressMu.Unlock()
 			// 推送最终状态到前端
-			s.emitProgress(p)
+			if p != nil {
+				s.emitProgress(p)
+			}
 			return nil
 		}
 	}

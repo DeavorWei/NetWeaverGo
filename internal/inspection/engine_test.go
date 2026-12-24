@@ -1,7 +1,9 @@
 package inspection
 
 import (
+	"encoding/json"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/stretchr/testify/assert"
@@ -261,4 +263,50 @@ func TestMapSeverityToResult(t *testing.T) {
 	iCode, iSev := MapSeverityToResult("info", false)
 	assert.Equal(t, ResultIgnore, iCode)
 	assert.Equal(t, SeverityInfo, iSev)
+}
+
+func TestEvaluateItem_ThresholdAllUnparseableReturnsExcept(t *testing.T) {
+	item := &models.InspectionItem{
+		Code:      "CHECK_NON_NUMERIC",
+		Name:      "非数值字段阈值检查",
+		Category:  "system",
+		CheckType: "threshold",
+		Field:     "cpu_usage",
+		Severity:  "major",
+		Enabled:   true,
+		ThresholdsJSON: mustJSON([]models.Threshold{
+			{Name: "cpu_usage", DataType: "float", MaxValue: "80.0", RangeType: "lte", Unit: "%"},
+		}),
+	}
+
+	res := EvaluateItem(&EvaluateInput{
+		RunID:    "run-except",
+		DeviceIP: "10.0.0.1",
+		Item:     item,
+		ParsedRows: []map[string]interface{}{
+			{"cpu_usage": "N/A"},
+			{"cpu_usage": "invalid"},
+		},
+		RawEcho: "CPU: N/A",
+	})
+	assert.Equal(t, string(ResultExcept), res.Status, "所有行均无法解析为数值时必须返回 TEST_EXCEPT，绝不能静默 PASS")
+	assert.Contains(t, res.Problem, "无法解析目标字段")
+}
+
+func TestTruncateStr_UTF8Safe(t *testing.T) {
+	cn := "华为核心交换机主控板温度传感器异常告警测试字符串"
+	got := truncateStr(cn, 6)
+	assert.True(t, utf8.ValidString(got), "截断后的中文字符串必须保持合法 UTF-8")
+	assert.Equal(t, "华为核心交换...", got)
+}
+
+func TestFromComplianceResult_EvidenceJSON(t *testing.T) {
+	evidence := []string{"interface GigabitEthernet0/0/1", "  port link-type trunk"}
+	res := FromComplianceResult("run-1", "10.0.0.1", "COMP-001", "端口合规检查", "major", "access", "trunk", false, evidence)
+	assert.NotEmpty(t, res.EvidenceJSON)
+
+	var decoded []string
+	err := json.Unmarshal([]byte(res.EvidenceJSON), &decoded)
+	assert.NoError(t, err)
+	assert.Equal(t, evidence, decoded)
 }

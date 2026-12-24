@@ -79,6 +79,48 @@ func TestExpandSyntaxSugar_NonRange(t *testing.T) {
 	}
 }
 
+func TestExpandSyntaxSugar_LeadingZeroFixAndMACExclusion(t *testing.T) {
+	// 1. GigabitEthernet0/0/0-10 不应将 0..9 误补零为 00..09
+	gotIfs, err := ExpandSyntaxSugar("GigabitEthernet0/0/0-10")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	wantIfs := []string{
+		"GigabitEthernet0/0/0",
+		"GigabitEthernet0/0/1",
+		"GigabitEthernet0/0/2",
+		"GigabitEthernet0/0/3",
+		"GigabitEthernet0/0/4",
+		"GigabitEthernet0/0/5",
+		"GigabitEthernet0/0/6",
+		"GigabitEthernet0/0/7",
+		"GigabitEthernet0/0/8",
+		"GigabitEthernet0/0/9",
+		"GigabitEthernet0/0/10",
+	}
+	if !reflect.DeepEqual(gotIfs, wantIfs) {
+		t.Errorf("GigabitEthernet0/0/0-10 got %v, want %v", gotIfs, wantIfs)
+	}
+
+	// 2. MAC 地址与多连字符字符串不应误展开
+	noExpandInputs := []string{
+		"00-11-22-33-44-55",
+		"0011-0022-0033",
+		"00e0-fc01-0002",
+		"2026-01-02",
+		"1-2-3",
+	}
+	for _, in := range noExpandInputs {
+		got, err := ExpandSyntaxSugar(in)
+		if err != nil {
+			t.Fatalf("unexpected error for %q: %v", in, err)
+		}
+		if !reflect.DeepEqual(got, []string{in}) {
+			t.Errorf("input %q should not be expanded, got %v", in, got)
+		}
+	}
+}
+
 // ==================== DetectArithmeticSequence 测试 ====================
 
 func TestDetectArithmeticSequence_Valid(t *testing.T) {

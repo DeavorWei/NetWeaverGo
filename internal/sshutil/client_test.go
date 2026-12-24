@@ -1,6 +1,7 @@
 package sshutil
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -164,5 +165,26 @@ func TestCreateKeyboardInteractiveHandler_NilSafety(t *testing.T) {
 	}
 	if len(answers) != 0 {
 		t.Errorf("expected 0 answers for nil questions, got %d", len(answers))
+	}
+}
+
+func TestSSHClient_CloseCancelsReadCtx(t *testing.T) {
+	readCtx, readCancel := context.WithCancel(context.Background())
+	client := &SSHClient{
+		readCtx:    readCtx,
+		readCancel: readCancel,
+	}
+
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close() returned unexpected error: %v", err)
+	}
+	if !client.IsClosed() {
+		t.Fatal("expected IsClosed() == true after Close()")
+	}
+	select {
+	case <-readCtx.Done():
+		// expected
+	default:
+		t.Fatal("Close() 必须调用 readCancel 取消 readCtx，防止 context 泄漏")
 	}
 }

@@ -53,4 +53,17 @@ set authentication password simple Admin@12345
 	assert.False(t, ok)
 	err = ValidateExportContent(snmpText)
 	require.Error(t, err, "SNMP 团体名未掩码必须触发导出阻断")
+
+	// 5. 同一行首个匹配已脱敏、第二个匹配未脱敏时，必须检出第二个匹配（P0-1 回归）
+	sameLineText := "local-user a password **** ; local-user b password LeakedPass99"
+	ok, details := CheckContentSanitizedDetailed(sameLineText)
+	assert.False(t, ok)
+	require.NotEmpty(t, details)
+	assert.Error(t, ValidateExportContent(sameLineText))
+
+	sameLineJSON := `{"password": "****", "secret": "LeakedJsonSecret"}`
+	ok, details = CheckContentSanitizedDetailed(sameLineJSON)
+	assert.False(t, ok)
+	require.NotEmpty(t, details)
+	assert.Error(t, ValidateExportContent(sameLineJSON))
 }

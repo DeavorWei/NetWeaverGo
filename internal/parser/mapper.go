@@ -287,8 +287,10 @@ func (m *CiscoMapper) ToDeviceInfo(rows []map[string]string) (*DeviceIdentity, e
 	}
 
 	return &DeviceIdentity{
-		Vendor: "cisco",
-		Model:  data["model"],
+		Vendor:   "cisco",
+		Model:    data["model"],
+		Version:  data["version"],
+		Hostname: data["hostname"],
 	}, nil
 }
 
@@ -439,29 +441,77 @@ func (m *CiscoMapper) ToARP(rows []map[string]string) ([]ARPFact, error) {
 func (m *CiscoMapper) ToAggregate(rows []map[string]string) ([]AggregateFact, error) {
 	var aggregates []AggregateFact
 
-	// Cisco EtherChannel格式与华为有所不同
+	// 兼容 cisco.json（aggregate_id/members/mode）与历史字段（port_channel/member/protocol）
 	aggMap := make(map[string]*AggregateFact)
+	var order []string
 
 	for _, row := range rows {
-		if po := row["port_channel"]; po != "" {
-			aggName := "Po" + po
-			if _, ok := aggMap[aggName]; !ok {
-				aggMap[aggName] = &AggregateFact{
-					AggregateName: aggName,
-					Mode:          row["protocol"], // PAgP, LACP, 或 ON
-					MemberPorts:   []string{},
+		po := strings.TrimSpace(row["aggregate_id"])
+		if po == "" {
+			po = strings.TrimSpace(row["port_channel"])
+		}
+		if po == "" {
+			continue
+		}
+
+		aggName := normalize.NormalizeAggregateName(po)
+		if !strings.HasPrefix(aggName, "Po") {
+			aggName = normalize.NormalizeAggregateName("Port-channel" + po)
+		}
+
+		mode := strings.TrimSpace(row["mode"])
+		if mode == "" {
+			mode = strings.TrimSpace(row["protocol"])
+		}
+
+		if _, ok := aggMap[aggName]; !ok {
+			aggMap[aggName] = &AggregateFact{
+				AggregateName: aggName,
+				Mode:          mode, // PAgP, LACP, ON, Active, Passive 等
+				MemberPorts:   []string{},
+			}
+			order = append(order, aggName)
+		} else if aggMap[aggName].Mode == "" && mode != "" {
+			aggMap[aggName].Mode = mode
+		}
+
+		addMember := func(raw string) {
+			raw = strings.TrimSpace(raw)
+			if raw == "" {
+				return
+			}
+			// 兼容 Cisco EtherChannel 端口状态标记如 Gi0/1(P)
+			if idx := strings.Index(raw, "("); idx > 0 {
+				raw = strings.TrimSpace(raw[:idx])
+			}
+			memberPort := normalize.NormalizeInterfaceName(raw)
+			if memberPort == "" {
+				return
+			}
+			for _, existing := range aggMap[aggName].MemberPorts {
+				if existing == memberPort {
+					return
 				}
 			}
+			aggMap[aggName].MemberPorts = append(aggMap[aggName].MemberPorts, memberPort)
+		}
 
-			if member := row["member"]; member != "" {
-				memberPort := normalize.NormalizeInterfaceName(member)
-				aggMap[aggName].MemberPorts = append(aggMap[aggName].MemberPorts, memberPort)
+		if members := strings.TrimSpace(row["members"]); members != "" {
+			tokens := strings.FieldsFunc(members, func(r rune) bool {
+				return r == ',' || r == ';' || r == ' ' || r == '\t'
+			})
+			for _, tok := range tokens {
+				addMember(tok)
 			}
+		}
+
+		if member := strings.TrimSpace(row["member"]); member != "" {
+			addMember(member)
 		}
 	}
 
-	for _, agg := range aggMap {
-		aggregates = append(aggregates, *agg)
+	for _, name := range order {
+		aggregates = append(aggregates, *aggMap[name])
 	}
 
 	return aggregates, nil

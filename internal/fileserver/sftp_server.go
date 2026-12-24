@@ -3,15 +3,18 @@ package fileserver
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/pkg/sftp"
@@ -61,7 +64,7 @@ func (s *SFTPServer) Start(config *models.FileServerConfig) error {
 	s.config = config
 
 	logger.Verbose("FileServer:SFTP", "-", "正在生成 SSH 主机密钥...")
-	hostKey, err := s.generateHostKey(config.HomeDir)
+	hostKey, err := s.generateHostKey()
 	if err != nil {
 		logger.Error("FileServer:SFTP", "-", "生成主机密钥失败: %v", err)
 		return fmt.Errorf("生成主机密钥失败: %v", err)
@@ -87,8 +90,8 @@ func (s *SFTPServer) Start(config *models.FileServerConfig) error {
 	logger.Info("FileServer:SFTP", "-", "SFTP 服务器已启动，监听端口 %d", config.Port)
 
 	// 使用 safeGo 启动连接接受循环
-	safeGo("SFTP-acceptConnections", func() {
-		s.acceptConnections()
+	safeGo(ProtocolSFTP, "SFTP-acceptConnections", func() {
+		s.acceptConnections(listener)
 	})
 
 	s.manager.emitLog(LogEvent{
@@ -104,26 +107,28 @@ func (s *SFTPServer) Start(config *models.FileServerConfig) error {
 // Stop 停止 SFTP 服务器
 func (s *SFTPServer) Stop() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	logger.Debug("FileServer:SFTP", "-", "Stop 方法被调用")
 
 	if !s.running {
+		s.mu.Unlock()
 		logger.Verbose("FileServer:SFTP", "-", "SFTP 服务器未运行，无需停止")
 		return nil
 	}
 
 	s.running = false
+	listener := s.sshListener
+	s.sshListener = nil
+	s.mu.Unlock()
 
-	if s.sshListener != nil {
+	if listener != nil {
 		logger.Verbose("FileServer:SFTP", "-", "正在关闭 SSH 监听器...")
-		s.sshListener.Close()
+		_ = listener.Close()
 	}
 
 	logger.Verbose("FileServer:SFTP", "-", "正在关闭所有客户端连接...")
 	s.connections.Range(func(key, value interface{}) bool {
 		if conn, ok := value.(net.Conn); ok {
-			conn.Close()
+			_ = conn.Close()
 		}
 		return true
 	})
@@ -182,7 +187,7 @@ func (s *SFTPServer) GetProtocol() Protocol {
 }
 
 // acceptConnections 接受客户端连接
-func (s *SFTPServer) acceptConnections() {
+func (s *SFTPServer) acceptConnections(listener net.Listener) {
 	logger.Info("FileServer:SFTP", "-", "连接接受循环已启动")
 
 	for {
@@ -195,7 +200,7 @@ func (s *SFTPServer) acceptConnections() {
 			return
 		}
 
-		conn, err := s.sshListener.Accept()
+		conn, err := listener.Accept()
 		if err != nil {
 			s.mu.RLock()
 			running := s.running
@@ -214,11 +219,20 @@ func (s *SFTPServer) acceptConnections() {
 			continue
 		}
 
+		s.mu.RLock()
+		if !s.running {
+			s.mu.RUnlock()
+			_ = conn.Close()
+			logger.Info("FileServer:SFTP", "-", "服务器已停止，拒绝新连接")
+			return
+		}
+		s.connWg.Add(1)
+		s.mu.RUnlock()
+
 		clientIP := conn.RemoteAddr().String()
 		logger.Verbose("FileServer:SFTP", clientIP, "接受新 TCP 连接")
 
-		s.connWg.Add(1)
-		safeGo(fmt.Sprintf("SFTP-handleConnection-%s", clientIP), func() {
+		safeGo(ProtocolSFTP, fmt.Sprintf("SFTP-handleConnection-%s", clientIP), func() {
 			s.handleConnection(conn)
 		})
 	}
@@ -234,9 +248,17 @@ func (s *SFTPServer) handleConnection(conn net.Conn) {
 	s.connections.Store(connID, conn)
 	defer s.connections.Delete(connID)
 
+	s.mu.RLock()
+	running := s.running
+	sshCfg := s.sshConfig
+	s.mu.RUnlock()
+	if !running || sshCfg == nil {
+		return
+	}
+
 	logger.Verbose("FileServer:SFTP", clientIP, "开始处理 SSH 连接")
 
-	sshConn, chans, reqs, err := ssh.NewServerConn(conn, s.sshConfig)
+	sshConn, chans, reqs, err := ssh.NewServerConn(conn, sshCfg)
 	if err != nil {
 		logger.Error("FileServer:SFTP", clientIP, "SSH 握手失败: %v", err)
 		s.manager.emitLog(LogEvent{
@@ -322,8 +344,9 @@ func (s *SFTPServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Req
 				}
 
 				s.mu.RLock()
-				homeDir := s.config.HomeDir
+				cfg := s.config
 				s.mu.RUnlock()
+				homeDir := cfg.HomeDir
 
 				logger.Debug("FileServer:SFTP", clientIP, "启动 SFTP 服务器，根目录: %s", homeDir)
 
@@ -331,7 +354,7 @@ func (s *SFTPServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Req
 					homeDir:  homeDir,
 					clientIP: clientIP,
 					manager:  s.manager,
-					config:   s.config,
+					config:   cfg,
 				}
 
 				handlers := sftp.Handlers{
@@ -391,7 +414,10 @@ func (s *SFTPServer) passwordCallback(conn ssh.ConnMetadata, password []byte) (*
 
 	logger.Debug("FileServer:SFTP", clientIP, "认证请求: user=%s", user)
 
-	if user != config.Username || string(password) != config.Password {
+	// 使用恒定时间比较防止时序攻击
+	userMatch := subtle.ConstantTimeCompare([]byte(user), []byte(config.Username)) == 1
+	passMatch := subtle.ConstantTimeCompare(password, []byte(config.Password)) == 1
+	if !userMatch || !passMatch {
 		logger.Warn("FileServer:SFTP", clientIP, "认证失败: 用户名或密码错误 (user: %s)", user)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
@@ -415,9 +441,19 @@ func (s *SFTPServer) passwordCallback(conn ssh.ConnMetadata, password []byte) (*
 	return nil, nil
 }
 
-// generateHostKey 生成 SSH 主机密钥
-func (s *SFTPServer) generateHostKey(homeDir string) (ssh.Signer, error) {
-	keyPath := filepath.Join(homeDir, ".sftp_host_key")
+// resolveSFTPHostKeyDir 获取 SSH 主机密钥专用存储目录（绝不放在共享 homeDir 中）
+func resolveSFTPHostKeyDir() string {
+	pm := config.GetPathManager()
+	if knownHosts := pm.GetSSHKnownHostsPath(); knownHosts != "" {
+		return filepath.Dir(knownHosts)
+	}
+	return filepath.Join(pm.GetStorageRoot(), "ssh")
+}
+
+// generateHostKey 生成或加载 SSH 主机密钥（存放于应用 SSH 目录，而非共享 homeDir）
+func (s *SFTPServer) generateHostKey() (ssh.Signer, error) {
+	keyDir := resolveSFTPHostKeyDir()
+	keyPath := filepath.Join(keyDir, ".sftp_host_key")
 	logger.Verbose("FileServer:SFTP", "-", "检查主机密钥文件: %s", keyPath)
 
 	if data, err := os.ReadFile(keyPath); err == nil {
@@ -445,11 +481,18 @@ func (s *SFTPServer) generateHostKey(homeDir string) (ssh.Signer, error) {
 		return nil, fmt.Errorf("创建签名器失败: %v", err)
 	}
 
-	keyDir := filepath.Dir(keyPath)
 	if err := os.MkdirAll(keyDir, 0700); err != nil {
 		logger.Warn("FileServer:SFTP", "-", "创建密钥目录失败: %v", err)
 	} else {
-		logger.Verbose("FileServer:SFTP", "-", "密钥目录已就绪: %s", keyDir)
+		pemBytes := pem.EncodeToMemory(&pem.Block{
+			Type:  "RSA PRIVATE KEY",
+			Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
+		})
+		if writeErr := os.WriteFile(keyPath, pemBytes, 0600); writeErr != nil {
+			logger.Warn("FileServer:SFTP", "-", "持久化主机密钥失败: %v", writeErr)
+		} else {
+			logger.Verbose("FileServer:SFTP", "-", "主机密钥已持久化: %s", keyPath)
+		}
 	}
 
 	logger.Verbose("FileServer:SFTP", "-", "新主机密钥生成成功")
@@ -561,9 +604,42 @@ func (h *sftpHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 		return nil, sftp.ErrSSHFxFailure
 	}
 
-	file, err := os.OpenFile(safePath, os.O_RDWR|os.O_CREATE, 0644)
+	pflags := r.Pflags()
+	osFlags := os.O_WRONLY
+	if pflags.Read {
+		if !h.config.AllowGet {
+			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝读写打开文件 %s: 不允许下载", r.Filepath)
+			h.manager.emitLog(LogEvent{
+				Level:    LogLevelWarn,
+				Protocol: ProtocolSFTP,
+				ClientIP: h.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("拒绝读写打开文件 %s: 权限不足", r.Filepath),
+				File:     r.Filepath,
+			})
+			return nil, sftp.ErrSSHFxPermissionDenied
+		}
+		osFlags = os.O_RDWR
+	}
+	if pflags.Creat {
+		osFlags |= os.O_CREATE
+	}
+	if pflags.Trunc {
+		osFlags |= os.O_TRUNC
+	}
+	if pflags.Excl {
+		osFlags |= os.O_EXCL
+	}
+	if !pflags.Creat && !pflags.Trunc && !pflags.Append && !pflags.Excl && !pflags.Write && !pflags.Read {
+		osFlags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	}
+
+	file, err := os.OpenFile(safePath, osFlags, 0644)
 	if err != nil {
 		logger.Error("FileServer:SFTP", h.clientIP, "Filewrite 打开文件失败: %s, err: %v", r.Filepath, err)
+		if os.IsNotExist(err) {
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
 		return nil, sftp.ErrSSHFxFailure
 	}
 
@@ -577,6 +653,9 @@ func (h *sftpHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 		File:     r.Filepath,
 	})
 
+	if pflags.Append {
+		return &sftpAppendFile{File: file}, nil
+	}
 	return file, nil
 }
 
@@ -640,6 +719,10 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 			})
 			return sftp.ErrSSHFxPermissionDenied
 		}
+		if rootAbs, rootErr := resolveCanonicalRoot(h.homeDir); rootErr != nil || isSamePath(rootAbs, safePath) {
+			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝删除根目录: %s", r.Filepath)
+			return sftp.ErrSSHFxPermissionDenied
+		}
 		if err := os.Remove(safePath); err != nil {
 			logger.Error("FileServer:SFTP", h.clientIP, "Rmdir 失败: %s, err: %v", r.Filepath, err)
 			return sftp.ErrSSHFxFailure
@@ -665,6 +748,10 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 				Message:  fmt.Sprintf("拒绝删除文件 %s: 权限不足", r.Filepath),
 				File:     r.Filepath,
 			})
+			return sftp.ErrSSHFxPermissionDenied
+		}
+		if rootAbs, rootErr := resolveCanonicalRoot(h.homeDir); rootErr != nil || isSamePath(rootAbs, safePath) {
+			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝删除根目录: %s", r.Filepath)
 			return sftp.ErrSSHFxPermissionDenied
 		}
 		if err := os.Remove(safePath); err != nil {
@@ -708,6 +795,18 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 			File:     r.Filepath,
 		})
 	case "Symlink":
+		if !h.config.AllowPut {
+			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝创建符号链接 %s: 权限不足", r.Filepath)
+			h.manager.emitLog(LogEvent{
+				Level:    LogLevelWarn,
+				Protocol: ProtocolSFTP,
+				ClientIP: h.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("拒绝创建符号链接 %s: 权限不足", r.Filepath),
+				File:     r.Filepath,
+			})
+			return sftp.ErrSSHFxPermissionDenied
+		}
 		safeTarget, err := h.safePath(r.Target)
 		if err != nil {
 			logger.Warn("FileServer:SFTP", h.clientIP, "Symlink 目标路径安全检查失败: %s, err: %v", r.Target, err)
@@ -774,6 +873,19 @@ func (h *sftpHandler) PosixRename(r *sftp.Request) error {
 func (h *sftpHandler) Stat(r *sftp.Request) (sftp.ListerAt, error) {
 	logger.Verbose("FileServer:SFTP", h.clientIP, "Stat: %s", r.Filepath)
 
+	if !h.config.AllowGet {
+		logger.Warn("FileServer:SFTP", h.clientIP, "拒绝 Stat %s: 权限不足", r.Filepath)
+		h.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolSFTP,
+			ClientIP: h.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝获取文件信息 %s: 权限不足", r.Filepath),
+			File:     r.Filepath,
+		})
+		return nil, sftp.ErrSSHFxPermissionDenied
+	}
+
 	safePath, err := h.safePath(r.Filepath)
 	if err != nil {
 		logger.Warn("FileServer:SFTP", h.clientIP, "Stat 路径安全检查失败: %s, err: %v", r.Filepath, err)
@@ -792,6 +904,19 @@ func (h *sftpHandler) Stat(r *sftp.Request) (sftp.ListerAt, error) {
 // Readlink 读取符号链接
 func (h *sftpHandler) Readlink(r *sftp.Request) (sftp.ListerAt, error) {
 	logger.Verbose("FileServer:SFTP", h.clientIP, "Readlink: %s", r.Filepath)
+
+	if !h.config.AllowGet {
+		logger.Warn("FileServer:SFTP", h.clientIP, "拒绝 Readlink %s: 权限不足", r.Filepath)
+		h.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolSFTP,
+			ClientIP: h.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝读取符号链接 %s: 权限不足", r.Filepath),
+			File:     r.Filepath,
+		})
+		return nil, sftp.ErrSSHFxPermissionDenied
+	}
 
 	safePath, err := h.safePath(r.Filepath)
 	if err != nil {
@@ -815,6 +940,19 @@ func (h *sftpHandler) Readlink(r *sftp.Request) (sftp.ListerAt, error) {
 // Filelist 列出目录内容 (FileLister 接口)
 func (h *sftpHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	logger.Verbose("FileServer:SFTP", h.clientIP, "Filelist: %s", r.Filepath)
+
+	if !h.config.AllowGet {
+		logger.Warn("FileServer:SFTP", h.clientIP, "拒绝 Filelist %s: 权限不足", r.Filepath)
+		h.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolSFTP,
+			ClientIP: h.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝列出目录 %s: 权限不足", r.Filepath),
+			File:     r.Filepath,
+		})
+		return nil, sftp.ErrSSHFxPermissionDenied
+	}
 
 	safePath, err := h.safePath(r.Filepath)
 	if err != nil {
@@ -848,32 +986,26 @@ func (h *sftpHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	return listerAt(files), nil
 }
 
-// safePath 安全路径处理，防止路径穿越
+// safePath 安全路径处理，防止路径穿越与符号链接逃逸
 func (h *sftpHandler) safePath(name string) (string, error) {
-	name = filepath.Clean(name)
-	name = strings.TrimPrefix(name, string(os.PathSeparator))
-	name = strings.TrimPrefix(name, "/")
-
-	fullPath := filepath.Join(h.homeDir, name)
-
-	absBase, err := filepath.Abs(h.homeDir)
+	resolved, err := resolveSafePath(h.homeDir, name)
 	if err != nil {
-		logger.Error("FileServer:SFTP", h.clientIP, "safePath: 无法获取基础目录绝对路径: %v", err)
-		return "", fmt.Errorf("无法获取基础目录绝对路径")
+		logger.Warn("FileServer:SFTP", h.clientIP, "safePath 拒绝路径 %s: %v", name, err)
+		return "", err
 	}
+	return resolved, nil
+}
 
-	absPath, err := filepath.Abs(fullPath)
-	if err != nil {
-		logger.Error("FileServer:SFTP", h.clientIP, "safePath: 无法获取目标路径绝对路径: %v", err)
-		return "", fmt.Errorf("无法获取目标路径绝对路径")
+// sftpAppendFile 适配 SFTP APPEND 写模式，避免 os.O_APPEND 与 WriteAt 冲突
+type sftpAppendFile struct {
+	*os.File
+}
+
+func (f *sftpAppendFile) WriteAt(p []byte, _ int64) (int, error) {
+	if _, err := f.File.Seek(0, io.SeekEnd); err != nil {
+		return 0, err
 	}
-
-	if !strings.HasPrefix(absPath, absBase+string(os.PathSeparator)) && absPath != absBase {
-		logger.Warn("FileServer:SFTP", h.clientIP, "safePath: 路径穿越攻击被阻止: name=%s, absPath=%s, absBase=%s", name, absPath, absBase)
-		return "", fmt.Errorf("路径穿越攻击被阻止")
-	}
-
-	return absPath, nil
+	return f.File.Write(p)
 }
 
 // listerAt 实现 sftp.ListerAt 接口

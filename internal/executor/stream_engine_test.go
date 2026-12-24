@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/matcher"
+	"github.com/NetWeaverGo/core/internal/models"
 )
 
 // scriptReader 按顺序返回预设的字符串块，模拟设备输出流。
@@ -386,7 +388,7 @@ func TestStreamEngine_CommandKeyTimeoutMatching(t *testing.T) {
 	defer timer.Stop()
 
 	// 模拟执行 ActSendCommand 副作用
-	err := engine.executeSessionEffect(ActSendCommand{
+	err := engine.executeSessionEffect(context.Background(), ActSendCommand{
 		Index:   0,
 		Command: "disp ver",
 	}, &currentTimeout, defaultTimeout, timer)
@@ -398,5 +400,143 @@ func TestStreamEngine_CommandKeyTimeoutMatching(t *testing.T) {
 	// 期望匹配到 CommandKey="version" 的画像超时设置 75s
 	if currentTimeout != 75*time.Second {
 		t.Errorf("期望通过 CommandKey 匹配到 75s 超时，实际为 %v", currentTimeout)
+	}
+}
+
+func TestStreamEngine_SuspendBranchesPropagateContextAndNilExecutorSafe(t *testing.T) {
+	st := *config.GetGlobalSettings()
+	oldMode := st.RiskCommandMode
+	st.RiskCommandMode = "enforce"
+	config.SetGlobalSettings(st)
+	defer func() {
+		st.RiskCommandMode = oldMode
+		config.SetGlobalSettings(st)
+	}()
+
+	validator := GetGlobalRiskValidator()
+	validator.ReloadRules([]models.RiskCommand{
+		{ID: 9001, Pattern: `^reboot\b`, Action: models.RiskActionConfirm, Reason: "重启确认", Enabled: true},
+	})
+	defer InitGlobalRiskValidator(nil)
+
+	makeEngine := func() (*StreamEngine, *time.Duration, *time.Timer) {
+		conn := &mockDeviceConnection{reader: &scriptReader{}, writer: &writeBuffer{}}
+		engine := NewStreamEngine(nil, conn, []string{"reboot"}, 80)
+		d := 2 * time.Second
+		return engine, &d, time.NewTimer(d)
+	}
+
+	t.Run("risk confirm gate propagates ctx", func(t *testing.T) {
+		engine, curTimeout, timer := makeEngine()
+		defer timer.Stop()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		engine.SetSuspendHandler(func(hCtx context.Context, ip, deviceLog, failedCmd string) ErrorAction {
+			if ip != "" {
+				t.Errorf("nil executor 应返回空 IP，实际=%q", ip)
+			}
+			cancel()
+			<-hCtx.Done()
+			return ActionAbort
+		})
+
+		err := engine.executeSessionEffect(ctx, ActSendCommand{Index: 0, Command: "reboot"}, curTimeout, *curTimeout, timer)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("期望返回 context.Canceled，实际=%v", err)
+		}
+	})
+
+	t.Run("confirm decision propagates ctx", func(t *testing.T) {
+		engine, curTimeout, timer := makeEngine()
+		defer timer.Stop()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		engine.SetSuspendHandler(func(hCtx context.Context, ip, deviceLog, failedCmd string) ErrorAction {
+			if ip != "" {
+				t.Errorf("nil executor 应返回空 IP，实际=%q", ip)
+			}
+			cancel()
+			<-hCtx.Done()
+			return ActionAbort
+		})
+
+		err := engine.executeSessionEffect(ctx, ActRequestConfirmDecision{Prompt: "Continue? [Y/N]", Command: "save"}, curTimeout, *curTimeout, timer)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("期望返回 context.Canceled，实际=%v", err)
+		}
+	})
+
+	t.Run("suspend decision propagates ctx", func(t *testing.T) {
+		engine, curTimeout, timer := makeEngine()
+		defer timer.Stop()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		engine.SetSuspendHandler(func(hCtx context.Context, ip, deviceLog, failedCmd string) ErrorAction {
+			if ip != "" {
+				t.Errorf("nil executor 应返回空 IP，实际=%q", ip)
+			}
+			cancel()
+			<-hCtx.Done()
+			return ActionAbort
+		})
+
+		err := engine.executeSessionEffect(ctx, ActRequestSuspendDecision{
+			ErrorContext: &ErrorContext{Line: "Error: invalid", Cmd: "reboot", CmdIndex: 0},
+		}, curTimeout, *curTimeout, timer)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("期望返回 context.Canceled，实际=%v", err)
+		}
+	})
+}
+
+func TestStreamEngine_RiskGateRestoresConfirmPolicyOnBypassAndTrust(t *testing.T) {
+	st := *config.GetGlobalSettings()
+	oldMode := st.RiskCommandMode
+	st.RiskCommandMode = "enforce"
+	config.SetGlobalSettings(st)
+	defer func() {
+		st.RiskCommandMode = oldMode
+		config.SetGlobalSettings(st)
+	}()
+
+	validator := GetGlobalRiskValidator()
+	validator.ReloadTrustEntries([]models.RiskTrustEntry{
+		{ID: 7001, Pattern: `^trusted cmd$`, UserID: "ops", Reason: "unit test trust"},
+	})
+	defer validator.ReloadTrustEntries(nil)
+
+	conn := &mockDeviceConnection{reader: &scriptReader{}, writer: &writeBuffer{}}
+	engine := NewStreamEngine(nil, conn, []string{"bypass cmd", "trusted cmd"}, 80)
+	curTimeout := 2 * time.Second
+	timer := time.NewTimer(curTimeout)
+	defer timer.Stop()
+
+	// 1. CheckBypass 早返回前必须恢复并清空 savedConfirmPolicy
+	engine.savedConfirmPolicy = "auto_yes"
+	engine.adapter.SetConfirmPolicy("ask_user")
+	validator.AddTemporaryBypass(TemporaryBypass{
+		Command:  "bypass cmd",
+		Operator: "ops",
+		Reason:   "unit test bypass",
+	})
+	proceeded, err := engine.handleRiskCommandGate(context.Background(), ActSendCommand{Index: 0, Command: "bypass cmd"}, &curTimeout, curTimeout, timer)
+	if !proceeded || err != nil {
+		t.Fatalf("bypass 命令应放行: proceeded=%v err=%v", proceeded, err)
+	}
+	if engine.adapter.ConfirmPolicy() != "auto_yes" || engine.savedConfirmPolicy != "" {
+		t.Fatalf("bypass 放行后应恢复 ConfirmPolicy=auto_yes 并清空 savedConfirmPolicy，实际 policy=%q saved=%q",
+			engine.adapter.ConfirmPolicy(), engine.savedConfirmPolicy)
+	}
+
+	// 2. CheckTrust 早返回前必须恢复并清空 savedConfirmPolicy
+	engine.savedConfirmPolicy = "auto_yes"
+	engine.adapter.SetConfirmPolicy("ask_user")
+	proceeded, err = engine.handleRiskCommandGate(context.Background(), ActSendCommand{Index: 1, Command: "trusted cmd"}, &curTimeout, curTimeout, timer)
+	if !proceeded || err != nil {
+		t.Fatalf("trust 命令应放行: proceeded=%v err=%v", proceeded, err)
+	}
+	if engine.adapter.ConfirmPolicy() != "auto_yes" || engine.savedConfirmPolicy != "" {
+		t.Fatalf("trust 放行后应恢复 ConfirmPolicy=auto_yes 并清空 savedConfirmPolicy，实际 policy=%q saved=%q",
+			engine.adapter.ConfirmPolicy(), engine.savedConfirmPolicy)
 	}
 }

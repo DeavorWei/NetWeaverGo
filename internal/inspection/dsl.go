@@ -484,13 +484,21 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 	switch assertType {
 	case "must_not_contain":
 		exprStr := fmt.Sprintf("%v", rule.Assert.Expr)
-		if strings.Contains(rawEcho, exprStr) || (actualVal != "" && strings.Contains(actualVal, exprStr)) {
+		targetText := rawEcho
+		if targetField != "" && actualVal != "" {
+			targetText = actualVal
+		}
+		if strings.Contains(targetText, exprStr) {
 			result.Status = string(ResultFail)
 			result.Problem = fmt.Sprintf("发现异常关键字 [%s]", exprStr)
 		}
 	case "must_contain":
 		exprStr := fmt.Sprintf("%v", rule.Assert.Expr)
-		if !strings.Contains(rawEcho, exprStr) && !strings.Contains(actualVal, exprStr) {
+		targetText := rawEcho
+		if targetField != "" && actualVal != "" {
+			targetText = actualVal
+		}
+		if !strings.Contains(targetText, exprStr) {
 			result.Status = string(ResultFail)
 			result.Problem = fmt.Sprintf("未匹配到预期关键字 [%s]", exprStr)
 		}
@@ -508,33 +516,54 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 			}
 		}
 	case "threshold", "bound", "numeric":
-		numVal, err := strconv.ParseFloat(actualVal, 64)
+		numVal, err := strconv.ParseFloat(strings.TrimSpace(actualVal), 64)
 		if err != nil {
-			// 如果提取到的不是纯数字，在原始文本中寻找数字或按失败处理
+			// 如果提取到的不是纯数字，按异常判定而非静默通过
 			result.Status = string(ResultExcept)
 			result.Problem = fmt.Sprintf("无法解析数值指标: %q", actualVal)
 		} else {
-			limit, _ := strconv.ParseFloat(fmt.Sprintf("%v", rule.Assert.Expr), 64)
-			op := rule.Assert.Operator
+			op := strings.ToLower(strings.TrimSpace(rule.Assert.Operator))
 			if op == "" {
 				op = "<=" // 默认上限
 			}
-			exceeded := false
-			switch op {
-			case "<":
-				exceeded = !(numVal < limit)
-			case "<=":
-				exceeded = !(numVal <= limit)
-			case ">":
-				exceeded = !(numVal > limit)
-			case ">=":
-				exceeded = !(numVal >= limit)
-			case "==":
-				exceeded = (numVal != limit)
-			}
-			if exceeded {
-				result.Status = string(ResultFail)
-				result.Problem = fmt.Sprintf("指标超出安全阈值: 实际值 %v %s 门限 %v", numVal, op, limit)
+			if op == "between" {
+				low, high, bErr := parseBetweenBounds(rule.Assert.Expr)
+				if bErr != nil {
+					result.Status = string(ResultExcept)
+					result.Problem = fmt.Sprintf("无法解析区间门限: %v (%v)", rule.Assert.Expr, bErr)
+				} else if numVal < low || numVal > high {
+					result.Status = string(ResultFail)
+					result.Problem = fmt.Sprintf("指标超出安全区间: 实际值 %v 不在 [%v, %v] 内", numVal, low, high)
+				}
+			} else {
+				limit, lErr := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", rule.Assert.Expr)), 64)
+				if lErr != nil {
+					result.Status = string(ResultExcept)
+					result.Problem = fmt.Sprintf("无法解析阈值门限: %v", rule.Assert.Expr)
+				} else {
+					exceeded := false
+					switch op {
+					case "<":
+						exceeded = !(numVal < limit)
+					case "<=":
+						exceeded = !(numVal <= limit)
+					case ">":
+						exceeded = !(numVal > limit)
+					case ">=":
+						exceeded = !(numVal >= limit)
+					case "==":
+						exceeded = (numVal != limit)
+					case "!=":
+						exceeded = (numVal == limit)
+					default:
+						result.Status = string(ResultExcept)
+						result.Problem = fmt.Sprintf("不支持的阈值比较操作符: %q", op)
+					}
+					if result.Status != string(ResultExcept) && exceeded {
+						result.Status = string(ResultFail)
+						result.Problem = fmt.Sprintf("指标超出安全阈值: 实际值 %v %s 门限 %v", numVal, op, limit)
+					}
+				}
 			}
 		}
 	case "equals":
@@ -546,4 +575,104 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 	}
 
 	return result
+}
+
+// parseBetweenBounds 解析 between 操作符的 [min, max] 区间门限
+func parseBetweenBounds(expr interface{}) (float64, float64, error) {
+	switch v := expr.(type) {
+	case []interface{}:
+		if len(v) != 2 {
+			return 0, 0, fmt.Errorf("区间数组长度必须为 2")
+		}
+		low, err1 := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", v[0])), 64)
+		high, err2 := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", v[1])), 64)
+		if err1 != nil || err2 != nil {
+			return 0, 0, fmt.Errorf("区间端点数值无效")
+		}
+		if low > high {
+			return 0, 0, fmt.Errorf("区间下限 %v 大于上限 %v", low, high)
+		}
+		return low, high, nil
+	case []float64:
+		if len(v) != 2 {
+			return 0, 0, fmt.Errorf("区间数组长度必须为 2")
+		}
+		if v[0] > v[1] {
+			return 0, 0, fmt.Errorf("区间下限 %v 大于上限 %v", v[0], v[1])
+		}
+		return v[0], v[1], nil
+	case []int:
+		if len(v) != 2 {
+			return 0, 0, fmt.Errorf("区间数组长度必须为 2")
+		}
+		if v[0] > v[1] {
+			return 0, 0, fmt.Errorf("区间下限 %v 大于上限 %v", v[0], v[1])
+		}
+		return float64(v[0]), float64(v[1]), nil
+	case []string:
+		if len(v) != 2 {
+			return 0, 0, fmt.Errorf("区间数组长度必须为 2")
+		}
+		low, err1 := strconv.ParseFloat(strings.TrimSpace(v[0]), 64)
+		high, err2 := strconv.ParseFloat(strings.TrimSpace(v[1]), 64)
+		if err1 != nil || err2 != nil {
+			return 0, 0, fmt.Errorf("区间端点数值无效")
+		}
+		if low > high {
+			return 0, 0, fmt.Errorf("区间下限 %v 大于上限 %v", low, high)
+		}
+		return low, high, nil
+	case map[string]interface{}:
+		var lowVal, highVal interface{}
+		var hasLow, hasHigh bool
+		for k, val := range v {
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "min", "low":
+				lowVal, hasLow = val, true
+			case "max", "high":
+				highVal, hasHigh = val, true
+			}
+		}
+		if !hasLow || !hasHigh {
+			return 0, 0, fmt.Errorf("区间对象缺少 min/max 字段")
+		}
+		low, err1 := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", lowVal)), 64)
+		high, err2 := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", highVal)), 64)
+		if err1 != nil || err2 != nil {
+			return 0, 0, fmt.Errorf("区间端点数值无效")
+		}
+		if low > high {
+			return 0, 0, fmt.Errorf("区间下限 %v 大于上限 %v", low, high)
+		}
+		return low, high, nil
+	case string:
+		s := strings.TrimSpace(v)
+		s = strings.TrimPrefix(s, "[")
+		s = strings.TrimSuffix(s, "]")
+		var parts []string
+		switch {
+		case strings.Contains(s, ","):
+			parts = strings.Split(s, ",")
+		case strings.Contains(s, ".."):
+			parts = strings.Split(s, "..")
+		case strings.Contains(s, "~"):
+			parts = strings.Split(s, "~")
+		default:
+			return 0, 0, fmt.Errorf("区间字符串格式不受支持")
+		}
+		if len(parts) != 2 {
+			return 0, 0, fmt.Errorf("区间字符串必须包含两个端点")
+		}
+		low, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		high, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if err1 != nil || err2 != nil {
+			return 0, 0, fmt.Errorf("区间端点数值无效")
+		}
+		if low > high {
+			return 0, 0, fmt.Errorf("区间下限 %v 大于上限 %v", low, high)
+		}
+		return low, high, nil
+	default:
+		return 0, 0, fmt.Errorf("不支持的区间门限类型")
+	}
 }

@@ -136,39 +136,147 @@ func charsetTransformer(charset string) transform.Transformer {
 // autoDetectSampleSize 自动探测采样字节数（首块）
 const autoDetectSampleSize = 4096
 
-// autoDetectCharsetReader 支持 Charset="auto" 的首块自动探测 Reader。
-// 首次 Read 时先读取至多 4KB 样本判定字符集，再把"已读样本 + 剩余流"拼接后统一转码，
-// 避免在探测边界处切断多字节字符。
+// hasHighByte 检查字节切片是否包含高位字节（>= 0x80）。
+// 纯 ASCII 数据（全 < 0x80）在 UTF-8 与 GBK 下编码一致，不可据此提前锁死编码。
+func hasHighByte(data []byte) bool {
+	for _, b := range data {
+		if b >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+// oneshotErrReader 返回一次指定错误，随后返回 io.EOF（用于保留与数据同次返回的非 EOF 错误）
+type oneshotErrReader struct {
+	err error
+}
+
+func (e *oneshotErrReader) Read([]byte) (int, error) {
+	if e.err != nil {
+		err := e.err
+		e.err = nil
+		return 0, err
+	}
+	return 0, io.EOF
+}
+
+// autoDetectCharsetReader 支持 Charset="auto" 的流式自动探测 Reader。
+// 遇到纯 ASCII 数据块时透传而不提前锁死 ready=true；待首个包含高位字节（>= 0x80）的
+// 数据块到达时再判定 UTF-8/GBK 并锁定解码流，同时完整保留上游返回的 n > 0 && err != nil。
 type autoDetectCharsetReader struct {
-	src     io.Reader
-	decoded io.Reader
-	ready   bool
+	src        io.Reader
+	decoded    io.Reader
+	ready      bool
+	asciiBuf   []byte
+	pendingErr error
 }
 
 // Read 实现 io.Reader
 func (a *autoDetectCharsetReader) Read(p []byte) (int, error) {
-	if !a.ready {
-		sample := make([]byte, autoDetectSampleSize)
-		n, err := io.ReadAtLeast(a.src, sample, 1)
-		if n == 0 {
-			a.ready = true
-			if err == nil {
-				err = io.EOF
-			}
-			return 0, err
-		}
-		sample = sample[:n]
-
-		charset := NewCharsetDecoder("auto").AutoDetect(sample)
-		transformer := charsetTransformer(charset)
-		merged := io.MultiReader(bytes.NewReader(sample), a.src)
-		if transformer == nil {
-			a.decoded = merged
-		} else {
-			a.decoded = transform.NewReader(merged, transformer)
-		}
-		a.ready = true
+	if a.ready {
+		return a.decoded.Read(p)
 	}
+
+	if len(a.asciiBuf) > 0 {
+		n := copy(p, a.asciiBuf)
+		a.asciiBuf = a.asciiBuf[n:]
+		if len(a.asciiBuf) == 0 && a.pendingErr != nil {
+			err := a.pendingErr
+			a.pendingErr = nil
+			return n, err
+		}
+		return n, nil
+	}
+
+	if a.pendingErr != nil {
+		err := a.pendingErr
+		a.pendingErr = nil
+		return 0, err
+	}
+
+	if len(p) == 0 {
+		return a.src.Read(p)
+	}
+
+	// 若调用方缓冲足够大则直接读入 p，否则读入采样缓冲以避免小缓冲截断多字节字符导致误判
+	var buf []byte
+	readIntoP := len(p) >= autoDetectSampleSize
+	if readIntoP {
+		buf = p
+	} else {
+		buf = make([]byte, autoDetectSampleSize)
+	}
+
+	n, err := a.src.Read(buf)
+	if n == 0 {
+		return 0, err
+	}
+	chunk := buf[:n]
+
+	// 纯 ASCII 数据：直接透传，保持 ready=false，保留 err 不吞掉
+	if !hasHighByte(chunk) {
+		if readIntoP {
+			return n, err
+		}
+		copied := copy(p, chunk)
+		if copied < len(chunk) {
+			a.asciiBuf = append([]byte(nil), chunk[copied:]...)
+			a.pendingErr = err
+			return copied, nil
+		}
+		return copied, err
+	}
+
+	// 首个含高位字节数据块：执行 UTF-8 / GBK 探测并锁定解码流
+	charset := NewCharsetDecoder("auto").AutoDetect(chunk)
+	transformer := charsetTransformer(charset)
+
+	if transformer == nil {
+		// 判定为 UTF-8，无需转码
+		a.ready = true
+		if readIntoP {
+			if err == io.EOF {
+				a.decoded = bytes.NewReader(nil)
+			} else {
+				a.decoded = a.src
+			}
+			return n, err
+		}
+		copied := copy(p, chunk)
+		if copied == len(chunk) {
+			if err == io.EOF {
+				a.decoded = bytes.NewReader(nil)
+			} else {
+				a.decoded = a.src
+			}
+			return copied, err
+		}
+		rest := append([]byte(nil), chunk[copied:]...)
+		switch err {
+		case nil:
+			a.decoded = io.MultiReader(bytes.NewReader(rest), a.src)
+		case io.EOF:
+			a.decoded = bytes.NewReader(rest)
+		default:
+			a.decoded = io.MultiReader(bytes.NewReader(rest), &oneshotErrReader{err: err}, a.src)
+		}
+		return copied, nil
+	}
+
+	// 判定为 GBK 等需转码字符集：拼接已读样本 + 保留的错误 + 后续流
+	sampleCopy := append([]byte(nil), chunk...)
+	var merged io.Reader
+	switch err {
+	case nil:
+		merged = io.MultiReader(bytes.NewReader(sampleCopy), a.src)
+	case io.EOF:
+		merged = bytes.NewReader(sampleCopy)
+	default:
+		merged = io.MultiReader(bytes.NewReader(sampleCopy), &oneshotErrReader{err: err}, a.src)
+	}
+	a.decoded = transform.NewReader(merged, transformer)
+	a.ready = true
 	return a.decoded.Read(p)
 }
 
