@@ -37,8 +37,8 @@ function getDefaultConfig(protocol: string): FileServerConfig {
     enabled: false,
     port: 2121,
     homeDir: '',
-    username: 'admin',
-    password: 'admin',
+    username: 'huawei',
+    password: 'Huawei@5tgb',
     allowGet: true,
     allowPut: true,
     allowDel: true,
@@ -46,7 +46,7 @@ function getDefaultConfig(protocol: string): FileServerConfig {
   })
   if (protocol === 'sftp') cfg.port = 2222
   if (protocol === 'tftp') { cfg.port = 6969; cfg.username = ''; cfg.password = '' }
-  if (protocol === 'http') { cfg.port = 8080; cfg.username = ''; cfg.password = ''; cfg.allowRename = false }
+  if (protocol === 'http') { cfg.port = 8080; cfg.allowRename = false }
   return cfg
 }
 
@@ -191,8 +191,8 @@ const enableAuth = computed<boolean>({
     if (val) {
       // 启用认证时仅在用户名与密码均为空时填充默认凭据
       if (!currentConfig.value.username && !currentConfig.value.password) {
-        currentConfig.value.username = 'admin'
-        currentConfig.value.password = 'admin'
+        currentConfig.value.username = 'huawei'
+        currentConfig.value.password = 'Huawei@5tgb'
       }
     } else {
       // 禁用认证时清空凭据

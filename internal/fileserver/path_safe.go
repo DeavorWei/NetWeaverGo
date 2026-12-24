@@ -10,10 +10,10 @@ import (
 
 const maxSymlinkDepth = 40
 
-// defaultBindHost 文件服务器默认监听回环地址，防止未显式配置时意外暴露在全网卡 0.0.0.0。
-const defaultBindHost = "127.0.0.1"
+// defaultBindHost 文件服务器默认监听所有网卡地址，便于局域网设备访问文件服务器。
+const defaultBindHost = "0.0.0.0"
 
-// resolveBindHost 解析最终监听地址：优先使用配置项 BindHost，其次使用实例覆盖项，缺省回落至 127.0.0.1。
+// resolveBindHost 解析最终监听地址：优先使用配置项 BindHost，其次使用实例覆盖项，缺省回落至 0.0.0.0。
 func resolveBindHost(configBindHost, serverBindHost string) string {
 	if h := strings.TrimSpace(configBindHost); h != "" {
 		return h

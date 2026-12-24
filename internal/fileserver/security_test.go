@@ -690,12 +690,12 @@ func TestFTPSecurityPathAndRootProtection(t *testing.T) {
 		}
 	}
 
-	// 4. 默认 bindHost 绝不回落为空串（全网卡 0.0.0.0）
-	if got := resolveBindHost("", ""); got != "127.0.0.1" {
-		t.Fatalf("resolveBindHost(\"\", \"\") = %q, want 127.0.0.1", got)
+	// 4. 默认 bindHost 为全网卡 0.0.0.0，显式配置优先
+	if got := resolveBindHost("", ""); got != "0.0.0.0" {
+		t.Fatalf("resolveBindHost(\"\", \"\") = %q, want 0.0.0.0", got)
 	}
-	if got := resolveBindHost("0.0.0.0", "127.0.0.1"); got != "0.0.0.0" {
-		t.Fatalf("resolveBindHost explicit config = %q, want 0.0.0.0", got)
+	if got := resolveBindHost("127.0.0.1", "0.0.0.0"); got != "127.0.0.1" {
+		t.Fatalf("resolveBindHost explicit config = %q, want 127.0.0.1", got)
 	}
 
 	// 5. FTP / SFTP 空凭据必须被 validateConfig 拒绝
