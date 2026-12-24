@@ -330,6 +330,9 @@ type SessionContext struct {
 	// 命令标识队列（与 Queue 一一对应）
 	CommandKeys []string
 
+	// 逐命令自定义超时列表（与 Queue 一一对应；非零值覆盖默认超时，但内联超时优先级更高）
+	CommandTimeouts []time.Duration
+
 	// 下一条命令索引
 	NextIndex int
 
@@ -434,6 +437,8 @@ func (c *SessionContext) AdvanceCommand() *CommandContext {
 	ctx.SetCommand(cmdToSend)
 	if customTimeout > 0 {
 		ctx.SetCustomTimeout(customTimeout)
+	} else if c.NextIndex < len(c.CommandTimeouts) && c.CommandTimeouts[c.NextIndex] > 0 {
+		ctx.SetCustomTimeout(c.CommandTimeouts[c.NextIndex])
 	}
 
 	// 注意：CommandKey 不在此处设置，由 executor 在结果映射阶段回填
@@ -448,6 +453,13 @@ func (c *SessionContext) AdvanceCommand() *CommandContext {
 func (c *SessionContext) SetCommandKeys(keys []string) {
 	if len(keys) == len(c.Queue) {
 		c.CommandKeys = keys
+	}
+}
+
+// SetCommandTimeouts 设置逐命令超时列表
+func (c *SessionContext) SetCommandTimeouts(timeouts []time.Duration) {
+	if len(timeouts) == len(c.Queue) {
+		c.CommandTimeouts = append([]time.Duration(nil), timeouts...)
 	}
 }
 

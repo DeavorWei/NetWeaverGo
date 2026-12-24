@@ -143,7 +143,9 @@ func ValidateExportContent(content string) error {
 	}
 
 	if len(criticals) > 0 {
-		return fmt.Errorf("导出安全阻断: 检测到 %d 处 CRITICAL 级未脱敏敏感数据 (例如: %s)，禁止导出", len(criticals), criticals[0].Snippet)
+		// 仅暴露命中行号与规则名称，避免在错误弹窗或日志中回显明文敏感片段
+		return fmt.Errorf("导出安全阻断: 检测到 %d 处 CRITICAL 级未脱敏敏感数据 (首处命中: 第 %d 行 [%s])，禁止导出",
+			len(criticals), criticals[0].Line, criticals[0].Name)
 	}
 	return nil
 }

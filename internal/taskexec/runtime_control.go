@@ -52,7 +52,8 @@ func (c *defaultRuntimeContext) applyUnitPatchToSnapshot(unitID string, patch *U
 
 // refreshSnapshot 刷新快照
 func (c *defaultRuntimeContext) refreshSnapshot() {
-	run, err := c.repo.GetRun(c.ctx, c.runID)
+	pCtx := c.persistenceCtx()
+	run, err := c.repo.GetRun(pCtx, c.runID)
 	if err != nil {
 		log.Printf("[Runtime] refreshSnapshot: GetRun failed, runID=%s, err=%v", c.runID, err)
 		return
@@ -62,17 +63,17 @@ func (c *defaultRuntimeContext) refreshSnapshot() {
 		return
 	}
 
-	stages, err := c.repo.GetStagesByRun(c.ctx, c.runID)
+	stages, err := c.repo.GetStagesByRun(pCtx, c.runID)
 	if err != nil {
 		log.Printf("[Runtime] refreshSnapshot: GetStagesByRun failed, runID=%s, err=%v", c.runID, err)
 	}
 
-	units, err := c.repo.GetUnitsByRun(c.ctx, c.runID)
+	units, err := c.repo.GetUnitsByRun(pCtx, c.runID)
 	if err != nil {
 		log.Printf("[Runtime] refreshSnapshot: GetUnitsByRun failed, runID=%s, err=%v", c.runID, err)
 	}
 
-	events, err := c.repo.GetEventsByRun(c.ctx, c.runID, 50)
+	events, err := c.repo.GetEventsByRun(pCtx, c.runID, 50)
 	if err != nil {
 		log.Printf("[Runtime] refreshSnapshot: GetEventsByRun failed, runID=%s, err=%v", c.runID, err)
 	}
@@ -251,16 +252,19 @@ func storeLogsForUnit(store *report.ExecutionLogStore, unitKey string, maxLogs i
 // handleCancellation 处理取消
 func (m *RuntimeManager) handleCancellation(runtimeCtx *defaultRuntimeContext, runID string) {
 	handler := NewErrorHandler(runID)
+	pCtx := runtimeCtx.persistenceCtx()
 	finishRunWithStatus(handler, runtimeCtx, string(RunStatusCancelled), "写入运行取消状态")
 
-	stages, err := m.repo.GetStagesByRun(runtimeCtx.ctx, runID)
+	stages, err := m.repo.GetStagesByRun(pCtx, runID)
 	if err != nil {
 		handler.LogUpdateError("取消时读取 Stage 列表", err)
+		m.emitTerminalSnapshot(runtimeCtx, string(RunStatusCancelled))
 		emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelWarn, "任务已取消")
 		return
 	}
 
 	m.projectCancellationToStages(runtimeCtx, handler, stages)
+	m.emitTerminalSnapshot(runtimeCtx, string(RunStatusCancelled))
 	emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelWarn, "任务已取消")
 }
 
@@ -316,12 +320,13 @@ func (m *RuntimeManager) emitError(runID, stageID, unitID, message string) {
 }
 
 func (m *RuntimeManager) projectCancellationToStages(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stages []TaskRunStage) {
+	pCtx := runtimeCtx.persistenceCtx()
 	for _, stage := range stages {
 		status := StageStatus(stage.Status)
 		if status.IsTerminal() {
 			continue
 		}
-		units, unitErr := m.repo.GetUnitsByStage(runtimeCtx.ctx, stage.ID)
+		units, unitErr := m.repo.GetUnitsByStage(pCtx, stage.ID)
 		if unitErr != nil {
 			handler.LogUpdateError(fmt.Sprintf("取消时读取 Stage[%s] Unit 列表", stage.ID), unitErr)
 			continue

@@ -655,6 +655,96 @@ func TestRuntimeManagerProjectCancellationToStages(t *testing.T) {
 	assert.Equal(t, string(StageStatusCancelled), gotStage.Status)
 }
 
+func TestHandleCancellationPersistsTerminalStatusAfterContextCancel(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewGormRepository(db)
+	eventBus := NewEventBus(16)
+	snapshotHub := NewSnapshotHub(eventBus)
+	runtime := NewRuntimeManager(repo, eventBus, snapshotHub)
+
+	run := &TaskRun{
+		ID:        "cancel-persist-run-1",
+		Name:      "cancel-persist-test",
+		RunKind:   string(RunKindNormal),
+		Status:    string(RunStatusRunning),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	require.NoError(t, repo.CreateRun(context.Background(), run))
+	snapshotHub.EnsureRun(run)
+
+	stage := &TaskRunStage{
+		ID:         "cancel-persist-stage-1",
+		TaskRunID:  run.ID,
+		StageKind:  string(StageKindDeviceCommand),
+		StageName:  "执行命令",
+		StageOrder: 1,
+		Status:     string(StageStatusRunning),
+		TotalUnits: 1,
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+	}
+	require.NoError(t, repo.CreateStage(context.Background(), stage))
+	snapshotHub.UpsertStage(run.ID, stage)
+
+	unit := &TaskRunUnit{
+		ID:             "cancel-persist-unit-1",
+		TaskRunID:      run.ID,
+		TaskRunStageID: stage.ID,
+		UnitKind:       string(UnitKindDevice),
+		TargetType:     "device_ip",
+		TargetKey:      "10.0.0.9",
+		Status:         string(UnitStatusRunning),
+		DoneSteps:      1,
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	}
+	require.NoError(t, repo.CreateUnit(context.Background(), unit))
+	snapshotHub.UpsertUnit(run.ID, unit)
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	runtimeCtx := &defaultRuntimeContext{
+		runID:       run.ID,
+		ctx:         runCtx,
+		cancel:      cancel,
+		repo:        repo,
+		eventBus:    eventBus,
+		logger:      newNoopRuntimeLogger(),
+		snapshotHub: snapshotHub,
+	}
+
+	// 模拟真实取消路径：先 cancel() 再进入 handleCancellation
+	cancel()
+	runtime.handleCancellation(runtimeCtx, run.ID)
+
+	gotRun, err := repo.GetRun(context.Background(), run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(RunStatusCancelled), gotRun.Status)
+	assert.Equal(t, 100, gotRun.Progress)
+	assert.NotNil(t, gotRun.FinishedAt)
+
+	gotStage, err := repo.GetStage(context.Background(), stage.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(StageStatusCancelled), gotStage.Status)
+
+	gotUnit, err := repo.GetUnit(context.Background(), unit.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(UnitStatusCancelled), gotUnit.Status)
+
+	snap, ok := snapshotHub.Get(run.ID)
+	require.True(t, ok)
+	assert.Equal(t, string(RunStatusCancelled), snap.Status)
+
+	// 验证 last_run_seq 单调不回退
+	seq10 := uint64(10)
+	seq3 := uint64(3)
+	require.NoError(t, repo.UpdateRun(context.Background(), run.ID, &RunPatch{LastRunSeq: &seq10}))
+	require.NoError(t, repo.UpdateRun(context.Background(), run.ID, &RunPatch{LastRunSeq: &seq3}))
+	gotRun, err = repo.GetRun(context.Background(), run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(10), gotRun.LastRunSeq)
+}
+
 func TestRuntimeManagerFinalizeRunResourcesPersistsLogsAndEvictsRuntimeState(t *testing.T) {
 	useTempStorageRoot(t)
 

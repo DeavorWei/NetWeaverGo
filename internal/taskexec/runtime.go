@@ -63,9 +63,17 @@ func (c *defaultRuntimeContext) Context() context.Context {
 	return c.ctx
 }
 
+// persistenceCtx 返回不受运行取消影响的状态落库上下文，确保取消/中止终态能够可靠写入数据库与快照。
+func (c *defaultRuntimeContext) persistenceCtx() context.Context {
+	if c.ctx == nil {
+		return context.Background()
+	}
+	return context.WithoutCancel(c.ctx)
+}
+
 // UpdateRun 更新Run状态
 func (c *defaultRuntimeContext) UpdateRun(patch *RunPatch) error {
-	err := c.repo.UpdateRun(c.ctx, c.runID, patch)
+	err := c.repo.UpdateRun(c.persistenceCtx(), c.runID, patch)
 	if err != nil {
 		return err
 	}
@@ -78,7 +86,7 @@ func (c *defaultRuntimeContext) UpdateRun(patch *RunPatch) error {
 
 // UpdateStage 更新Stage状态
 func (c *defaultRuntimeContext) UpdateStage(stageID string, patch *StagePatch) error {
-	if err := c.repo.UpdateStage(c.ctx, stageID, patch); err != nil {
+	if err := c.repo.UpdateStage(c.persistenceCtx(), stageID, patch); err != nil {
 		return err
 	}
 	if !c.applyStagePatchToSnapshot(stageID, patch) {
@@ -89,7 +97,7 @@ func (c *defaultRuntimeContext) UpdateStage(stageID string, patch *StagePatch) e
 
 // UpdateUnit 更新Unit状态
 func (c *defaultRuntimeContext) UpdateUnit(unitID string, patch *UnitPatch) error {
-	if err := c.repo.UpdateUnit(c.ctx, unitID, patch); err != nil {
+	if err := c.repo.UpdateUnit(c.persistenceCtx(), unitID, patch); err != nil {
 		return err
 	}
 	if !c.applyUnitPatchToSnapshot(unitID, patch) {
@@ -449,12 +457,14 @@ func (m *RuntimeManager) exportExecutionReportCSV(runID string, snapshot *Execut
 		if unit.TargetType != "device_ip" {
 			continue
 		}
+		sanitizedErr := report.SanitizeContent("", "", "", unit.ErrorMessage)
+		cleanedErr := strings.ReplaceAll(strings.ReplaceAll(sanitizedErr, "\r", ""), "\n", " | ")
 		row := []string{
-			unit.TargetKey,
-			unit.Status,
+			report.SanitizeCSVCell(unit.TargetKey),
+			report.SanitizeCSVCell(unit.Status),
 			fmt.Sprintf("%d", unit.DoneSteps),
 			fmt.Sprintf("%d", unit.TotalSteps),
-			strings.ReplaceAll(strings.ReplaceAll(unit.ErrorMessage, "\r", ""), "\n", " | "),
+			report.SanitizeCSVCell(cleanedErr),
 		}
 		if err := writer.Write(row); err != nil {
 			return "", fmt.Errorf("写入数据行失败: %v", err)

@@ -35,7 +35,7 @@ func TestRegisterCheckOnlyArtifacts(t *testing.T) {
 		{RunID: runID, DeviceIP: "10.0.0.1", ItemCode: "GEN_DEVICE_UPTIME", Status: "TEST_PASS", Severity: "minor"},
 	}
 
-	exec.registerCheckOnlyArtifacts(runID, "stage-check", "unit-1", "10.0.0.1", items, holder, results)
+	exec.registerCheckOnlyArtifacts(runID, "stage-check", "unit-1", "10.0.0.1", "huawei", "S5735", items, holder, results)
 
 	var rawCount, reportCount int64
 	if err := db.Model(&TaskArtifact{}).Where("artifact_type = ?", string(ArtifactTypeRawOutput)).Count(&rawCount).Error; err != nil {

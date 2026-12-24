@@ -10,6 +10,15 @@ import (
 	"time"
 )
 
+func TestDefaultWindowsBackend(t *testing.T) {
+	if got := GetBackend(); got != BackendWindowsAPI {
+		t.Fatalf("GetBackend() = %v, want BackendWindowsAPI", got)
+	}
+	if got := GetBackendName(); got != "WindowsAPI(iphlpapi)" {
+		t.Fatalf("GetBackendName() = %q, want WindowsAPI(iphlpapi)", got)
+	}
+}
+
 func TestPingOne_Localhost(t *testing.T) {
 	ip := net.ParseIP("127.0.0.1")
 	if ip == nil {

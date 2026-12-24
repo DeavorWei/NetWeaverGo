@@ -86,8 +86,11 @@ loop:
 				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before inspection unit start", intPtrLocal(0))
 				mu.Lock()
 				cancelledCount++
+				localCompleted := completedCount
+				localFailed := failedCount
+				localCancelled := cancelledCount
 				mu.Unlock()
-				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), completedCount, failedCount, cancelledCount, stageProgressFromCounts(len(stage.Units), completedCount, failedCount, cancelledCount), "更新巡检阶段进度")
+				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), localCompleted, localFailed, localCancelled, stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled), "更新巡检阶段进度")
 				return
 			}
 
@@ -168,8 +171,11 @@ func (e *InspectionCheckExecutor) executeCheckOnly(
 
 	// P0-6：三阶段纯判定路径同样基于内存回显快照执行告警匹配，保证两种编排模式的告警数据一致
 	family := "COMMON"
+	devVendor, devModel := "", ""
 	if e.repo != nil {
 		if dev, devErr := e.repo.FindByIP(deviceIP); devErr == nil && dev != nil {
+			devVendor = dev.Vendor
+			devModel = dev.Model
 			family = resolveAlarmFamily(dev.Model)
 		}
 	}
@@ -215,6 +221,7 @@ func (e *InspectionCheckExecutor) executeCheckOnly(
 	}
 
 	results := make([]models.InspectionResult, 0, len(items))
+	passCount, failCount, warnCount := 0, 0, 0
 	for _, it := range items {
 		cmd := strings.TrimSpace(it.CommandKey)
 		itemCopy := it
@@ -239,10 +246,21 @@ func (e *InspectionCheckExecutor) executeCheckOnly(
 		})
 		results = append(results, evalRes)
 		metrics.Default.LabelInc(taskID, "inspection.result_code", string(evalRes.Status))
+		switch evalRes.Status {
+		case string(inspection.ResultPass):
+			passCount++
+		case string(inspection.ResultFail), string(inspection.ResultUnaccord):
+			failCount++
+		case string(inspection.ResultWarning):
+			warnCount++
+		}
 	}
 
-	// A4/P0-8：三阶段路径同样按命令维度执行 DSL 规则判定
-	results = append(results, evaluateDSLRules(taskID, deviceIP, items,
+	// A4/P0-8：三阶段路径同样按命令维度执行 DSL 规则判定（带设备厂商/型号范围约束并纳入终态统计）
+	dslResults := evaluateDSLRules(taskID, deviceIP, dslDeviceScope{
+		Vendor: devVendor,
+		Model:  devModel,
+	}, items,
 		func(cmd string) (string, bool) {
 			return holder.GetCommandEcho(deviceIP, cmd)
 		},
@@ -258,7 +276,19 @@ func (e *InspectionCheckExecutor) executeCheckOnly(
 			}
 			return parsed
 		},
-		map[string]string{})...)
+		map[string]string{})
+	for _, dslRes := range dslResults {
+		results = append(results, dslRes)
+		metrics.Default.LabelInc(taskID, "inspection.result_code", string(dslRes.Status))
+		switch dslRes.Status {
+		case string(inspection.ResultPass):
+			passCount++
+		case string(inspection.ResultFail), string(inspection.ResultUnaccord):
+			failCount++
+		case string(inspection.ResultWarning):
+			warnCount++
+		}
+	}
 
 	// 结果持久化（与单阶段路径一致的幂等清理 + 批量插入）
 	if e.db != nil {
@@ -289,9 +319,16 @@ func (e *InspectionCheckExecutor) executeCheckOnly(
 
 	// 产物登记：与单阶段路径 executeInspectionUnit 对齐。
 	// 三阶段纯判定路径此前只写库、不登记产物，导致任务产物列表缺少原始回显与报表导出文件。
-	e.registerCheckOnlyArtifacts(taskID, stageID, unit.ID, deviceIP, items, holder, results)
+	e.registerCheckOnlyArtifacts(taskID, stageID, unit.ID, deviceIP, devVendor, devModel, items, holder, results)
 
-	return completeUnitExecution(handler, ctx, unit.ID, string(UnitStatusCompleted), len(results), "巡检判定完成", deviceIP)
+	unitStatus := string(UnitStatusCompleted)
+	if failCount > 0 && passCount == 0 {
+		unitStatus = string(UnitStatusFailed)
+	} else if failCount > 0 || warnCount > 0 {
+		unitStatus = string(UnitStatusPartial)
+	}
+
+	return completeUnitExecution(handler, ctx, unit.ID, unitStatus, len(results), "巡检判定完成", deviceIP)
 }
 
 // resolveAlarmFamily 将设备型号映射为内置告警规则的产品族（P0-6）。
@@ -560,8 +597,12 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 		}
 	}
 
-	// A4/P0-8：按命令维度执行 DSL 规则判定（内置规则编号与模板项不同，需按命令触发）
-	results = append(results, evaluateDSLRules(taskID, deviceIP, items,
+	// A4/P0-8：按命令维度执行 DSL 规则判定（带设备厂商/型号范围约束，并纳入终态统计与指标）
+	dslResults := evaluateDSLRules(taskID, deviceIP, dslDeviceScope{
+		Vendor:  device.Vendor,
+		Model:   device.Model,
+		Version: contextVars["version"],
+	}, items,
 		func(cmd string) (string, bool) {
 			echo, ok := commandEchos[cmd]
 			return echo, ok
@@ -569,7 +610,19 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 		func(cmd string) []map[string]interface{} {
 			return parsedData[cmd]
 		},
-		contextVars)...)
+		contextVars)
+	for _, dslRes := range dslResults {
+		results = append(results, dslRes)
+		metrics.Default.LabelInc(taskID, "inspection.result_code", string(dslRes.Status))
+		switch dslRes.Status {
+		case string(inspection.ResultPass):
+			passCount++
+		case string(inspection.ResultFail), string(inspection.ResultUnaccord):
+			failCount++
+		case string(inspection.ResultWarning):
+			warnCount++
+		}
+	}
 
 	// 5. 结果持久化与产物登记（事务保证，清理历史并批量插入）
 	if e.db != nil {
@@ -668,7 +721,7 @@ func (e *InspectionCheckExecutor) createArtifactWithResult(taskRunID, stageID, u
 //
 // 任何写盘或登记失败仅告警，不影响判定结果（与单阶段路径保持一致）。
 func (e *InspectionCheckExecutor) registerCheckOnlyArtifacts(
-	taskID, stageID, unitID, deviceIP string,
+	taskID, stageID, unitID, deviceIP, vendor, model string,
 	items []models.InspectionItem,
 	holder RunDataHolder,
 	results []models.InspectionResult,
@@ -689,8 +742,7 @@ func (e *InspectionCheckExecutor) registerCheckOnlyArtifacts(
 		if !ok {
 			continue
 		}
-		// P0-1：三阶段纯判定路径无设备画像上下文，按通用规则脱敏后落盘
-		sanitizedEcho := report.SanitizeContent("", "", cmd, echo)
+		sanitizedEcho := report.SanitizeContent(vendor, model, cmd, echo)
 		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, strings.ReplaceAll(cmd, " ", "_")+".txt")
 		if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err == nil {
 			_ = os.WriteFile(rawPath, []byte(sanitizedEcho), 0644)
@@ -700,7 +752,7 @@ func (e *InspectionCheckExecutor) registerCheckOnlyArtifacts(
 
 	// 2. 巡检报表产物（CSV 与 JSON，P0-1：落盘前统一脱敏）
 	if csvData, err := inspection.ExportInspectionResultsCSV(results); err == nil {
-		csvData = report.SanitizeContent("", "", "", csvData)
+		csvData = report.SanitizeContent(vendor, model, "", csvData)
 		csvPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, "inspection_report.csv")
 		if err := os.MkdirAll(filepath.Dir(csvPath), 0755); err == nil {
 			_ = os.WriteFile(csvPath, []byte(csvData), 0644)
@@ -708,7 +760,7 @@ func (e *InspectionCheckExecutor) registerCheckOnlyArtifacts(
 		_ = e.createArtifactWithResult(taskID, stageID, unitID, string(ArtifactTypeInspectionReport), fmt.Sprintf("%s:inspection_report.csv", deviceIP), csvPath)
 	}
 	if jsonData, err := inspection.ExportInspectionResultsJSON(results); err == nil {
-		jsonData = report.SanitizeContent("", "", "", jsonData)
+		jsonData = report.SanitizeContent(vendor, model, "", jsonData)
 		jsonPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, "inspection_report.json")
 		if err := os.MkdirAll(filepath.Dir(jsonPath), 0755); err == nil {
 			_ = os.WriteFile(jsonPath, []byte(jsonData), 0644)

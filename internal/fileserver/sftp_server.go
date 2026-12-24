@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,7 +79,8 @@ func (s *SFTPServer) Start(config *models.FileServerConfig) error {
 	}
 	s.sshConfig.AddHostKey(hostKey)
 
-	addr := net.JoinHostPort(s.bindHost, strconv.Itoa(config.Port))
+	bindHost := resolveBindHost(config.BindHost, s.bindHost)
+	addr := net.JoinHostPort(bindHost, strconv.Itoa(config.Port))
 	logger.Verbose("FileServer:SFTP", "-", "正在监听 TCP 端口: %s", addr)
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -519,6 +521,11 @@ func (s *SFTPServer) validateConfig(config *models.FileServerConfig) error {
 	if err := os.MkdirAll(config.HomeDir, 0755); err != nil {
 		logger.Error("FileServer:SFTP", "-", "无法创建根目录 %s: %v", config.HomeDir, err)
 		return fmt.Errorf("无法创建根目录: %v", err)
+	}
+
+	if strings.TrimSpace(config.Username) == "" || config.Password == "" {
+		logger.Error("FileServer:SFTP", "-", "SFTP 用户名和密码不能为空")
+		return fmt.Errorf("SFTP 启动前必须配置非空用户名与密码")
 	}
 
 	logger.Verbose("FileServer:SFTP", "-", "配置验证通过")

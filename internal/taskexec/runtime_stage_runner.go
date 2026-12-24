@@ -192,6 +192,7 @@ func (m *RuntimeManager) skipStage(runtimeCtx *defaultRuntimeContext, runID stri
 func (m *RuntimeManager) abortPlan(runtimeCtx *defaultRuntimeContext, runID, reason string) {
 	handler := NewErrorHandler(runID)
 	finishRunWithStatus(handler, runtimeCtx, string(RunStatusAborted), "写入运行中止状态")
+	m.emitTerminalSnapshot(runtimeCtx, string(RunStatusAborted))
 	emitProjectedRunEvent(runtimeCtx, EventTypeRunAborted, EventLevelError, fmt.Sprintf("任务中止: %s", reason))
 }
 
@@ -297,7 +298,7 @@ func (m *RuntimeManager) materializeStageUnits(runtimeCtx *defaultRuntimeContext
 
 func (m *RuntimeManager) reconcileStageStatus(runtimeCtx *defaultRuntimeContext, stageID string) {
 	handler := NewErrorHandler(runtimeCtx.runID)
-	units, err := m.repo.GetUnitsByStage(runtimeCtx.ctx, stageID)
+	units, err := m.repo.GetUnitsByStage(runtimeCtx.persistenceCtx(), stageID)
 	if err != nil {
 		handler.LogUpdateError("读取 Stage 单元用于状态汇总", err)
 		return
@@ -307,7 +308,7 @@ func (m *RuntimeManager) reconcileStageStatus(runtimeCtx *defaultRuntimeContext,
 
 func (m *RuntimeManager) refreshRunProgress(runtimeCtx *defaultRuntimeContext, runID string) {
 	handler := NewErrorHandler(runtimeCtx.runID)
-	stages, err := m.repo.GetStagesByRun(runtimeCtx.ctx, runID)
+	stages, err := m.repo.GetStagesByRun(runtimeCtx.persistenceCtx(), runID)
 	if err != nil || len(stages) == 0 {
 		if err != nil {
 			handler.LogUpdateError("刷新 Run 进度时读取 Stage 列表", err)
@@ -325,7 +326,7 @@ func (m *RuntimeManager) handleStageError(runtimeCtx *defaultRuntimeContext, run
 
 // calculateFinalStatus 计算最终状态
 func (m *RuntimeManager) calculateFinalStatus(runtimeCtx *defaultRuntimeContext, runID string) string {
-	stages, err := m.repo.GetStagesByRun(runtimeCtx.ctx, runID)
+	stages, err := m.repo.GetStagesByRun(runtimeCtx.persistenceCtx(), runID)
 	if err != nil {
 		return string(RunStatusFailed)
 	}

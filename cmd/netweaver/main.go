@@ -143,9 +143,9 @@ func runGUI(dbs *bootstrap.Databases) error {
 	taskGroupService.SetTaskExecutionService(taskExecutionService) // 设置共享运行时（阶段1）
 	topologyCommandService := ui.NewTopologyCommandService()
 	planCompareService := ui.NewPlanCompareService(dbs.Main)
-	pingService := ui.NewPingService()                       // 批量 Ping 服务
-	tracertService := ui.NewTracertService()                 // Tracert 路径探测服务
-	fileServerService := ui.NewFileServerService(dbs.Main)   // 文件服务器服务
+	pingService := ui.NewPingService()                     // 批量 Ping 服务
+	tracertService := ui.NewTracertService()               // Tracert 路径探测服务
+	fileServerService := ui.NewFileServerService(dbs.Main) // 文件服务器服务
 	// 按逆序注册退出清理钩子（LIFO）：fileServerService -> pingService -> tracertService -> taskExecutionService
 	defer func() {
 		if err := tracertService.StopTracert(); err != nil {

@@ -282,62 +282,64 @@ func (b *TopologyBuilder) materializeEdges(candidates []*TopologyEdgeCandidate, 
 	return edges
 }
 
-// persistResults 持久化结果
+// persistResults 持久化结果（事务保护，防止部分清理/写入导致拓扑快照不一致）
 func (b *TopologyBuilder) persistResults(runID string, edges []TaskTopologyEdge, candidates []*TopologyEdgeCandidate, traces []TopologyDecisionTrace, snapshot TopologyFactSnapshot) error {
-	// 清理旧数据
-	if err := b.db.Where("task_run_id = ?", runID).Delete(&TaskTopologyEdge{}).Error; err != nil {
-		return err
-	}
-
-	// 保存边
-	if len(edges) > 0 {
-		if err := b.db.Create(&edges).Error; err != nil {
+	return b.db.Transaction(func(tx *gorm.DB) error {
+		// 清理旧数据
+		if err := tx.Where("task_run_id = ?", runID).Delete(&TaskTopologyEdge{}).Error; err != nil {
 			return err
 		}
-	}
 
-	// 保存候选（如果配置启用）
-	if b.config.SaveCandidates {
-		if err := b.db.Where("task_run_id = ?", runID).Delete(&TopologyEdgeCandidate{}).Error; err != nil {
-			return err
-		}
-		for i := range candidates {
-			candidates[i].TaskRunID = runID
-			// 将运行时 score 字段序列化为持久化字段
-			candidates[i].ScoreBreakdown = b.serializeScoreBreakdown(candidates[i].score)
-		}
-		if len(candidates) > 0 {
-			if err := b.db.Create(&candidates).Error; err != nil {
+		// 保存边
+		if len(edges) > 0 {
+			if err := tx.Create(&edges).Error; err != nil {
 				return err
 			}
 		}
-	}
 
-	// 保存决策轨迹（如果配置启用）
-	if b.config.SaveDecisionTraces {
-		if err := b.db.Where("task_run_id = ?", runID).Delete(&TopologyDecisionTrace{}).Error; err != nil {
-			return err
-		}
-		for i := range traces {
-			traces[i].TaskRunID = runID
-		}
-		if len(traces) > 0 {
-			if err := b.db.Create(&traces).Error; err != nil {
+		// 保存候选（如果配置启用）
+		if b.config.SaveCandidates {
+			if err := tx.Where("task_run_id = ?", runID).Delete(&TopologyEdgeCandidate{}).Error; err != nil {
 				return err
 			}
+			for i := range candidates {
+				candidates[i].TaskRunID = runID
+				// 将运行时 score 字段序列化为持久化字段
+				candidates[i].ScoreBreakdown = b.serializeScoreBreakdown(candidates[i].score)
+			}
+			if len(candidates) > 0 {
+				if err := tx.Create(&candidates).Error; err != nil {
+					return err
+				}
+			}
 		}
-	}
 
-	// 保存事实快照
-	if err := b.db.Where("task_run_id = ?", runID).Delete(&TopologyFactSnapshot{}).Error; err != nil {
-		return err
-	}
-	snapshot.TaskRunID = runID
-	if err := b.db.Create(&snapshot).Error; err != nil {
-		return err
-	}
+		// 保存决策轨迹（如果配置启用）
+		if b.config.SaveDecisionTraces {
+			if err := tx.Where("task_run_id = ?", runID).Delete(&TopologyDecisionTrace{}).Error; err != nil {
+				return err
+			}
+			for i := range traces {
+				traces[i].TaskRunID = runID
+			}
+			if len(traces) > 0 {
+				if err := tx.Create(&traces).Error; err != nil {
+					return err
+				}
+			}
+		}
 
-	return nil
+		// 保存事实快照
+		if err := tx.Where("task_run_id = ?", runID).Delete(&TopologyFactSnapshot{}).Error; err != nil {
+			return err
+		}
+		snapshot.TaskRunID = runID
+		if err := tx.Create(&snapshot).Error; err != nil {
+			return err
+		}
+
+		return nil
+	})
 }
 
 // 辅助方法

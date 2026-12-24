@@ -286,18 +286,25 @@ func GetBuiltinAlarmRules() []models.AlarmRule {
 	}
 }
 
-// EnsureAlarmSeeds 初始化内置告警规则种子入库（幂等）
+// EnsureAlarmSeeds 初始化内置告警规则种子入库（按族与名称逐项幂等补齐）
 func EnsureAlarmSeeds(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
-	var count int64
-	if err := db.Model(&models.AlarmRule{}).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
 	seeds := GetBuiltinAlarmRules()
-	return db.Create(&seeds).Error
+	for i := range seeds {
+		var count int64
+		if err := db.Model(&models.AlarmRule{}).
+			Where("family = ? AND alarm_name = ?", seeds[i].Family, seeds[i].AlarmName).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
+		if err := db.Create(&seeds[i]).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

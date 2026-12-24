@@ -75,8 +75,12 @@ func (b *TopologyBuilder) buildLLDPCandidates(n *NormalizedFacts) []*TopologyEdg
 				features = appendUniqueStrings(features, "aggregate_mapped")
 			}
 
+			localDevID := lldp.DeviceIP
+			if dev := n.Devices[lldp.DeviceIP]; dev != nil && dev.DeviceIP != "" {
+				localDevID = dev.DeviceIP
+			}
 			candidate := &TopologyEdgeCandidate{
-				TaskRunID:    n.Devices[lldp.DeviceIP].DeviceIP + "_" + lldp.LocalIf + "_" + remoteDevice, // 临时 ID
+				TaskRunID:    localDevID + "_" + lldp.LocalIf + "_" + remoteDevice, // 临时 ID
 				CandidateID:  makeTaskEdgeID(),
 				ADeviceID:    lldp.DeviceIP,
 				AIf:          lldp.LocalIf,

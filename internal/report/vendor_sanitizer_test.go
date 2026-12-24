@@ -207,3 +207,29 @@ func TestLiteralPrefix_AlternationAndQuantifiers(t *testing.T) {
 	resOpt := customVS.Sanitize("", "", "passwod SecretOpt123")
 	assert.Equal(t, "passwod ****", resOpt)
 }
+
+func TestBuiltinRules_FixedNegativeLookaheadRE2(t *testing.T) {
+	vs := GetDefaultVendorSanitizer()
+	assert.Empty(t, vs.BrokenRules(), "内置脱敏规则应全部 RE2 编译通过")
+
+	// 1. NE router: snmp-agent target-host ... params securityname (plain vs cipher)
+	plain := vs.Sanitize("NE router", "display current-configuration",
+		"snmp-agent target-host trap address udp-domain 10.1.1.1 params securityname mysecret v2c")
+	assert.Contains(t, plain, "params securityname ****")
+	assert.NotContains(t, plain, "mysecret")
+
+	cipher := vs.Sanitize("NE router", "display current-configuration",
+		"snmp-agent target-host trap address udp-domain 10.1.1.1 params securityname cipher %^%#EncKey123 v2c")
+	assert.Contains(t, cipher, "params securityname cipher ****")
+	assert.NotContains(t, cipher, "EncKey123")
+
+	// 2. NE router: shared-key-cipher (non-masked vs already masked '* ')
+	sk := vs.Sanitize("NE router", "display current-configuration",
+		"shared-key-cipher %^%#SecretKey999")
+	assert.Contains(t, sk, "shared-key-cipher ****")
+	assert.NotContains(t, sk, "SecretKey999")
+
+	// 3. contact "..."
+	ct := vs.Sanitize("", "show running-config", `contact "ops@corp.example.com"`)
+	assert.Equal(t, `contact "****"`, ct)
+}

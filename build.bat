@@ -25,6 +25,8 @@ for %%C in (go wails3 npm) do (
 set "SYSO_ARCH=amd64"
 if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "SYSO_ARCH=arm64"
 
+set "APP_VERSION=1.0.0"
+
 if /I "%MODE%"=="debug" (
     set "PRODUCTION=false"
     set "BINDING_FLAGS=-tags dev,strictevents"
@@ -36,7 +38,7 @@ if /I "%MODE%"=="debug" (
     set "BINDING_FLAGS=-tags production"
     set "GO_TAGS=production"
     set "GO_EXTRA=-trimpath"
-    set "GO_LDFLAGS=-w -s -H windowsgui -X main.version=dev"
+    set "GO_LDFLAGS=-w -s -H windowsgui -X main.version=%APP_VERSION%"
 )
 
 set "OUT=build\bin\netweavergo.exe"
@@ -45,7 +47,7 @@ del /Q "cmd\netweaver\*.syso" >nul 2>&1
 echo.
 echo === NetWeaverGo Build [%MODE%] ===
 
-echo [1/6] Checking frontend dependencies...
+echo [1/8] Checking frontend dependencies...
 if not exist "frontend\node_modules" (
     pushd frontend
     call npm install
@@ -53,18 +55,32 @@ if not exist "frontend\node_modules" (
     popd
 )
 
-echo [2/6] Generating Wails TypeScript bindings...
+echo [2/8] Generating Wails TypeScript bindings...
 wails3 generate bindings -ts -d frontend/src/bindings -f "%BINDING_FLAGS%" ./cmd/netweaver
 if errorlevel 1 goto :fail
 
-echo [3/6] Building frontend...
+echo [3/8] Running Go quality gates (go vet & go test)...
+go vet ./cmd/... ./internal/...
+if errorlevel 1 goto :fail
+go test -count=1 ./cmd/... ./internal/...
+if errorlevel 1 goto :fail
+
+echo [4/8] Running frontend quality gates (lint & vitest)...
+pushd frontend
+call npm run lint
+if errorlevel 1 goto :fail
+call npm run test
+if errorlevel 1 goto :fail
+popd
+
+echo [5/8] Building frontend (vue-tsc & vite build)...
 pushd frontend
 set "PRODUCTION=%PRODUCTION%"
 call npm run build
 if errorlevel 1 goto :fail
 popd
 
-echo [4/6] Generating Windows icon and syso resources...
+echo [6/8] Generating Windows icon and syso resources...
 if not exist "build\windows\icon.ico" (
     pushd build
     wails3 generate icons -input appicon.png -windowsfilename windows/icon.ico
@@ -83,11 +99,11 @@ if not exist "%SYSO_FILE%" (
     goto :fail
 )
 
-echo [5/6] Compiling Go binary...
+echo [7/8] Compiling Go binary...
 go build -tags %GO_TAGS% "%GO_EXTRA%" -ldflags="%GO_LDFLAGS%" -o "%OUT%" .\cmd\netweaver
 if errorlevel 1 goto :fail
 
-echo [6/6] Cleaning up...
+echo [8/8] Cleaning up...
 del /Q "cmd\netweaver\*.syso" >nul 2>&1
 
 echo.

@@ -95,6 +95,10 @@ const routes = [
     component: Settings
   },
   {
+    path: '/topology-command-config',
+    redirect: { path: '/settings', query: { tab: 'topologyCmd' } }
+  },
+  {
     path: '/discovery',
     redirect: '/tasks'
   },

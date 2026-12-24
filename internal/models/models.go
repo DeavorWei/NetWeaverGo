@@ -289,6 +289,7 @@ type FileServerConfig struct {
 	ID        uint      `json:"id" gorm:"primaryKey;autoIncrement"`
 	Protocol  string    `json:"protocol" gorm:"uniqueIndex;not null"` // sftp, ftp, tftp
 	Enabled   bool      `json:"enabled"`                              // 是否开机自启
+	BindHost  string    `json:"bindHost"`                             // 监听地址（为空时默认 127.0.0.1）
 	Port      int       `json:"port"`                                 // 监听端口
 	HomeDir   string    `json:"homeDir"`                              // 根目录
 	Username  string    `json:"username"`                             // 登录用户名

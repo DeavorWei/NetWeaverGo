@@ -244,6 +244,12 @@ func (a *SessionAdapter) SetCommandKeys(keys []string) {
 	a.newContext.SetCommandKeys(keys)
 }
 
+// SetCommandTimeouts 设置逐命令超时列表，并同步给 Reducer 上下文
+func (a *SessionAdapter) SetCommandTimeouts(timeouts []time.Duration) {
+	a.newContext.SetCommandTimeouts(timeouts)
+	a.reducer.Context().SetCommandTimeouts(timeouts)
+}
+
 // SetContinueOnCmdError 设置命令错误时是否继续执行
 func (a *SessionAdapter) SetContinueOnCmdError(continueOnError bool) {
 	a.newContext.SetContinueOnCmdError(continueOnError)

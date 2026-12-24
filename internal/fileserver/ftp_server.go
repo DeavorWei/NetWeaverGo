@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,15 +77,16 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 	logger.Verbose("FileServer:FTP", "-", "配置验证通过")
 
 	s.config = config
+	bindHost := resolveBindHost(config.BindHost, s.bindHost)
 
 	// 创建驱动
 	logger.Verbose("FileServer:FTP", "-", "正在创建 FTP 驱动...")
 	s.driver = &ftpDriver{
 		config:      config,
-		bindHost:    s.bindHost,
+		bindHost:    bindHost,
 		manager:     s.manager,
 		connections: &s.connections,
-		fs:          afero.NewBasePathFs(afero.NewOsFs(), config.HomeDir),
+		fs:          afero.NewOsFs(),
 	}
 
 	// 创建 FTP 服务器
@@ -93,11 +95,10 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 	s.server = srv
 
 	// 启动服务器（使用 safeGo 包装）
-	logger.Info("FileServer:FTP", "-", "正在启动 FTP 服务器，监听端口 %d...", config.Port)
+	logger.Info("FileServer:FTP", "-", "正在启动 FTP 服务器，监听 %s:%d...", bindHost, config.Port)
 
 	s.running = true
 	port := config.Port
-	bindHost := s.bindHost
 	s.mu.Unlock()
 
 	safeGo(ProtocolFTP, "FTP-ListenAndServe", func() {
@@ -235,18 +236,18 @@ func (s *FTPServer) DisconnectAll() error {
 		return nil
 	}
 	// 重新创建并启动服务器
+	bindHost := resolveBindHost(cfg.BindHost, s.bindHost)
 	s.driver = &ftpDriver{
 		config:      cfg,
-		bindHost:    s.bindHost,
+		bindHost:    bindHost,
 		manager:     s.manager,
 		connections: &s.connections,
-		fs:          afero.NewBasePathFs(afero.NewOsFs(), cfg.HomeDir),
+		fs:          afero.NewOsFs(),
 	}
 	srv := ftpserverlib.NewFtpServer(s.driver)
 	s.server = srv
 	s.running = true
 	port := cfg.Port
-	bindHost := s.bindHost
 	s.mu.Unlock()
 
 	safeGo(ProtocolFTP, "FTP-ListenAndServe-Restart", func() {
@@ -311,6 +312,11 @@ func (s *FTPServer) validateConfig(config *models.FileServerConfig) error {
 	if err := os.MkdirAll(config.HomeDir, 0755); err != nil {
 		logger.Error("FileServer:FTP", "-", "无法创建根目录 %s: %v", config.HomeDir, err)
 		return fmt.Errorf("无法创建根目录: %v", err)
+	}
+
+	if strings.TrimSpace(config.Username) == "" || config.Password == "" {
+		logger.Error("FileServer:FTP", "-", "FTP 用户名和密码不能为空")
+		return fmt.Errorf("FTP 启动前必须配置非空用户名与密码")
 	}
 
 	logger.Verbose("FileServer:FTP", "-", "配置验证通过")
@@ -426,7 +432,40 @@ func (d *ftpDriver) GetTLSConfig() (*tls.Config, error) {
 
 // ==================== ftpClientDriver 实现 (ClientDriver) ====================
 
-// ftpClientDriver 需要实现 afero.Fs 接口，我们直接包装 afero.Fs
+// ftpClientDriver 需要实现 afero.Fs 接口，所有路径操作均经由 resolveSafePath 校验符号链接/目录联接边界。
+
+func (c *ftpClientDriver) resolvePath(name string) (string, error) {
+	safePath, err := resolveSafePath(c.driver.config.HomeDir, name)
+	if err != nil {
+		logger.Warn("FileServer:FTP", c.clientIP, "拦截越界路径访问 %s: %v", name, err)
+		c.driver.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolFTP,
+			ClientIP: c.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拦截非法路径访问: %v", err),
+			File:     name,
+		})
+		return "", err
+	}
+	return safePath, nil
+}
+
+func (c *ftpClientDriver) resolveNonRootPath(name string) (string, error) {
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return "", err
+	}
+	rootPath, err := resolveCanonicalRoot(c.driver.config.HomeDir)
+	if err != nil {
+		return "", err
+	}
+	if isSamePath(rootPath, safePath) {
+		logger.Warn("FileServer:FTP", c.clientIP, "拒绝修改或删除根目录: %s", name)
+		return "", fmt.Errorf("禁止删除或重命名根目录")
+	}
+	return safePath, nil
+}
 
 // Create 创建文件
 func (c *ftpClientDriver) Create(name string) (afero.File, error) {
@@ -446,6 +485,11 @@ func (c *ftpClientDriver) Create(name string) (afero.File, error) {
 		return nil, fmt.Errorf("权限不足: 不允许上传文件")
 	}
 
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return nil, err
+	}
+
 	logger.Info("FileServer:FTP", c.clientIP, "上传文件: %s", name)
 
 	c.driver.manager.emitLog(LogEvent{
@@ -457,7 +501,7 @@ func (c *ftpClientDriver) Create(name string) (afero.File, error) {
 		File:     name,
 	})
 
-	return c.driver.fs.Create(name)
+	return c.driver.fs.Create(safePath)
 }
 
 // Mkdir 创建目录
@@ -477,6 +521,11 @@ func (c *ftpClientDriver) Mkdir(name string, perm os.FileMode) error {
 		return fmt.Errorf("权限不足: 不允许创建目录")
 	}
 
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return err
+	}
+
 	logger.Info("FileServer:FTP", c.clientIP, "创建目录: %s", name)
 
 	c.driver.manager.emitLog(LogEvent{
@@ -488,7 +537,7 @@ func (c *ftpClientDriver) Mkdir(name string, perm os.FileMode) error {
 		File:     name,
 	})
 
-	return c.driver.fs.Mkdir(name, perm)
+	return c.driver.fs.Mkdir(safePath, perm)
 }
 
 // MkdirAll 递归创建目录
@@ -508,6 +557,11 @@ func (c *ftpClientDriver) MkdirAll(path string, perm os.FileMode) error {
 		return fmt.Errorf("权限不足: 不允许创建目录")
 	}
 
+	safePath, err := c.resolvePath(path)
+	if err != nil {
+		return err
+	}
+
 	logger.Info("FileServer:FTP", c.clientIP, "递归创建目录: %s", path)
 
 	c.driver.manager.emitLog(LogEvent{
@@ -519,7 +573,7 @@ func (c *ftpClientDriver) MkdirAll(path string, perm os.FileMode) error {
 		File:     path,
 	})
 
-	return c.driver.fs.MkdirAll(path, perm)
+	return c.driver.fs.MkdirAll(safePath, perm)
 }
 
 // Open 打开文件
@@ -540,6 +594,11 @@ func (c *ftpClientDriver) Open(name string) (afero.File, error) {
 		return nil, fmt.Errorf("权限不足: 不允许下载文件")
 	}
 
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return nil, err
+	}
+
 	logger.Info("FileServer:FTP", c.clientIP, "下载文件: %s", name)
 
 	c.driver.manager.emitLog(LogEvent{
@@ -551,7 +610,7 @@ func (c *ftpClientDriver) Open(name string) (afero.File, error) {
 		File:     name,
 	})
 
-	return c.driver.fs.Open(name)
+	return c.driver.fs.Open(safePath)
 }
 
 // OpenFile 打开文件（带标志）
@@ -588,7 +647,14 @@ func (c *ftpClientDriver) OpenFile(name string, flag int, perm os.FileMode) (afe
 			})
 			return nil, fmt.Errorf("权限不足: 不允许上传文件")
 		}
+	}
 
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return nil, err
+	}
+
+	if needWrite {
 		logger.Info("FileServer:FTP", c.clientIP, "写入文件: %s", name)
 
 		c.driver.manager.emitLog(LogEvent{
@@ -610,7 +676,7 @@ func (c *ftpClientDriver) OpenFile(name string, flag int, perm os.FileMode) (afe
 			File:     name,
 		})
 	}
-	return c.driver.fs.OpenFile(name, flag, perm)
+	return c.driver.fs.OpenFile(safePath, flag, perm)
 }
 
 // Remove 删除文件
@@ -631,6 +697,11 @@ func (c *ftpClientDriver) Remove(name string) error {
 		return fmt.Errorf("权限不足: 不允许删除文件")
 	}
 
+	safePath, err := c.resolveNonRootPath(name)
+	if err != nil {
+		return err
+	}
+
 	logger.Info("FileServer:FTP", c.clientIP, "删除文件: %s", name)
 
 	c.driver.manager.emitLog(LogEvent{
@@ -642,7 +713,7 @@ func (c *ftpClientDriver) Remove(name string) error {
 		File:     name,
 	})
 
-	return c.driver.fs.Remove(name)
+	return c.driver.fs.Remove(safePath)
 }
 
 // RemoveAll 递归删除
@@ -663,6 +734,11 @@ func (c *ftpClientDriver) RemoveAll(path string) error {
 		return fmt.Errorf("权限不足: 不允许删除文件")
 	}
 
+	safePath, err := c.resolveNonRootPath(path)
+	if err != nil {
+		return err
+	}
+
 	logger.Info("FileServer:FTP", c.clientIP, "递归删除: %s", path)
 
 	c.driver.manager.emitLog(LogEvent{
@@ -674,7 +750,7 @@ func (c *ftpClientDriver) RemoveAll(path string) error {
 		File:     path,
 	})
 
-	return c.driver.fs.RemoveAll(path)
+	return c.driver.fs.RemoveAll(safePath)
 }
 
 // Rename 重命名
@@ -695,6 +771,15 @@ func (c *ftpClientDriver) Rename(oldname, newname string) error {
 		return fmt.Errorf("权限不足: 不允许重命名文件")
 	}
 
+	oldSafe, err := c.resolveNonRootPath(oldname)
+	if err != nil {
+		return err
+	}
+	newSafe, err := c.resolveNonRootPath(newname)
+	if err != nil {
+		return err
+	}
+
 	logger.Info("FileServer:FTP", c.clientIP, "重命名: %s -> %s", oldname, newname)
 
 	c.driver.manager.emitLog(LogEvent{
@@ -706,13 +791,17 @@ func (c *ftpClientDriver) Rename(oldname, newname string) error {
 		File:     fmt.Sprintf("%s -> %s", oldname, newname),
 	})
 
-	return c.driver.fs.Rename(oldname, newname)
+	return c.driver.fs.Rename(oldSafe, newSafe)
 }
 
 // Stat 获取文件信息
 func (c *ftpClientDriver) Stat(name string) (os.FileInfo, error) {
 	logger.Verbose("FileServer:FTP", c.clientIP, "Stat: %s", name)
-	return c.driver.fs.Stat(name)
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return nil, err
+	}
+	return c.driver.fs.Stat(safePath)
 }
 
 // Name 返回文件系统名称
@@ -735,7 +824,11 @@ func (c *ftpClientDriver) Chmod(name string, mode os.FileMode) error {
 		})
 		return fmt.Errorf("权限不足: 不允许修改文件权限")
 	}
-	return c.driver.fs.Chmod(name, mode)
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return err
+	}
+	return c.driver.fs.Chmod(safePath, mode)
 }
 
 // Chown 修改所有者
@@ -753,7 +846,11 @@ func (c *ftpClientDriver) Chown(name string, uid, gid int) error {
 		})
 		return fmt.Errorf("权限不足: 不允许修改文件所有者")
 	}
-	return c.driver.fs.Chown(name, uid, gid)
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return err
+	}
+	return c.driver.fs.Chown(safePath, uid, gid)
 }
 
 // Chtimes 修改时间
@@ -771,7 +868,11 @@ func (c *ftpClientDriver) Chtimes(name string, atime, mtime time.Time) error {
 		})
 		return fmt.Errorf("权限不足: 不允许修改文件时间")
 	}
-	return c.driver.fs.Chtimes(name, atime, mtime)
+	safePath, err := c.resolvePath(name)
+	if err != nil {
+		return err
+	}
+	return c.driver.fs.Chtimes(safePath, atime, mtime)
 }
 
 // ==================== 文件传输处理 ====================

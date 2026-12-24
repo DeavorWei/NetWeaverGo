@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows || rawicmp
 
 package icmp
 
@@ -10,7 +10,9 @@ func init() {
 	backend, err := initRawSocketBackend()
 	if err != nil {
 		logger.Error("ICMP", "-", "Raw Socket 后端初始化失败: %v", err)
-		panic("ICMP Raw Socket 后端初始化失败: " + err.Error())
+		currentBackend = &errorBackend{err: "ICMP Raw Socket 需要管理员/root 权限: " + err.Error()}
+		backendType = BackendRawSocket
+		return
 	}
 	currentBackend = backend
 	backendType = BackendRawSocket

@@ -296,7 +296,8 @@ func (s *SettingsService) UpdateRuntimeConfig(data RuntimeConfigData) error {
 		data.Buffers.DefaultSize, data.Buffers.SmallSize, data.Buffers.LargeSize,
 		data.Pagination.LineThreshold, data.Pagination.CheckInterval)
 
-	cfg := config.RuntimeConfig{}
+	manager := config.GetRuntimeManager()
+	cfg := manager.GetConfig()
 	cfg.Timeouts.Command = data.Timeouts.Command
 	cfg.Timeouts.Connection = data.Timeouts.Connection
 	cfg.Timeouts.Handshake = data.Timeouts.Handshake
@@ -318,7 +319,6 @@ func (s *SettingsService) UpdateRuntimeConfig(data RuntimeConfigData) error {
 	cfg.Pagination.LineThreshold = data.Pagination.LineThreshold
 	cfg.Pagination.CheckInterval = data.Pagination.CheckInterval
 
-	manager := config.GetRuntimeManager()
 	if err := manager.UpdateConfig(cfg); err != nil {
 		logger.Error("SettingsService", "-", "UpdateRuntimeConfig 失败: %v", err)
 		return err

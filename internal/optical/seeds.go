@@ -45,18 +45,25 @@ func DefaultOpticalRules() []models.OpticalCheckRule {
 	}
 }
 
-// EnsureOpticalCheckSeeds 确保内置弱光检测规则已落库（幂等：非空即跳过）
+// EnsureOpticalCheckSeeds 确保内置弱光检测规则已落库（按规则名逐项幂等补齐）
 func EnsureOpticalCheckSeeds(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
-	var count int64
-	if err := db.Model(&models.OpticalCheckRule{}).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
 	seeds := DefaultOpticalRules()
-	return db.Create(&seeds).Error
+	for i := range seeds {
+		var count int64
+		if err := db.Model(&models.OpticalCheckRule{}).
+			Where("rule_name = ?", seeds[i].RuleName).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
+		if err := db.Create(&seeds[i]).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

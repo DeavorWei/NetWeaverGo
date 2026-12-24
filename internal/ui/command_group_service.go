@@ -2,6 +2,9 @@ package ui
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/models"
@@ -54,12 +57,43 @@ func (s *CommandGroupService) DuplicateCommandGroup(id uint) (*models.CommandGro
 	return config.DuplicateCommandGroup(id)
 }
 
+func validateCommandGroupFilePath(filePath string) (string, error) {
+	cleaned := strings.TrimSpace(filePath)
+	if cleaned == "" {
+		return "", fmt.Errorf("文件路径不能为空")
+	}
+	if !strings.EqualFold(filepath.Ext(cleaned), ".json") {
+		return "", fmt.Errorf("仅支持 .json 格式的命令组文件")
+	}
+	baseRoot, err := filepath.Abs(config.GetPathManager().GetStorageRoot())
+	if err != nil {
+		return "", fmt.Errorf("无法解析数据根目录: %w", err)
+	}
+	targetAbs, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("无法解析目标路径: %w", err)
+	}
+	rel, err := filepath.Rel(baseRoot, targetAbs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("文件路径必须位于应用数据目录内")
+	}
+	return targetAbs, nil
+}
+
 // ImportCommandGroup 从文件导入命令组
 func (s *CommandGroupService) ImportCommandGroup(filePath string) (*models.CommandGroup, error) {
-	return config.ImportCommandGroup(filePath)
+	safePath, err := validateCommandGroupFilePath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	return config.ImportCommandGroup(safePath)
 }
 
 // ExportCommandGroup 导出命令组到文件
 func (s *CommandGroupService) ExportCommandGroup(id uint, filePath string) error {
-	return config.ExportCommandGroup(id, filePath)
+	safePath, err := validateCommandGroupFilePath(filePath)
+	if err != nil {
+		return err
+	}
+	return config.ExportCommandGroup(id, safePath)
 }

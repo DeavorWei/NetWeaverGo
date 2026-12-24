@@ -183,6 +183,16 @@ func (p *ANSIParser) Parse(data string) []Token {
 
 		case stateOSC:
 			p.buffer = append(p.buffer, byte(r))
+			// 防止异常设备输出永不闭合的 OSC 序列导致内存无限增长
+			if len(p.buffer) > 4096 {
+				tokens = append(tokens, Token{
+					IsText: false,
+					Cmd:    ANSICommand{Type: CmdUnknown, Raw: ""},
+				})
+				p.unknownCount++
+				p.resetState()
+				continue
+			}
 			// OSC 结束符: BEL (\x07) 或 ST (ESC \)
 			if r == 0x07 || (len(p.buffer) >= 2 && p.buffer[len(p.buffer)-2] == 0x1B && r == '\\') {
 				cmd := ANSICommand{
@@ -198,19 +208,36 @@ func (p *ANSIParser) Parse(data string) []Token {
 
 		case stateCSI:
 			p.buffer = append(p.buffer, byte(r))
+			if len(p.buffer) > 4096 {
+				tokens = append(tokens, Token{
+					IsText: false,
+					Cmd:    ANSICommand{Type: CmdUnknown, Raw: ""},
+				})
+				p.unknownCount++
+				p.resetState()
+				continue
+			}
 			if r == '?' {
 				p.isPrivate = true
 			} else if r >= '0' && r <= '9' {
 				if p.currentParam < 0 {
 					p.currentParam = 0
 				}
-				p.currentParam = p.currentParam*10 + int(r-'0')
+				const maxCSIParam = 1000000
+				if p.currentParam < maxCSIParam {
+					p.currentParam = p.currentParam*10 + int(r-'0')
+					if p.currentParam > maxCSIParam {
+						p.currentParam = maxCSIParam
+					}
+				}
 			} else if r == ';' {
-				p.params = append(p.params, p.currentParam)
+				if len(p.params) < 32 {
+					p.params = append(p.params, p.currentParam)
+				}
 				p.currentParam = 0
 			} else if r >= 0x40 && r <= 0x7E {
 				// 最终字节，完成命令解析
-				if p.currentParam >= 0 {
+				if p.currentParam >= 0 && len(p.params) < 32 {
 					p.params = append(p.params, p.currentParam)
 				}
 				cmd := p.parseCommand(byte(r))

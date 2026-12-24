@@ -39,6 +39,7 @@ set authentication password simple Admin@12345
 	err := ValidateExportContent(dirtyText)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "导出安全阻断")
+	assert.NotContains(t, err.Error(), "Admin@12345", "导出阻断错误不得回显明文口令")
 
 	// 3. 包含通用密码（未带 simple/cipher）必须阻断 (P0-2 修复验证)
 	genericPasswordText := "local-user operator password SecretPass123"

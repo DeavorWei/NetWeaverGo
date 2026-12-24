@@ -440,6 +440,11 @@ func renderProgressBar(current, total int) string {
 	return bar
 }
 
+// SanitizeCSVCell 中和电子表格公式注入，对以 =/+/-/@/\t/\r 开头的单元格加前导单引号。
+func SanitizeCSVCell(cell string) string {
+	return neutralizeCSVFormula(cell)
+}
+
 // neutralizeCSVFormula 中和 Excel/表格软件公式注入，对以 =/+/-/@/\t/\r 开头的单元格加前导单引号。
 func neutralizeCSVFormula(cell string) string {
 	if cell == "" {

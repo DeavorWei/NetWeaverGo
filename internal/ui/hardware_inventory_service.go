@@ -470,18 +470,18 @@ func (s *HardwareInventoryService) ExportHardwareInventoryCSV(deviceIP string) (
 
 	for _, n := range nodes {
 		row := []string{
-			n.DeviceIP,
+			report.SanitizeCSVCell(n.DeviceIP),
 			fmt.Sprintf("%d", n.Level),
-			n.Type,
-			n.Name,
-			n.Path,
-			n.Slot,
-			n.Item,
-			n.BarCode,
-			n.BoardType,
-			n.Description,
-			n.Manufactured,
-			n.VendorName,
+			report.SanitizeCSVCell(n.Type),
+			report.SanitizeCSVCell(n.Name),
+			report.SanitizeCSVCell(n.Path),
+			report.SanitizeCSVCell(n.Slot),
+			report.SanitizeCSVCell(n.Item),
+			report.SanitizeCSVCell(n.BarCode),
+			report.SanitizeCSVCell(n.BoardType),
+			report.SanitizeCSVCell(n.Description),
+			report.SanitizeCSVCell(n.Manufactured),
+			report.SanitizeCSVCell(n.VendorName),
 			n.CreatedAt.Format("2006-01-02 15:04:05"),
 		}
 		if err := writer.Write(row); err != nil {

@@ -53,8 +53,11 @@ func (e *ParseExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
 				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before parse unit start", intPtrLocal(0))
 				mu.Lock()
 				cancelledCount++
+				localCompleted := completedCount
+				localFailed := failedCount
+				localCancelled := cancelledCount
 				mu.Unlock()
-				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), completedCount, failedCount, cancelledCount, stageProgressFromCounts(len(stage.Units), completedCount, failedCount, cancelledCount), "更新解析阶段进度")
+				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), localCompleted, localFailed, localCancelled, stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled), "更新解析阶段进度")
 				return
 			}
 

@@ -180,6 +180,38 @@ func TestDSLInterpreter_Evaluate_KeywordsAndRegex(t *testing.T) {
 		t.Errorf("预期 Fail")
 	}
 
+	// 多实例回归：首行 Normal、后续行 Fail 必须判定 Fail 且记录 EvidenceJSON
+	resPowerSecondLineBad := interp.Evaluate(rulePower, &EvaluateInput{
+		RawEcho: "Power PWR1 Normal\nPower PWR2 Fail",
+	})
+	if resPowerSecondLineBad.Status != string(ResultFail) {
+		t.Errorf("多行回显后续行异常应判定 Fail，实际 %s", resPowerSecondLineBad.Status)
+	}
+	if resPowerSecondLineBad.EvidenceJSON == "" {
+		t.Errorf("应填充 EvidenceJSON 举证信息")
+	}
+
+	// 非法正则与未知断言类型均应返回 TEST_EXCEPT，不得静默 PASS
+	resBadRegex := interp.Evaluate(&DSLRule{
+		CheckNo:   "TEST-BAD-REGEX",
+		RiskLevel: "critical",
+		Assert:    AssertSpec{Type: "regex", Expr: "[invalid("},
+	}, &EvaluateInput{RawEcho: "hello"})
+	if resBadRegex.Status != string(ResultExcept) {
+		t.Errorf("非法正则应返回 TEST_EXCEPT，实际 %s", resBadRegex.Status)
+	}
+	if resBadRegex.Severity != string(SeverityBlocker) {
+		t.Errorf("critical 应映射为 blocker，实际 %s", resBadRegex.Severity)
+	}
+
+	resUnknownAssert := interp.Evaluate(&DSLRule{
+		CheckNo: "TEST-UNKNOWN-ASSERT",
+		Assert:  AssertSpec{Type: "unknown_op", Expr: "x"},
+	}, &EvaluateInput{RawEcho: "hello"})
+	if resUnknownAssert.Status != string(ResultExcept) {
+		t.Errorf("未知断言类型应返回 TEST_EXCEPT，实际 %s", resUnknownAssert.Status)
+	}
+
 	// regex
 	ruleIP := &DSLRule{
 		CheckNo: "BASE-007",

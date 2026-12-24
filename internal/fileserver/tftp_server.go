@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,14 +17,15 @@ import (
 
 // TFTPServer TFTP 服务器实现
 type TFTPServer struct {
-	mu      sync.RWMutex
-	config  *models.FileServerConfig
-	server  *tftp.Server
-	conn    net.PacketConn // 底层 UDP 连接，Stop 时关闭以使 Serve 退出
-	running bool
-	manager *ServerManager
-	connMap sync.Map // 存储活动连接
-	connWg  sync.WaitGroup
+	mu       sync.RWMutex
+	config   *models.FileServerConfig
+	server   *tftp.Server
+	conn     net.PacketConn // 底层 UDP 连接，Stop 时关闭以使 Serve 退出
+	running  bool
+	bindHost string
+	manager  *ServerManager
+	connMap  sync.Map // 存储活动连接
+	connWg   sync.WaitGroup
 }
 
 // NewTFTPServer 创建 TFTP 服务器实例
@@ -61,8 +63,9 @@ func (s *TFTPServer) Start(config *models.FileServerConfig) error {
 	s.server = tftp.NewServer(s.handleRead, s.handleWrite)
 
 	// 在启动 goroutine 前先监听 UDP 端口，确保 Start() 返回时端口已绑定
-	addr := fmt.Sprintf(":%d", config.Port)
-	logger.Info("FileServer:TFTP", "-", "正在启动 TFTP 服务器，监听端口 %d...", config.Port)
+	bindHost := resolveBindHost(config.BindHost, s.bindHost)
+	addr := net.JoinHostPort(bindHost, strconv.Itoa(config.Port))
+	logger.Info("FileServer:TFTP", "-", "正在启动 TFTP 服务器，监听 %s...", addr)
 
 	logger.Verbose("FileServer:TFTP", "-", "正在监听 UDP 端口: %s", addr)
 	conn, err := net.ListenPacket("udp", addr)

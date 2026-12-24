@@ -41,13 +41,19 @@ func (e *BizCompareExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
 	var completedCount, failedCount int
 	var mu sync.Mutex
 
+loop:
 	for _, unit := range stage.Units {
 		if ctx.IsCancelled() {
 			break
 		}
 
 		wg.Add(1)
-		semaphore <- struct{}{}
+		select {
+		case semaphore <- struct{}{}:
+		case <-ctx.Context().Done():
+			wg.Done()
+			break loop
+		}
 		go func(u UnitPlan) {
 			defer wg.Done()
 			defer func() { <-semaphore }()

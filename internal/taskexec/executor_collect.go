@@ -78,13 +78,19 @@ func (e *DeviceCollectExecutor) Run(ctx RuntimeContext, stage *StagePlan) error 
 
 	// 输出路径在 executeCollect 内按 PathManager 统一解析
 
+loop:
 	for _, unit := range stage.Units {
 		if ctx.IsCancelled() {
 			break
 		}
 
 		wg.Add(1)
-		semaphore <- struct{}{}
+		select {
+		case semaphore <- struct{}{}:
+		case <-ctx.Context().Done():
+			wg.Done()
+			break loop
+		}
 
 		go func(u UnitPlan) {
 			defer wg.Done()
@@ -97,8 +103,11 @@ func (e *DeviceCollectExecutor) Run(ctx RuntimeContext, stage *StagePlan) error 
 				}
 				mu.Lock()
 				cancelledCount++
+				localCompleted := completedCount
+				localFailed := failedCount
+				localCancelled := cancelledCount
 				mu.Unlock()
-				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), completedCount, failedCount, cancelledCount, stageProgressFromCounts(len(stage.Units), completedCount, failedCount, cancelledCount), "更新采集阶段进度")
+				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), localCompleted, localFailed, localCancelled, stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled), "更新采集阶段进度")
 				return
 			}
 

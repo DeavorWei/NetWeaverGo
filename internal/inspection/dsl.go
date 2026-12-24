@@ -410,13 +410,14 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 		}
 	}
 
+	_, mappedSev := MapSeverityToResult(rule.RiskLevel, true)
 	result := models.InspectionResult{
 		RunID:       input.RunID,
 		DeviceIP:    input.DeviceIP,
 		ItemCode:    rule.CheckNo,
 		ItemName:    rule.Title.ZH,
 		Category:    rule.Category,
-		Severity:    rule.RiskLevel,
+		Severity:    string(mappedSev),
 		Status:      string(ResultPass), // 默认通过
 		Problem:     "",
 		Advice:      rule.Advice.ZH,
@@ -447,130 +448,208 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 		return result
 	}
 
-	// 1. 数据提取
-	extractedValues := make(map[string]string)
+	// 1. 多实例数据提取（扫描全部匹配行，避免多模块/多槽位场景仅提取首个正常实例导致后续故障漏判）
+	extractedMulti := make(map[string][]string)
+	evidenceLines := make([]string, 0)
 	for _, f := range rule.Extract.Fields {
 		re, err := regexp.Compile("(?im)" + f.Pattern)
 		if err != nil {
 			continue
 		}
-		matches := re.FindStringSubmatch(rawEcho)
-		if len(matches) > f.Group && f.Group >= 0 {
-			extractedValues[f.Name] = strings.TrimSpace(matches[f.Group])
-		} else if len(matches) > 1 {
-			extractedValues[f.Name] = strings.TrimSpace(matches[1])
-		} else if len(matches) > 0 {
-			extractedValues[f.Name] = strings.TrimSpace(matches[0])
+		allMatches := re.FindAllStringSubmatch(rawEcho, -1)
+		for _, matches := range allMatches {
+			var val string
+			if len(matches) > f.Group && f.Group >= 0 {
+				val = strings.TrimSpace(matches[f.Group])
+			} else if len(matches) > 1 {
+				val = strings.TrimSpace(matches[1])
+			} else if len(matches) > 0 {
+				val = strings.TrimSpace(matches[0])
+			}
+			if val != "" {
+				extractedMulti[f.Name] = append(extractedMulti[f.Name], val)
+			}
+			if len(matches) > 0 && len(evidenceLines) < 20 {
+				line := strings.TrimSpace(matches[0])
+				if line != "" {
+					evidenceLines = append(evidenceLines, line)
+				}
+			}
 		}
 	}
 
-	// 2. 执行断言
+	// 2. 汇集目标字段全部候选值（正则多实例 > ParsedRows 全行 > ContextVars）
 	targetField := rule.Assert.Field
-	actualVal := extractedValues[targetField]
-	if actualVal == "" && len(input.ParsedRows) > 0 {
-		if v, ok := input.ParsedRows[0][targetField]; ok {
-			actualVal = fmt.Sprintf("%v", v)
+	targetValues := extractedMulti[targetField]
+	if len(targetValues) == 0 && targetField != "" && len(input.ParsedRows) > 0 {
+		for _, row := range input.ParsedRows {
+			if v, ok := row[targetField]; ok {
+				s := strings.TrimSpace(fmt.Sprintf("%v", v))
+				if s != "" {
+					targetValues = append(targetValues, s)
+				}
+			}
 		}
 	}
 	// B11: 从前置上下文变量中获取 (跨项复用)
-	if actualVal == "" && len(input.ContextVars) > 0 {
-		if v, ok := input.ContextVars[targetField]; ok {
-			actualVal = v
+	if len(targetValues) == 0 && targetField != "" && len(input.ContextVars) > 0 {
+		if v, ok := input.ContextVars[targetField]; ok && strings.TrimSpace(v) != "" {
+			targetValues = append(targetValues, strings.TrimSpace(v))
+		}
+	}
+
+	actualVal := ""
+	if len(targetValues) > 0 {
+		actualVal = strings.Join(targetValues, ", ")
+		if len(actualVal) > 128 {
+			actualVal = truncateStr(actualVal, 128)
 		}
 	}
 	result.ActualValue = actualVal
 
-	assertType := strings.ToLower(rule.Assert.Type)
+	assertType := strings.ToLower(strings.TrimSpace(rule.Assert.Type))
 	switch assertType {
 	case "must_not_contain":
 		exprStr := fmt.Sprintf("%v", rule.Assert.Expr)
-		targetText := rawEcho
-		if targetField != "" && actualVal != "" {
-			targetText = actualVal
-		}
-		if strings.Contains(targetText, exprStr) {
+		if targetField != "" && len(targetValues) > 0 {
+			for idx, v := range targetValues {
+				if strings.Contains(v, exprStr) {
+					result.Status = string(ResultFail)
+					result.ActualValue = v
+					result.Problem = fmt.Sprintf("第 %d 处匹配发现异常关键字 [%s] (实际: %q)", idx+1, exprStr, v)
+					break
+				}
+			}
+		} else if strings.Contains(rawEcho, exprStr) {
 			result.Status = string(ResultFail)
 			result.Problem = fmt.Sprintf("发现异常关键字 [%s]", exprStr)
 		}
 	case "must_contain":
 		exprStr := fmt.Sprintf("%v", rule.Assert.Expr)
-		targetText := rawEcho
-		if targetField != "" && actualVal != "" {
-			targetText = actualVal
-		}
-		if !strings.Contains(targetText, exprStr) {
+		if targetField != "" && len(targetValues) > 0 {
+			for idx, v := range targetValues {
+				if !strings.Contains(v, exprStr) {
+					result.Status = string(ResultFail)
+					result.ActualValue = v
+					result.Problem = fmt.Sprintf("第 %d 处匹配未包含预期关键字 [%s] (实际: %q)", idx+1, exprStr, v)
+					break
+				}
+			}
+		} else if !strings.Contains(rawEcho, exprStr) {
 			result.Status = string(ResultFail)
 			result.Problem = fmt.Sprintf("未匹配到预期关键字 [%s]", exprStr)
 		}
 	case "regex":
 		pat := fmt.Sprintf("%v", rule.Assert.Expr)
 		re, err := regexp.Compile("(?im)" + pat)
-		if err == nil {
-			textToMatch := actualVal
-			if textToMatch == "" {
-				textToMatch = rawEcho
+		if err != nil {
+			result.Status = string(ResultExcept)
+			result.Problem = fmt.Sprintf("断言正则语法非法: %v", err)
+		} else if targetField != "" && len(targetValues) > 0 {
+			for idx, v := range targetValues {
+				if !re.MatchString(v) {
+					result.Status = string(ResultFail)
+					result.ActualValue = v
+					result.Problem = fmt.Sprintf("第 %d 处匹配未满足正则预期: %s (实际: %q)", idx+1, pat, v)
+					break
+				}
 			}
-			if !re.MatchString(textToMatch) {
-				result.Status = string(ResultFail)
-				result.Problem = fmt.Sprintf("未满足正则预期: %s", pat)
-			}
+		} else if !re.MatchString(rawEcho) {
+			result.Status = string(ResultFail)
+			result.Problem = fmt.Sprintf("未满足正则预期: %s", pat)
 		}
 	case "threshold", "bound", "numeric":
-		numVal, err := strconv.ParseFloat(strings.TrimSpace(actualVal), 64)
-		if err != nil {
-			// 如果提取到的不是纯数字，按异常判定而非静默通过
-			result.Status = string(ResultExcept)
-			result.Problem = fmt.Sprintf("无法解析数值指标: %q", actualVal)
-		} else {
-			op := strings.ToLower(strings.TrimSpace(rule.Assert.Operator))
-			if op == "" {
-				op = "<=" // 默认上限
+		candidates := targetValues
+		if len(candidates) == 0 {
+			candidates = []string{actualVal}
+		}
+		op := strings.ToLower(strings.TrimSpace(rule.Assert.Operator))
+		if op == "" {
+			op = "<=" // 默认上限
+		}
+		for idx, cand := range candidates {
+			numVal, err := strconv.ParseFloat(strings.TrimSpace(cand), 64)
+			if err != nil {
+				// 如果提取到的不是纯数字，按异常判定而非静默通过
+				result.Status = string(ResultExcept)
+				result.ActualValue = cand
+				result.Problem = fmt.Sprintf("无法解析数值指标: %q", cand)
+				break
 			}
 			if op == "between" {
 				low, high, bErr := parseBetweenBounds(rule.Assert.Expr)
 				if bErr != nil {
 					result.Status = string(ResultExcept)
 					result.Problem = fmt.Sprintf("无法解析区间门限: %v (%v)", rule.Assert.Expr, bErr)
-				} else if numVal < low || numVal > high {
+					break
+				}
+				if numVal < low || numVal > high {
 					result.Status = string(ResultFail)
-					result.Problem = fmt.Sprintf("指标超出安全区间: 实际值 %v 不在 [%v, %v] 内", numVal, low, high)
+					result.ActualValue = cand
+					result.Problem = fmt.Sprintf("第 %d 处指标超出安全区间: 实际值 %v 不在 [%v, %v] 内", idx+1, numVal, low, high)
+					break
 				}
-			} else {
-				limit, lErr := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", rule.Assert.Expr)), 64)
-				if lErr != nil {
-					result.Status = string(ResultExcept)
-					result.Problem = fmt.Sprintf("无法解析阈值门限: %v", rule.Assert.Expr)
-				} else {
-					exceeded := false
-					switch op {
-					case "<":
-						exceeded = !(numVal < limit)
-					case "<=":
-						exceeded = !(numVal <= limit)
-					case ">":
-						exceeded = !(numVal > limit)
-					case ">=":
-						exceeded = !(numVal >= limit)
-					case "==":
-						exceeded = (numVal != limit)
-					case "!=":
-						exceeded = (numVal == limit)
-					default:
-						result.Status = string(ResultExcept)
-						result.Problem = fmt.Sprintf("不支持的阈值比较操作符: %q", op)
-					}
-					if result.Status != string(ResultExcept) && exceeded {
-						result.Status = string(ResultFail)
-						result.Problem = fmt.Sprintf("指标超出安全阈值: 实际值 %v %s 门限 %v", numVal, op, limit)
-					}
-				}
+				continue
+			}
+			limit, lErr := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", rule.Assert.Expr)), 64)
+			if lErr != nil {
+				result.Status = string(ResultExcept)
+				result.Problem = fmt.Sprintf("无法解析阈值门限: %v", rule.Assert.Expr)
+				break
+			}
+			exceeded := false
+			switch op {
+			case "<":
+				exceeded = !(numVal < limit)
+			case "<=":
+				exceeded = !(numVal <= limit)
+			case ">":
+				exceeded = !(numVal > limit)
+			case ">=":
+				exceeded = !(numVal >= limit)
+			case "==":
+				exceeded = (numVal != limit)
+			case "!=":
+				exceeded = (numVal == limit)
+			default:
+				result.Status = string(ResultExcept)
+				result.Problem = fmt.Sprintf("不支持的阈值比较操作符: %q", op)
+			}
+			if result.Status == string(ResultExcept) {
+				break
+			}
+			if exceeded {
+				result.Status = string(ResultFail)
+				result.ActualValue = cand
+				result.Problem = fmt.Sprintf("第 %d 处指标超出安全阈值: 实际值 %v %s 门限 %v", idx+1, numVal, op, limit)
+				break
 			}
 		}
 	case "equals":
 		expected := fmt.Sprintf("%v", rule.Assert.Expr)
-		if !strings.EqualFold(strings.TrimSpace(actualVal), strings.TrimSpace(expected)) {
-			result.Status = string(ResultFail)
-			result.Problem = fmt.Sprintf("状态不符: 实际 %q, 期望 %q", actualVal, expected)
+		candidates := targetValues
+		if len(candidates) == 0 {
+			candidates = []string{actualVal}
+		}
+		for idx, cand := range candidates {
+			if !strings.EqualFold(strings.TrimSpace(cand), strings.TrimSpace(expected)) {
+				result.Status = string(ResultFail)
+				result.ActualValue = cand
+				result.Problem = fmt.Sprintf("第 %d 处状态不符: 实际 %q, 期望 %q", idx+1, cand, expected)
+				break
+			}
+		}
+	default:
+		result.Status = string(ResultExcept)
+		result.Problem = fmt.Sprintf("不支持的 DSL 断言类型: %q", rule.Assert.Type)
+	}
+
+	if len(evidenceLines) == 0 && len(targetValues) > 0 {
+		evidenceLines = targetValues
+	}
+	if len(evidenceLines) > 0 {
+		if data, err := json.Marshal(evidenceLines); err == nil {
+			result.EvidenceJSON = string(data)
 		}
 	}
 

@@ -90,6 +90,7 @@
   /* 强调色 */
   --color-accent: var(--color-accent-primary);
   --color-accent-primary: var(--color-accent-primary);
+  --color-accent-hover: var(--color-accent-hover);
   --color-accent-secondary: var(--color-accent-secondary);
   --color-accent-bg: var(--color-accent-bg);
   --color-accent-glow: var(--color-accent-glow);

@@ -124,12 +124,13 @@ func (e *BatchPingEngine) RunWithOptions(ctx context.Context, ips []string, opts
 
 	logger.Debug("BatchPing", "-", "并发控制初始化: concurrency=%d", concurrency)
 
+loop:
 	for i, ipStr := range ips {
 		// Check for cancellation
 		select {
 		case <-runCtx.Done():
 			logger.Debug("BatchPing", "-", "检测到取消信号，停止添加新任务")
-			return progress
+			break loop
 		default:
 		}
 
@@ -140,7 +141,7 @@ func (e *BatchPingEngine) RunWithOptions(ctx context.Context, ips []string, opts
 			// 获取信号量成功，继续执行
 		case <-runCtx.Done():
 			logger.Debug("BatchPing", "-", "等待信号量时检测到取消信号，停止添加新任务")
-			return progress
+			break loop
 		}
 		logger.Verbose("BatchPing", ipStr, "获取信号量成功, index=%d", i)
 		wg.Add(1)

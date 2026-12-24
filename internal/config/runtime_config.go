@@ -363,6 +363,9 @@ func SaveRuntimeConfig(db *gorm.DB, config RuntimeConfig) error {
 
 		// 拓扑推理配置
 		{Category: "topology", Key: "maxInferenceCandidates", Value: strconv.Itoa(config.Topology.MaxInferenceCandidates)},
+		{Category: "topology", Key: "conflictWindow", Value: strconv.FormatFloat(config.Topology.ConflictWindow, 'f', -1, 64)},
+		{Category: "topology", Key: "saveCandidates", Value: strconv.FormatBool(config.Topology.SaveCandidates)},
+		{Category: "topology", Key: "saveDecisionTraces", Value: strconv.FormatBool(config.Topology.SaveDecisionTraces)},
 
 		// 缓冲区配置
 		{Category: "buffer", Key: "defaultSize", Value: strconv.Itoa(config.Buffers.DefaultSize)},

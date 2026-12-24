@@ -3,7 +3,8 @@ import tseslint from 'typescript-eslint'
 import vue from 'eslint-plugin-vue'
 import vueParser from 'vue-eslint-parser'
 
-const architectureFiles = ['src/features/**/*.{ts,js,vue}', 'src/shared/**/*.{ts,js,vue}', 'src/app/**/*.{ts,js,vue}']
+const architectureFiles = ['src/shared/**/*.{ts,js,vue}']
+const legacyAppFiles = ['src/{views,components,stores,services,composables}/**/*.{ts,js,vue}']
 const runtimeRestriction = {
   group: ['@wailsio/runtime', '@wailsio/runtime/**'],
   message: 'Use src/shared/api instead of importing the Wails runtime directly.',
@@ -70,6 +71,12 @@ export default tseslint.config(
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
       'no-restricted-imports': ['error', { patterns: [runtimeRestriction] }],
+    },
+  },
+  {
+    files: legacyAppFiles,
+    rules: {
+      'no-restricted-imports': ['warn', { patterns: [runtimeRestriction] }],
     },
   },
   {

@@ -373,6 +373,7 @@ import TopologyGraph, {
 import TopologyDeviceDetailModal from "../components/topology/TopologyDeviceDetailModal.vue";
 import TopologyEdgeDetailModal from "../components/topology/TopologyEdgeDetailModal.vue";
 import ExecutionHistoryDrawer from "../components/task/ExecutionHistoryDrawer.vue";
+import { toast } from "@/shared/composables/useToast";
 import { getLogger } from "@/utils/logger";
 
 const logger = getLogger();
@@ -691,19 +692,24 @@ async function refreshGraph() {
     `开始刷新拓扑图，runId=${selectedRunId.value}, status=${selectedRun.value?.status}`,
     "Topology",
   );
-  const g = await TaskExecutionAPI.getTopologyGraph(selectedRunId.value);
-  graph.value = g || { taskId: selectedRunId.value, nodes: [], edges: [] };
-  lastGraphLoadAt.value = startedAt.toLocaleString();
-  applySummaryFromGraph();
-  logger.debug(
-    `拓扑图刷新完成，nodes=${graph.value.nodes?.length || 0}, edges=${graph.value.edges?.length || 0}`,
-    "Topology",
-  );
-  if ((graph.value.edges?.length || 0) === 0) {
-    logger.warn(
-      `当前运行未返回任何拓扑边，runId=${selectedRunId.value}, reasons=${emptyGraphReasons.value.join(", ")}`,
+  try {
+    const g = await TaskExecutionAPI.getTopologyGraph(selectedRunId.value);
+    graph.value = g || { taskId: selectedRunId.value, nodes: [], edges: [] };
+    lastGraphLoadAt.value = startedAt.toLocaleString();
+    applySummaryFromGraph();
+    logger.debug(
+      `拓扑图刷新完成，nodes=${graph.value.nodes?.length || 0}, edges=${graph.value.edges?.length || 0}`,
       "Topology",
     );
+    if ((graph.value.edges?.length || 0) === 0) {
+      logger.warn(
+        `当前运行未返回任何拓扑边，runId=${selectedRunId.value}, reasons=${emptyGraphReasons.value.join(", ")}`,
+        "Topology",
+      );
+    }
+  } catch (err) {
+    logger.error(`刷新拓扑图失败: runId=${selectedRunId.value}`, "Topology", err);
+    toast.error(`加载拓扑图失败: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -712,10 +718,15 @@ async function loadEdgeDetail(edgeID: string) {
   if (viewType.value === "graph") {
     showEdgeModal.value = true;
   }
-  edgeDetail.value = await TaskExecutionAPI.getTopologyEdgeDetail(
-    selectedRunId.value,
-    edgeID,
-  );
+  try {
+    edgeDetail.value = await TaskExecutionAPI.getTopologyEdgeDetail(
+      selectedRunId.value,
+      edgeID,
+    );
+  } catch (err) {
+    logger.error(`加载拓扑边详情失败: edgeID=${edgeID}`, "Topology", err);
+    toast.error(`加载链路详情失败: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 async function openDeviceDetail(deviceID: string) {
@@ -750,6 +761,9 @@ async function openDeviceDetail(deviceID: string) {
       selectedRunId.value,
       deviceID,
     );
+  } catch (err) {
+    logger.error(`加载设备详情失败: deviceID=${deviceID}`, "Topology", err);
+    toast.error(`加载设备详情失败: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     loadingDeviceDetail.value = false;
   }

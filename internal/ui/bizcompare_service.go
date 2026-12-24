@@ -205,16 +205,16 @@ func (s *BizCompareService) ExportDiffCSV(taskID string) (string, error) {
 
 	for _, item := range items {
 		_ = writer.Write([]string{
-			task.Name,
-			item.DeviceIP,
-			item.Domain,
-			item.ItemCategory,
-			item.ItemKey,
-			item.DiffType,
-			item.BeforeValue,
-			item.AfterValue,
-			item.ImpactLevel,
-			item.ImpactScope,
+			report.SanitizeCSVCell(task.Name),
+			report.SanitizeCSVCell(item.DeviceIP),
+			report.SanitizeCSVCell(item.Domain),
+			report.SanitizeCSVCell(item.ItemCategory),
+			report.SanitizeCSVCell(item.ItemKey),
+			report.SanitizeCSVCell(item.DiffType),
+			report.SanitizeCSVCell(item.BeforeValue),
+			report.SanitizeCSVCell(item.AfterValue),
+			report.SanitizeCSVCell(item.ImpactLevel),
+			report.SanitizeCSVCell(item.ImpactScope),
 		})
 	}
 

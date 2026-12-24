@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/executor"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
@@ -101,8 +102,11 @@ func (s *RiskCommandService) AddTrustEntry(entry models.RiskTrustEntry) error {
 
 	// 热重载到校验器
 	var all []models.RiskTrustEntry
-	_ = db.Find(&all).Error
-	executor.GetGlobalRiskValidator().ReloadTrustEntries(all)
+	if err := db.Find(&all).Error; err == nil {
+		executor.GetGlobalRiskValidator().ReloadTrustEntries(all)
+	} else {
+		logger.Warn("RiskCommandService", "-", "热重载高危命令信任清单失败，保留原内存策略: %v", err)
+	}
 
 	return nil
 }
@@ -119,8 +123,11 @@ func (s *RiskCommandService) DeleteTrustEntry(id uint) error {
 	}
 
 	var all []models.RiskTrustEntry
-	_ = db.Find(&all).Error
-	executor.GetGlobalRiskValidator().ReloadTrustEntries(all)
+	if err := db.Find(&all).Error; err == nil {
+		executor.GetGlobalRiskValidator().ReloadTrustEntries(all)
+	} else {
+		logger.Warn("RiskCommandService", "-", "热重载高危命令信任清单失败，保留原内存策略: %v", err)
+	}
 
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/NetWeaverGo/core/internal/icmp"
 	"github.com/NetWeaverGo/core/internal/logger"
+	"github.com/NetWeaverGo/core/internal/report"
 	"github.com/NetWeaverGo/core/internal/repository"
 	"github.com/NetWeaverGo/core/internal/security"
 	"github.com/NetWeaverGo/core/internal/smartping"
@@ -183,12 +184,14 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 	// Merge config with defaults
 	config := s.mergeWithDefaultPingConfig(req.Config)
 
-	// 动态并发数：Concurrency == 0 表示"自动"（与目标数一致）
+	// 动态并发数：Concurrency == 0 表示"自动"，但限制安全上限以防万级 IP 瞬间耗尽句柄与带宽
+	const maxAutoPingConcurrency = 256
 	if config.Concurrency == 0 {
 		config.Concurrency = len(ips)
-		// 移除硬编码上限，仅在高并发时记录警告
-		if config.Concurrency > 256 {
-			logger.Warn("PingService", "-", "自动并发数较高: %d，可能影响系统稳定性或触发网络设备防护", config.Concurrency)
+		if config.Concurrency > maxAutoPingConcurrency {
+			logger.Warn("PingService", "-", "自动并发数 %d 超过上限 %d，已自动收敛为 %d",
+				config.Concurrency, maxAutoPingConcurrency, maxAutoPingConcurrency)
+			config.Concurrency = maxAutoPingConcurrency
 		}
 	}
 
@@ -540,9 +543,9 @@ func (s *PingService) ExportPingResultCSV() (*PingCSVResult, error) {
 
 		row := []string{
 			strconv.Itoa(i + 1),
-			result.IP,
-			result.HostName,
-			status,
+			report.SanitizeCSVCell(result.IP),
+			report.SanitizeCSVCell(result.HostName),
+			report.SanitizeCSVCell(status),
 			strconv.Itoa(result.SentCount),
 			strconv.Itoa(result.RecvCount),
 			strconv.Itoa(result.FailedCount),
@@ -554,7 +557,7 @@ func (s *PingService) ExportPingResultCSV() (*PingCSVResult, error) {
 			strconv.Itoa(int(result.TTL)),
 			formatTimestamp(result.LastSucceedAt),
 			formatTimestamp(result.LastFailedAt),
-			result.ErrorMsg,
+			report.SanitizeCSVCell(result.ErrorMsg),
 		}
 		if err := writer.Write(row); err != nil {
 			return nil, err

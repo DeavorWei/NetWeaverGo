@@ -15,6 +15,7 @@ import (
 
 	"github.com/NetWeaverGo/core/internal/icmp"
 	"github.com/NetWeaverGo/core/internal/logger"
+	"github.com/NetWeaverGo/core/internal/report"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -766,9 +767,9 @@ func (s *TracertService) ExportTracertResultCSV() (*TracertExportResult, error) 
 
 		row := []string{
 			fmt.Sprintf("%d", hop.TTL),
-			formatGeoLocation(hop.Geo),
-			formatGeoNetwork(hop.Geo),
-			hop.IP,
+			report.SanitizeCSVCell(formatGeoLocation(hop.Geo)),
+			report.SanitizeCSVCell(formatGeoNetwork(hop.Geo)),
+			report.SanitizeCSVCell(hop.IP),
 			fmt.Sprintf("%.2f", hop.LossRate),
 			fmt.Sprintf("%d", hop.SentCount),
 			fmt.Sprintf("%d", hop.RecvCount),
@@ -776,8 +777,8 @@ func (s *TracertService) ExportTracertResultCSV() (*TracertExportResult, error) 
 			formatTracertRtt(hop.AvgRtt),
 			formatTracertRtt(hop.MaxRtt),
 			formatTracertRtt(hop.LastRtt),
-			statusText,
-			hop.ErrorMsg,
+			report.SanitizeCSVCell(statusText),
+			report.SanitizeCSVCell(hop.ErrorMsg),
 		}
 		if err := writer.Write(row); err != nil {
 			return nil, err

@@ -372,7 +372,7 @@ func (s *ExecutionHistoryService) deleteRunFiles(runID, runKind string, units []
 		for _, p := range paths {
 			if p != "" {
 				dir := filepath.Dir(p)
-				if strings.HasPrefix(dir, executionBaseDir) {
+				if isStrictSubDir(executionBaseDir, dir) {
 					dirsToDelete[dir] = true
 				}
 				s.deleteLogFile(p, runID, "log")
@@ -384,7 +384,7 @@ func (s *ExecutionHistoryService) deleteRunFiles(runID, runKind string, units []
 	for _, artifact := range artifacts {
 		if artifact.FilePath != "" {
 			dir := filepath.Dir(artifact.FilePath)
-			if strings.HasPrefix(dir, executionBaseDir) {
+			if isStrictSubDir(executionBaseDir, dir) {
 				dirsToDelete[dir] = true
 			}
 			if err := os.Remove(artifact.FilePath); err != nil && !os.IsNotExist(err) {
@@ -436,7 +436,7 @@ func (s *ExecutionHistoryService) deleteAllRunFiles(runs []taskexec.TaskRun, art
 	for _, path := range logPaths {
 		if path != "" {
 			dir := filepath.Dir(path)
-			if strings.HasPrefix(dir, executionBaseDir) {
+			if isStrictSubDir(executionBaseDir, dir) {
 				dirsToDelete[dir] = true
 			}
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -449,7 +449,7 @@ func (s *ExecutionHistoryService) deleteAllRunFiles(runs []taskexec.TaskRun, art
 	for _, path := range artifactPaths {
 		if path != "" {
 			dir := filepath.Dir(path)
-			if strings.HasPrefix(dir, executionBaseDir) {
+			if isStrictSubDir(executionBaseDir, dir) {
 				dirsToDelete[dir] = true
 			}
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -464,6 +464,20 @@ func (s *ExecutionHistoryService) deleteAllRunFiles(runs []taskexec.TaskRun, art
 			logger.Error("ExecutionHistoryService", "-", "删除任务目录失败 [%s]: %v", dir, err)
 		}
 	}
+}
+
+// isStrictSubDir 判断 targetDir 是否严格位于 baseDir 之下（防止同前缀兄弟目录或 baseDir 本身被误删）。
+func isStrictSubDir(baseDir, targetDir string) bool {
+	baseAbs, err1 := filepath.Abs(baseDir)
+	targetAbs, err2 := filepath.Abs(targetDir)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(baseAbs, targetAbs)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // ==================== 文件操作常量 ====================

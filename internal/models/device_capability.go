@@ -29,19 +29,11 @@ func (DeviceCapability) TableName() string {
 	return "device_capabilities"
 }
 
-// EnsureDeviceCapabilitySeeds 初始化设备能力初始种子
+// EnsureDeviceCapabilitySeeds 初始化设备能力初始种子（按款型模式与能力键逐项幂等补齐）
 func EnsureDeviceCapabilitySeeds(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
-	var count int64
-	if err := db.Model(&DeviceCapability{}).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
-
 	seeds := []DeviceCapability{
 		{ModelPattern: "^(?:S|CE|AR|NE|USG|CX|ME)", Versions: `["*"]`, CapabilityKey: CapabilityInspection, Enabled: true},
 		{ModelPattern: "^(?:S|CE|AR|NE)", Versions: `["*"]`, CapabilityKey: CapabilityTopology, Enabled: true},
@@ -49,5 +41,19 @@ func EnsureDeviceCapabilitySeeds(db *gorm.DB) error {
 		{ModelPattern: ".*", Versions: `["*"]`, CapabilityKey: CapabilityBatchPing, Enabled: true},
 		{ModelPattern: ".*", Versions: `["*"]`, CapabilityKey: CapabilityConfigBuild, Enabled: true},
 	}
-	return db.Create(&seeds).Error
+	for i := range seeds {
+		var count int64
+		if err := db.Model(&DeviceCapability{}).
+			Where("model_pattern = ? AND capability_key = ?", seeds[i].ModelPattern, seeds[i].CapabilityKey).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
+		if err := db.Create(&seeds[i]).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

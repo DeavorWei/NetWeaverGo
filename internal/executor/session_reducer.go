@@ -318,7 +318,11 @@ func (r *SessionReducer) handleUserContinue(e EvUserContinue) []SessionEffect {
 	r.state = NewStateRunning
 
 	logger.Debug("SessionReducer", "-", "用户选择继续，恢复执行")
-	return []SessionEffect{ActResetReadTimeout{}}
+	effects := []SessionEffect{ActResetReadTimeout{}}
+	if r.ctx.HasPendingLines() {
+		effects = append(effects, r.processPendingLines()...)
+	}
+	return effects
 }
 
 // handleUserAbort 处理用户中止事件
@@ -517,6 +521,9 @@ func (r *SessionReducer) processPendingLines() []SessionEffect {
 
 		// 检查提示符
 		if r.matcher.IsPromptStrict(line) {
+			// 当前命令已结束，清理同一批次中紧随提示符之后的残留空行/回显，
+			// 避免 completeCurrentCommand -> trySendCommand 因 PendingLines 非空进入 Ready 死锁。
+			r.ctx.PendingLines = r.ctx.PendingLines[:0]
 			return r.completeCurrentCommand()
 		}
 	}

@@ -10,6 +10,20 @@ import (
 
 const maxSymlinkDepth = 40
 
+// defaultBindHost 文件服务器默认监听回环地址，防止未显式配置时意外暴露在全网卡 0.0.0.0。
+const defaultBindHost = "127.0.0.1"
+
+// resolveBindHost 解析最终监听地址：优先使用配置项 BindHost，其次使用实例覆盖项，缺省回落至 127.0.0.1。
+func resolveBindHost(configBindHost, serverBindHost string) string {
+	if h := strings.TrimSpace(configBindHost); h != "" {
+		return h
+	}
+	if h := strings.TrimSpace(serverBindHost); h != "" {
+		return h
+	}
+	return defaultBindHost
+}
+
 // resolveCanonicalRoot 解析根目录的规范绝对路径（包含符号链接与 Windows 目录联接展开）。
 func resolveCanonicalRoot(homeDir string) (string, error) {
 	if strings.TrimSpace(homeDir) == "" {

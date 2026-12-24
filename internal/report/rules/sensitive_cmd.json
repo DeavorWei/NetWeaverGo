@@ -3106,9 +3106,9 @@
       "compare configuration",
       "und vlan 1275 identifier vlan-id"
     ],
-    "pattern": "snmp-agent target-host trap address udp-domain \\d+\\.\\d+\\.\\d+\\.\\d+ params securityname ((?!cipher)\\S+[^v\\d\\s])",
+    "pattern": "snmp-agent target-host trap address udp-domain \\d+\\.\\d+\\.\\d+\\.\\d+ params securityname ([^c\\s]\\S*|c(?:[^i\\s]\\S*)?|ci(?:[^p\\s]\\S*)?|cip(?:[^h\\s]\\S*)?|ciph(?:[^e\\s]\\S*)?|ciphe(?:[^r\\s]\\S*)?|cipher\\S+)(?:\\s|$)",
     "replacement": "****",
-    "isRegex": false
+    "isRegex": true
   },
   {
     "category": "NE router",
@@ -3306,9 +3306,9 @@
       "compare configuration",
       "und vlan 1275 identifier vlan-id"
     ],
-    "pattern": "shared-key-cipher (?!\\* )(.*)",
+    "pattern": "shared-key-cipher ([^*\\r\\n][^\\r\\n]*|\\*[^\\s\\r\\n][^\\r\\n]*)",
     "replacement": "****",
-    "isRegex": false
+    "isRegex": true
   },
   {
     "category": "NE router",
@@ -5050,9 +5050,9 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "contact \"((?:(?!\")[\\s\\S])*)\"",
+    "pattern": "contact \"([^\"]*)\"",
     "replacement": "****",
-    "isRegex": false
+    "isRegex": true
   },
   {
     "category": "",
@@ -8612,9 +8612,9 @@
       "show start running-config",
       "show spanning-tree mst-config"
     ],
-    "pattern": "contact \"((?:(?!\")[\\s\\S])*)\"",
+    "pattern": "contact \"([^\"]*)\"",
     "replacement": "****",
-    "isRegex": false
+    "isRegex": true
   },
   {
     "category": "DPTECH",

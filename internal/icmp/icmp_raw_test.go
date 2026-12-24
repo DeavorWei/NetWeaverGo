@@ -1,4 +1,4 @@
-//go:build !rawicmp
+//go:build !windows || rawicmp
 
 package icmp
 

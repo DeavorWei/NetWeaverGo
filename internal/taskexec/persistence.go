@@ -102,7 +102,7 @@ func (r *GormRepository) UpdateRun(ctx context.Context, runID string, patch *Run
 		updates["progress"] = *patch.Progress
 	}
 	if patch.LastRunSeq != nil {
-		updates["last_run_seq"] = *patch.LastRunSeq
+		updates["last_run_seq"] = gorm.Expr("CASE WHEN last_run_seq < ? THEN ? ELSE last_run_seq END", *patch.LastRunSeq, *patch.LastRunSeq)
 	}
 	if patch.StartedAt != nil {
 		updates["started_at"] = *patch.StartedAt

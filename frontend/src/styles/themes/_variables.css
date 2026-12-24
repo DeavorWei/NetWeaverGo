@@ -37,6 +37,7 @@
 
   /* 强调色 */
   --color-accent-primary: var(--primitive-blue-500); /* 主强调色 */
+  --color-accent-hover: var(--primitive-blue-600); /* 主强调色悬停 */
   --color-accent-secondary: var(--primitive-blue-400); /* 次强调色 */
   --color-accent-bg: rgba(59, 130, 246, 0.1); /* 强调色背景 */
   --color-accent-glow: rgba(59, 130, 246, 0.3); /* 强调色光晕 */
@@ -153,6 +154,7 @@
 
   /* 强调色 */
   --color-accent-primary: var(--primitive-blue-400); /* 主强调色 */
+  --color-accent-hover: var(--primitive-blue-500); /* 主强调色悬停 */
   --color-accent-secondary: var(--primitive-blue-500); /* 次强调色 */
   --color-accent-bg: rgba(96, 165, 250, 0.15); /* 强调色背景 */
   --color-accent-glow: rgba(96, 165, 250, 0.5); /* 强调色光晕 */

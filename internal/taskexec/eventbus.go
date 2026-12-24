@@ -74,6 +74,7 @@ type EventBus struct {
 	handlers map[SubscriptionID]EventHandler
 	nextID   SubscriptionID
 	mu       sync.RWMutex
+	syncSem  chan struct{} // 串行化 EmitSync，避免多并发事件交错导致 runSeq 与 DB 投影乱序
 	buffer   chan *TaskEvent
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -88,6 +89,7 @@ func NewEventBus(bufferSize int) *EventBus {
 	return &EventBus{
 		handlers: make(map[SubscriptionID]EventHandler),
 		nextID:   0,
+		syncSem:  make(chan struct{}, 1),
 		buffer:   make(chan *TaskEvent, bufferSize),
 		ctx:      ctx,
 		cancel:   cancel,
@@ -142,7 +144,7 @@ func (b *EventBus) Emit(event *TaskEvent) {
 	}
 }
 
-// EmitSync 同步发送事件（串行调用处理器，带超时保护）
+// EmitSync 同步发送事件（严格串行调用处理器，带超时保护）
 func (b *EventBus) EmitSync(event *TaskEvent) {
 	if event == nil || b.isClosed() {
 		return
@@ -153,10 +155,24 @@ func (b *EventBus) EmitSync(event *TaskEvent) {
 		return
 	}
 
+	timer := time.NewTimer(DefaultEmitSyncTimeout)
+	defer timer.Stop()
+
+	// 获取串行信号量，确保 runSeq 分配、DB 持久化与 UI 推送按同一顺序执行
+	select {
+	case b.syncSem <- struct{}{}:
+	case <-timer.C:
+		log.Printf("[EventBus] EmitSync timeout waiting for previous event after %v, runID=%s", DefaultEmitSyncTimeout, event.RunID)
+		return
+	case <-b.ctx.Done():
+		return
+	}
+
 	done := make(chan struct{})
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
+		defer func() { <-b.syncSem }()
 		defer close(done)
 		for _, handler := range handlers {
 			if b.isClosed() {
@@ -169,7 +185,7 @@ func (b *EventBus) EmitSync(event *TaskEvent) {
 	select {
 	case <-done:
 		// 正常完成
-	case <-time.After(DefaultEmitSyncTimeout):
+	case <-timer.C:
 		log.Printf("[EventBus] EmitSync timeout after %v, runID=%s", DefaultEmitSyncTimeout, event.RunID)
 	case <-b.ctx.Done():
 		// EventBus 已关闭

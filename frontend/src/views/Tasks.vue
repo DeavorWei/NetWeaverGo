@@ -859,7 +859,7 @@ function goToTaskExecution() {
 }
 
 function goToTopologyCommandConfig() {
-  router.push("/topology-command-config");
+  router.push({ path: "/settings", query: { tab: "topologyCmd" } });
 }
 
 async function loadDevices() {

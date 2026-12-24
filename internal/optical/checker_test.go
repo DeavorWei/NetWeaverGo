@@ -96,6 +96,24 @@ func TestChecker_PercentMode(t *testing.T) {
 	if resCrit.Level != LevelCritical || !resCrit.IsWeakOptical {
 		t.Errorf("预期 percent 模式 critical，实际 level=%s, isWeak=%v", resCrit.Level, resCrit.IsWeakOptical)
 	}
+
+	// 回归：内置兜底 percent 规则 MinRxPower=0，收光 -16.0 dBm（偏离 20%）不应被误判为 LOS，且高温应被一并检出
+	resNotLOS := checker.Check(TransceiverMetric{
+		DeviceIP:        "10.10.10.2",
+		Port:            "100GE1/0/2",
+		Vendor:          "huawei",
+		TransceiverType: "100GE-SR4",
+		RxPower:         -16.0,
+		NominalRxPower:  -13.3, // 偏离 ~20.3% -> warning
+		TxPower:         -2.0,
+		Temperature:     80.0, // > 75°C 应触发温度告警
+	})
+	if resNotLOS.IsLOS || resNotLOS.Level == LevelLOS {
+		t.Errorf("percent 模式 -16.0 dBm 不应误判为 LOS: %+v", resNotLOS)
+	}
+	if resNotLOS.Level != LevelWarning || len(resNotLOS.Issues) < 2 {
+		t.Errorf("percent 模式应同时检出弱光预警与高温问题，实际 level=%s issues=%v", resNotLOS.Level, resNotLOS.Issues)
+	}
 }
 
 func TestChecker_OverloadAndTemperature(t *testing.T) {

@@ -176,6 +176,12 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 						passed = false
 						hitRule = fmt.Sprintf("不等于基准值 %.2f", defF)
 					}
+				default:
+					result.ActualValue = fmt.Sprintf("第 %d 行: %s", rowIdx+1, valStr)
+					result.Status = string(ResultExcept)
+					result.Severity = string(SeverityMinor)
+					result.Problem = fmt.Sprintf("[%s] 不支持的阈值范围类型: %q", item.Name, th.RangeType)
+					return
 				}
 
 				if !passed {

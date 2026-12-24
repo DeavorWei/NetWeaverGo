@@ -165,12 +165,15 @@ func (r *ProfileRegistry) IsDeviceSupported(model, version string) (bool, string
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	// 1. 查找款型匹配（支持前缀或正则）
+	// 1. 查找款型匹配：精确匹配优先，其次采用最长前缀匹配，避免短前缀（如 S5700）遮蔽更具体款型（如 S5700-LI）
 	matchedType := ""
 	for _, dt := range r.matrix.DeviceTypes {
-		if strings.EqualFold(m, dt) || strings.HasPrefix(m, dt) {
+		if strings.EqualFold(m, dt) {
 			matchedType = dt
 			break
+		}
+		if strings.HasPrefix(m, dt) && len(dt) > len(matchedType) {
+			matchedType = dt
 		}
 	}
 

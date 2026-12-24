@@ -169,12 +169,14 @@ func (e *DeviceExecutor) executeInternal(
 	// 方案三：将初始化命令前置到统一命令队列，由同一状态机驱动。
 	unifiedCommands, initCmdCount := e.buildUnifiedPlanCommands(plan.Commands)
 
-	// 提取命令字符串列表和标识（统一队列）
+	// 提取命令字符串列表、标识与逐命令超时（统一队列）
 	commandStrings := make([]string, len(unifiedCommands))
 	commandKeys := make([]string, len(unifiedCommands))
+	commandTimeouts := make([]time.Duration, len(unifiedCommands))
 	for i, cmd := range unifiedCommands {
 		commandStrings[i] = cmd.Command
 		commandKeys[i] = cmd.Key
+		commandTimeouts[i] = cmd.Timeout
 	}
 
 	// 创建 StreamEngine
@@ -196,8 +198,9 @@ func (e *DeviceExecutor) executeInternal(
 	}
 	engine.adapter.SetVendor(vendorForView)
 
-	// 设置命令标识
+	// 设置命令标识与逐命令超时
 	engine.adapter.SetCommandKeys(commandKeys)
+	engine.adapter.SetCommandTimeouts(commandTimeouts)
 
 	// 设置命令错误时是否继续执行
 	engine.adapter.SetContinueOnCmdError(plan.ContinueOnCmdError)
@@ -288,5 +291,8 @@ func (e *DeviceExecutor) executeInternal(
 	logger.Debug("Executor", e.IP, "计划执行完成: success=%d, failed=%d, sessionHealthy=%v, 总耗时=%v",
 		report.SuccessCount(), report.FailureCount(), report.SessionHealthy, time.Since(report.StartedAt))
 
+	if report.FatalError != nil {
+		return report, report.FatalError
+	}
 	return report, nil
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
+	"github.com/NetWeaverGo/core/internal/report"
 )
 
 // BypassRequest 紧急放行请求
@@ -45,6 +46,8 @@ func (v *RiskValidator) RecordRiskLog(log models.RiskCommandLog) {
 	if log.CreatedAt.IsZero() {
 		log.CreatedAt = time.Now()
 	}
+	// 审计留痕前先对命令执行敏感凭据脱敏，防止明文口令/密钥落库或写入日志
+	log.Command = report.SanitizeContent("", "", log.Command, log.Command)
 	logger.Info("RiskAudit", log.DeviceIP, "[高危审计] runID=%s action=%s operator=%s ruleID=%d cmd=%q reason=%q",
 		log.RunID, log.Action, log.Operator, log.RuleID, log.Command, log.Reason)
 

@@ -372,6 +372,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { SettingsAPI } from '../services/api'
 import { useTheme } from '@/composables/useTheme'
 import type { GlobalSettings as BackendSettings } from '../services/api'
@@ -430,9 +431,24 @@ interface GlobalSettings {
   sshAlgorithms: SSHAlgorithmSettings
 }
 
+const route = useRoute()
+const VALID_SETTINGS_TABS = new Set(['general', 'topologyCmd', 'riskCmd'])
+function resolveSettingsTab(tab: unknown): string {
+  return typeof tab === 'string' && VALID_SETTINGS_TABS.has(tab) ? tab : 'general'
+}
+
 const loading = ref(true)
 const saving = ref(false)
-const activeTab = ref('general')
+const activeTab = ref(resolveSettingsTab(route.query.tab))
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (typeof tab === 'string' && VALID_SETTINGS_TABS.has(tab)) {
+      activeTab.value = tab
+    }
+  }
+)
 const showCustomAlgorithmModal = ref(false)
 const initialPresetMode = ref<string | null>(null)
 const sshAlgorithmOptions = ref<SSHAlgorithmOptions>({

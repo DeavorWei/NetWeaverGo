@@ -621,6 +621,96 @@ func TestSafeGoReportsActualProtocolOnPanic(t *testing.T) {
 	}
 }
 
+func TestFTPSecurityPathAndRootProtection(t *testing.T) {
+	homeDir := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("top-secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	insideFile := filepath.Join(homeDir, "safe.txt")
+	if err := os.WriteFile(insideFile, []byte("safe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewServerManager()
+	drv := &ftpDriver{
+		config: &models.FileServerConfig{
+			HomeDir:     homeDir,
+			Username:    "u",
+			Password:    "p",
+			AllowGet:    true,
+			AllowPut:    true,
+			AllowDel:    true,
+			AllowRename: true,
+		},
+		manager: mgr,
+		fs:      afero.NewOsFs(),
+	}
+	client := &ftpClientDriver{driver: drv, clientIP: "127.0.0.1"}
+
+	// 1. 禁止删除或重命名根目录
+	for _, rootPath := range []string{"/", ".", "", "//"} {
+		if err := client.RemoveAll(rootPath); err == nil {
+			t.Fatalf("RemoveAll(%q) should reject root directory", rootPath)
+		}
+		if err := client.Remove(rootPath); err == nil {
+			t.Fatalf("Remove(%q) should reject root directory", rootPath)
+		}
+		if err := client.Rename(rootPath, "/renamed"); err == nil {
+			t.Fatalf("Rename(%q, /renamed) should reject root directory", rootPath)
+		}
+	}
+	if _, err := os.Stat(insideFile); err != nil {
+		t.Fatalf("inside sentinel file was deleted: %v", err)
+	}
+
+	// 2. 目录遍历拦截
+	if _, err := client.Open("/../secret.txt"); err == nil {
+		t.Fatalf("Open traversal path should fail")
+	}
+
+	// 3. 符号链接/目录联接逃逸拦截
+	linkPath := filepath.Join(homeDir, "escape_link")
+	var linkErr error
+	if runtime.GOOS == "windows" {
+		linkErr = exec.Command("cmd", "/C", "mklink", "/J", linkPath, outsideDir).Run()
+	} else {
+		linkErr = os.Symlink(outsideDir, linkPath)
+	}
+	if linkErr == nil {
+		if _, err := client.Open("/escape_link/secret.txt"); err == nil {
+			t.Fatalf("Open via symlink/junction outside homeDir should fail")
+		}
+		if err := client.Remove("/escape_link/secret.txt"); err == nil {
+			t.Fatalf("Remove via symlink/junction outside homeDir should fail")
+		}
+		if err := client.RemoveAll("/escape_link"); err == nil {
+			t.Fatalf("RemoveAll via symlink/junction outside homeDir should fail")
+		}
+	}
+
+	// 4. 默认 bindHost 绝不回落为空串（全网卡 0.0.0.0）
+	if got := resolveBindHost("", ""); got != "127.0.0.1" {
+		t.Fatalf("resolveBindHost(\"\", \"\") = %q, want 127.0.0.1", got)
+	}
+	if got := resolveBindHost("0.0.0.0", "127.0.0.1"); got != "0.0.0.0" {
+		t.Fatalf("resolveBindHost explicit config = %q, want 0.0.0.0", got)
+	}
+
+	// 5. FTP / SFTP 空凭据必须被 validateConfig 拒绝
+	fs := NewFTPServer(mgr)
+	if err := fs.Start(&models.FileServerConfig{Port: getFreeTCPPort(t), HomeDir: homeDir}); err == nil {
+		_ = fs.Stop()
+		t.Fatalf("FTPServer.Start with empty credentials should fail")
+	}
+	ss := NewSFTPServer(mgr)
+	if err := ss.Start(&models.FileServerConfig{Port: getFreeTCPPort(t), HomeDir: homeDir}); err == nil {
+		_ = ss.Stop()
+		t.Fatalf("SFTPServer.Start with empty credentials should fail")
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

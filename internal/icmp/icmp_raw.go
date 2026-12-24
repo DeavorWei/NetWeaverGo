@@ -1,5 +1,3 @@
-//go:build !rawicmp
-
 package icmp
 
 import (

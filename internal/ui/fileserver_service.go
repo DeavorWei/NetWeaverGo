@@ -271,32 +271,35 @@ func (s *FileServerService) getDefaultConfig(protocol string) *models.FileServer
 		logger.Verbose("FileServerService", "-", "返回 SFTP 默认配置: Port=2222")
 		return &models.FileServerConfig{
 			Protocol:    "sftp",
+			BindHost:    "127.0.0.1",
 			Port:        2222,
 			HomeDir:     defaultHome,
-			Username:    "admin",
-			Password:    "admin",
+			Username:    "",
+			Password:    "",
 			AllowGet:    true,
-			AllowPut:    true,
-			AllowDel:    true,
-			AllowRename: true,
+			AllowPut:    false,
+			AllowDel:    false,
+			AllowRename: false,
 		}
 	case "ftp":
 		logger.Verbose("FileServerService", "-", "返回 FTP 默认配置: Port=2121")
 		return &models.FileServerConfig{
 			Protocol:    "ftp",
+			BindHost:    "127.0.0.1",
 			Port:        2121,
 			HomeDir:     defaultHome,
-			Username:    "admin",
-			Password:    "admin",
+			Username:    "",
+			Password:    "",
 			AllowGet:    true,
-			AllowPut:    true,
-			AllowDel:    true,
-			AllowRename: true,
+			AllowPut:    false,
+			AllowDel:    false,
+			AllowRename: false,
 		}
 	case "tftp":
 		logger.Verbose("FileServerService", "-", "返回 TFTP 默认配置: Port=6969")
 		return &models.FileServerConfig{
 			Protocol: "tftp",
+			BindHost: "127.0.0.1",
 			Port:     6969,
 			HomeDir:  defaultHome,
 			AllowGet: true,
@@ -306,6 +309,7 @@ func (s *FileServerService) getDefaultConfig(protocol string) *models.FileServer
 		logger.Verbose("FileServerService", "-", "返回 HTTP 默认配置: Port=8080")
 		return &models.FileServerConfig{
 			Protocol:    "http",
+			BindHost:    "127.0.0.1",
 			Port:        8080,
 			HomeDir:     defaultHome,
 			Username:    "",

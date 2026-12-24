@@ -997,6 +997,18 @@ watch(isRunning, (running, wasRunning) => {
 });
 
 watch(
+  () => route.query.runId,
+  (runId, previousRunId) => {
+    const normalized = normalizeString(runId);
+    if (!normalized || normalized === normalizeString(previousRunId)) {
+      return;
+    }
+    logger.debug(`检测到路由 runId 参数，切换到执行视图: runId=${normalized}`, 'TaskExecution');
+    void syncExecutionView();
+  },
+);
+
+watch(
   () => route.query.refresh,
   (refreshToken, previousToken) => {
     if (!refreshToken || refreshToken === previousToken) {
@@ -1154,13 +1166,14 @@ async function loadTasks(reason: string = "manual") {
 async function syncExecutionView() {
   try {
     void fetchPendingSuspendRequests();
+    const requestedRunId = normalizeString(route.query.runId);
     const running = await TaskExecutionAPI.listRunningTasks();
-    logger.debug(`同步执行视图: running=${running.length}`, 'TaskExecution');
+    logger.debug(`同步执行视图: running=${running.length}, requestedRunId=${requestedRunId || '-'}`, 'TaskExecution');
 
     if (!running.length) {
-      // 没有运行中的任务，检查当前任务是否已完成
+      // 没有运行中的任务，优先检查路由 deep link 指定的 runId，其次检查当前任务是否已完成
       const currentRunId =
-        executionView.value.runId || taskexecStore.currentRunId;
+        requestedRunId || executionView.value.runId || taskexecStore.currentRunId;
 
       if (awaitingSnapshot.value && !currentRunId) {
         return;
@@ -1178,18 +1191,22 @@ async function syncExecutionView() {
             "cancelled",
             "aborted",
           ];
-          if (terminalStatuses.includes(snapshot.status)) {
-            // 任务已完成（终态），保留在执行详情页面
-            // 用户可以查看执行结果、日志和拓扑采集证据
-            // 由用户主动点击"返回任务列表"按钮退出
+          if (terminalStatuses.includes(snapshot.status) || requestedRunId) {
+            // 任务已完成（终态）或通过 deep link 指定查看，保留在执行详情页面
             logger.debug(
-              `任务已完成，保留执行视图以查看结果，status=${snapshot.status}`,
+              `保留执行视图以查看结果，runId=${snapshot.runId}, status=${snapshot.status}`,
               'TaskExecution',
             );
-            // 更新当前快照数据，确保UI显示最新状态
             taskexecStore.updateSnapshot(snapshot.runId, snapshot);
             taskexecStore.setCurrentRunId(snapshot.runId);
             executionView.value.active = true;
+            executionView.value.runId = snapshot.runId;
+            executionView.value.taskName = snapshot.taskName || executionView.value.taskName || "任务执行";
+            executionView.value.taskType =
+              snapshot.runKind === "topology" ? "topology" : (snapshot.runKind === "inspection" ? "inspection" : (snapshot.runKind === "ceas" ? "ceas" : "normal"));
+            if (!terminalStatuses.includes(snapshot.status)) {
+              startSnapshotPolling();
+            }
             return;
           }
         }
@@ -1204,13 +1221,15 @@ async function syncExecutionView() {
       taskexecStore.updateSnapshot(snapshot.runId, snapshot);
     }
 
-    const currentRunId =
-      taskexecStore.currentRunId &&
-      running.some((item) => item.runId === taskexecStore.currentRunId)
-        ? taskexecStore.currentRunId
-        : running[0].runId;
+    const preferredRunId =
+      requestedRunId && running.some((item) => item.runId === requestedRunId)
+        ? requestedRunId
+        : (taskexecStore.currentRunId &&
+          running.some((item) => item.runId === taskexecStore.currentRunId)
+            ? taskexecStore.currentRunId
+            : running[0].runId);
     const snapshot =
-      running.find((item) => item.runId === currentRunId) ?? running[0];
+      running.find((item) => item.runId === preferredRunId) ?? running[0];
 
     taskexecStore.setCurrentRunId(snapshot.runId);
     executionView.value.active = true;
@@ -1235,6 +1254,8 @@ async function syncExecutionView() {
     }
     executionView.value.taskType =
       snapshot.runKind === "topology" ? "topology" : (snapshot.runKind === "inspection" ? "inspection" : (snapshot.runKind === "ceas" ? "ceas" : "normal"));
+    // 中途进入运行中任务页面时自动启动轮询兜底，确保进度与挂起审批持续刷新
+    startSnapshotPolling();
     logger.debug(
       `已切换到执行视图，runId=${snapshot.runId}, taskName=${snapshot.taskName}, runKind=${snapshot.runKind}`,
       'TaskExecution',
