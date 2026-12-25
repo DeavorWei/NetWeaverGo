@@ -556,7 +556,7 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 
 		// 保存原始回显文件产物（P0-1：落盘前先执行分厂商脱敏，避免明文口令写入磁盘）
 		sanitizedEcho := report.SanitizeContent(device.Vendor, device.Model, cmd, echo)
-		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, strings.ReplaceAll(cmd, " ", "_")+".txt")
+		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, inspectionRawFileName(cmd))
 		if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err == nil {
 			_ = os.WriteFile(rawPath, []byte(sanitizedEcho), 0644)
 		}
@@ -764,7 +764,7 @@ func (e *InspectionCheckExecutor) registerCheckOnlyArtifacts(
 			continue
 		}
 		sanitizedEcho := report.SanitizeContent(vendor, model, cmd, echo)
-		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, strings.ReplaceAll(cmd, " ", "_")+".txt")
+		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, inspectionRawFileName(cmd))
 		if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err == nil {
 			_ = os.WriteFile(rawPath, []byte(sanitizedEcho), 0644)
 		}
