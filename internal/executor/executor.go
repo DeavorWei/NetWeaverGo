@@ -43,6 +43,7 @@ type ExecutorOptions struct {
 	PreCommands       []string                   // 前置执行命令序列（如跳板机跳转或会话前置命令）
 	Charset           string                     // 字符集: utf-8 | gbk | gb18030 | big5 | auto
 	ProxyAddr         string                     // 代理服务器地址 (SOCKS5/HTTP 代理，如 "127.0.0.1:1080")
+	JumpHost          *sshutil.JumpHostConfig    // 可选 SSH 跳板机隧道配置
 	ShadowMode        *bool                      // 影子对比模式（Phase 1 只记录）；nil 时按全局设置 matcherShadowMode（默认开启，off 关闭）
 	ErrorMode         string                     // 错误处理模式: pause | skip | abort（为空时保留默认行为）
 }
@@ -78,8 +79,9 @@ type DeviceExecutor struct {
 	deviceProfile *config.DeviceProfile
 	preCommands   []string // 前置命令序列（跳板跳转等）
 	charset       string   // 字符集编码
-	proxyAddr     string // 代理服务器地址
-	shadowMode    bool   // 影子对比是否启用（用于汇总差异率输出）
+	proxyAddr     string                  // 代理服务器地址
+	jumpHost      *sshutil.JumpHostConfig // SSH 跳板机隧道配置
+	shadowMode    bool                    // 影子对比是否启用（用于汇总差异率输出）
 	errorMode     string // 错误处理模式: pause | skip | abort
 
 	// 连接级单一读取泵状态（消除同一连接多次 ExecuteCommandSync 时的幽灵读协程与字节窃取）
@@ -181,6 +183,7 @@ func NewDeviceExecutor(ip string, port int, user, pass string, opts ExecutorOpti
 		preCommands:       opts.PreCommands,
 		charset:           charset,
 		proxyAddr:         strings.TrimSpace(opts.ProxyAddr),
+		jumpHost:          opts.JumpHost,
 		shadowMode:        shadowEnabled,
 		errorMode:         strings.ToLower(strings.TrimSpace(opts.ErrorMode)),
 		replayer:          terminal.NewReplayer(terminalWidth),
@@ -221,6 +224,7 @@ func (e *DeviceExecutor) Connect(ctx context.Context, timeout time.Duration) err
 		Protocol:  protocol,
 		Timeout:   timeout,
 		ProxyAddr: e.proxyAddr,
+		JumpHost:  e.jumpHost,
 		Charset:   e.charset,
 		RawSink:   e.rawSink(),
 	}

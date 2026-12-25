@@ -106,7 +106,20 @@ func NewExecutionLogStore(taskName string, startTime time.Time) (*ExecutionLogSt
 	timeStr := startTime.Format("20060102_150405")
 	dirName := fmt.Sprintf("%s-%s", timeStr, taskNameSafe)
 
-	storageDir := filepath.Join(config.GetPathManager().GetStorageRoot(), "execution", dirName)
+	baseRoot := filepath.Join(config.GetPathManager().GetStorageRoot(), "execution")
+	storageDir := filepath.Join(baseRoot, dirName)
+	// 防止同秒同名任务冲突覆盖日志目录
+	if _, err := os.Stat(storageDir); err == nil {
+		suffix := fmt.Sprintf("%03d", startTime.Nanosecond()/1e6)
+		candidate := filepath.Join(baseRoot, fmt.Sprintf("%s_%s-%s", timeStr, suffix, taskNameSafe))
+		for idx := 1; ; idx++ {
+			if _, statErr := os.Stat(candidate); os.IsNotExist(statErr) {
+				storageDir = candidate
+				break
+			}
+			candidate = filepath.Join(baseRoot, fmt.Sprintf("%s_%s_%d-%s", timeStr, suffix, idx, taskNameSafe))
+		}
+	}
 	if err := os.MkdirAll(storageDir, 0755); err != nil {
 		return nil, fmt.Errorf("创建日志目录失败: %v", err)
 	}
@@ -117,6 +130,16 @@ func NewExecutionLogStore(taskName string, startTime time.Time) (*ExecutionLogSt
 		startTime:  startTime,
 		sessions:   make(map[string]*DeviceLogSession),
 	}, nil
+}
+
+// StorageDir 返回本次运行对应的日志存储目录（供报告 CSV 同目录输出）。
+func (ls *ExecutionLogStore) StorageDir() string {
+	if ls == nil {
+		return ""
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	return ls.storageDir
 }
 
 // SetTaskName 设置任务名称，用于后续创建的文件名。
@@ -342,6 +365,8 @@ func readLastLogLines(filePath string, n int) ([]string, error) {
 
 	lines := make([]string, 0, n)
 	scanner := bufio.NewScanner(file)
+	// 放宽单行上限至 1MB，避免超长配置/回显行触发 bufio.ErrTooLong
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		lines = append(lines, scanner.Text())
 		if len(lines) > n {

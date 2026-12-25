@@ -117,8 +117,9 @@ func (c *NormalTaskCompiler) compileModeB(def *TaskDefinition, config *NormalTas
 		return nil, fmt.Errorf("Mode B需要至少一个任务项")
 	}
 
-	// 所有任务项合并到一个Stage，每个任务项展开为多个Unit
-	units := make([]UnitPlan, 0)
+	// 按 deviceIP 出现顺序合并跨任务项的命令步骤为单 Unit，避免同设备并发 SSH 会话造成配置锁冲突与日志交叉覆盖
+	unitByIP := make(map[string]*UnitPlan)
+	deviceOrder := make([]string, 0)
 
 	for itemIdx, item := range config.Items {
 		commands := c.resolveItemCommands(&item)
@@ -128,9 +129,20 @@ func (c *NormalTaskCompiler) compileModeB(def *TaskDefinition, config *NormalTas
 
 		deviceIPs := normalizeDeviceIPs(item.DeviceIPs)
 		for _, deviceIP := range deviceIPs {
-			steps := make([]StepPlan, 0, len(commands))
+			unit, exists := unitByIP[deviceIP]
+			if !exists {
+				unit = &UnitPlan{
+					ID:      fmt.Sprintf("unit-%d-%s", len(deviceOrder), deviceIP),
+					Kind:    string(UnitKindDevice),
+					Target:  TargetRef{Type: "device_ip", Key: deviceIP},
+					Timeout: time.Duration(config.TimeoutSec) * time.Second,
+					Steps:   make([]StepPlan, 0, len(commands)),
+				}
+				unitByIP[deviceIP] = unit
+				deviceOrder = append(deviceOrder, deviceIP)
+			}
 			for cmdIdx, cmd := range commands {
-				steps = append(steps, StepPlan{
+				unit.Steps = append(unit.Steps, StepPlan{
 					ID:         fmt.Sprintf("step-%d-%d", itemIdx, cmdIdx),
 					Kind:       "command",
 					Name:       fmt.Sprintf("任务%d-命令%d", itemIdx+1, cmdIdx+1),
@@ -138,15 +150,12 @@ func (c *NormalTaskCompiler) compileModeB(def *TaskDefinition, config *NormalTas
 					CommandKey: fmt.Sprintf("item%d_cmd%d", itemIdx, cmdIdx),
 				})
 			}
-
-			units = append(units, UnitPlan{
-				ID:      fmt.Sprintf("unit-%d-%s", itemIdx, deviceIP),
-				Kind:    string(UnitKindDevice),
-				Target:  TargetRef{Type: "device_ip", Key: deviceIP},
-				Timeout: time.Duration(config.TimeoutSec) * time.Second,
-				Steps:   steps,
-			})
 		}
+	}
+
+	units := make([]UnitPlan, 0, len(deviceOrder))
+	for _, deviceIP := range deviceOrder {
+		units = append(units, *unitByIP[deviceIP])
 	}
 
 	if len(units) == 0 {

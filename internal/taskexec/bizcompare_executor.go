@@ -2,7 +2,6 @@ package taskexec
 
 import (
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -38,9 +37,11 @@ func (e *BizCompareExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
 		concurrency = 10
 	}
 
+	handler := NewErrorHandler(ctx.RunID())
 	semaphore := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
-	var completedCount, failedCount int
+	var completedCount, failedCount, cancelledCount int
+	var firstErr error
 	var mu sync.Mutex
 
 loop:
@@ -60,32 +61,82 @@ loop:
 			defer wg.Done()
 			defer func() { <-semaphore }()
 
-			err := e.executeUnit(ctx, &u)
+			if ctx.IsCancelled() {
+				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before bizcompare unit start", intPtrLocal(0))
+				mu.Lock()
+				cancelledCount++
+				localCompleted, localFailed, localCancelled := completedCount, failedCount, cancelledCount
+				mu.Unlock()
+				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units),
+					localCompleted, localFailed, localCancelled,
+					stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled),
+					"更新业务比对采集阶段进度")
+				return
+			}
+
+			err := e.executeUnit(ctx, stage.ID, &u)
 			mu.Lock()
-			if err != nil {
+			switch {
+			case IsContextCancelled(ctx, err):
+				cancelledCount++
+			case err != nil:
 				failedCount++
+				if firstErr == nil {
+					firstErr = err
+				}
 				logger.Warn("BizCompareExecutor", u.Target.Key, "设备业务快照采集失败: %v", err)
-			} else {
+			default:
 				completedCount++
 			}
+			localCompleted, localFailed, localCancelled := completedCount, failedCount, cancelledCount
 			mu.Unlock()
+
+			if IsContextCancelled(ctx, err) {
+				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelWarn, fmt.Sprintf("BizCompare cancelled for %s", u.Target.Key))
+			} else if err != nil {
+				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelError, fmt.Sprintf("BizCompare failed for %s: %v", u.Target.Key, err))
+			} else {
+				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelInfo, fmt.Sprintf("BizCompare completed for %s", u.Target.Key))
+			}
+			applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units),
+				localCompleted, localFailed, localCancelled,
+				stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled),
+				"更新业务比对采集阶段进度")
 		}(unit)
 	}
 
 	wg.Wait()
-	logger.Info("BizCompareExecutor", ctx.RunID(), "业务比对采集完成: total=%d, completed=%d, failed=%d",
-		len(stage.Units), completedCount, failedCount)
+	logger.Info("BizCompareExecutor", ctx.RunID(), "业务比对采集完成: total=%d, completed=%d, failed=%d, cancelled=%d",
+		len(stage.Units), completedCount, failedCount, cancelledCount)
+	if ctx.IsCancelled() {
+		return ctx.Context().Err()
+	}
+	if completedCount == 0 && (failedCount > 0 || cancelledCount > 0) {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("业务比对采集阶段全量设备失败")
+		}
+		return firstErr
+	}
 	return nil
 }
 
-func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, unit *UnitPlan) error {
+func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, stageID string, unit *UnitPlan) error {
+	handler := NewErrorHandler(ctx.RunID())
 	deviceIP := unit.Target.Key
 	if unit.InitialStatus == string(UnitStatusUnsupported) {
 		logger.Info("TaskExec", ctx.RunID(), "设备 %s 不支持业务比对能力，跳过执行: %s", deviceIP, unit.ErrorMessage)
 		return nil
 	}
+	if ctx.IsCancelled() {
+		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled before bizcompare unit start", intPtrLocal(0))
+	}
+	if err := markUnitRunning(handler, ctx, unit.ID, "设置业务比对 Unit 为 running"); err != nil {
+		return err
+	}
 	if deviceIP == "" {
-		return fmt.Errorf("设备IP为空")
+		errMsg := "设备IP为空"
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入业务比对 Unit 失败状态", nil)
+		return fmt.Errorf("%s", errMsg)
 	}
 
 	// P3-5：默认域由场景种子派生（不再硬编码 "S"）
@@ -125,41 +176,52 @@ func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, unit *UnitPlan) err
 		if err != nil || device == nil {
 			collectErr = fmt.Errorf("设备未找到: %s", deviceIP)
 		} else {
-			var deviceProfile *config.DeviceProfile
-			if strings.TrimSpace(device.Vendor) != "" {
-				deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
-			}
-			opts := executor.ExecutorOptions{
-				Vendor:        device.Vendor,
-				DeviceProfile: deviceProfile,
-				Protocol:      device.Protocol,
-				RunID:         ctx.RunID(),
-				Charset:       device.Charset,
-			}
-			exec := executor.NewDeviceExecutor(
-				device.IP,
-				device.Port,
-				device.Username,
-				device.Password,
-				opts,
-			)
-			defer exec.Close()
-			connTimeout := 30 * time.Second
-			if connErr := exec.Connect(ctx.Context(), connTimeout); connErr != nil {
-				collectErr = fmt.Errorf("连接设备失败: %w", connErr)
+			settings := config.GetGlobalSettings()
+			opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, nil, ctx.RunID(), "", nil)
+			if optErr != nil {
+				collectErr = optErr
 			} else {
-				rep, playbookErr := exec.ExecutePlaybookWithReport(ctx.Context(), commands, 30*time.Second, nil)
-				if playbookErr != nil {
-					collectErr = fmt.Errorf("执行比对采集命令失败: %w", playbookErr)
-				} else if rep != nil {
-					for _, res := range rep.Results {
-						cat := categoryMap[res.Command]
-						if cat == "" {
-							cat = "general"
+				exec := executor.NewDeviceExecutor(
+					device.IP,
+					device.Port,
+					device.Username,
+					device.Password,
+					opts,
+				)
+				defer exec.Close()
+				connTimeout := 30 * time.Second
+				cmdTimeout := 30 * time.Second
+				if settings != nil {
+					if settings.ConnectTimeout != "" {
+						if d, parseErr := time.ParseDuration(settings.ConnectTimeout); parseErr == nil {
+							connTimeout = d
 						}
-						// P1-3：提取"归一化字段/指标"级快照项（显式 key:value 结构化，其余折叠空白）
-						for _, item := range bizcompare.ExtractStructuredItems(res.CommandKey, cat, res.NormalizedLines) {
-							snap.AddItem(item.Key, item.Category, item.Value)
+					}
+					if settings.CommandTimeout != "" {
+						if d, parseErr := time.ParseDuration(settings.CommandTimeout); parseErr == nil {
+							cmdTimeout = d
+						}
+					}
+				}
+				if unit.Timeout > 0 {
+					cmdTimeout = unit.Timeout
+				}
+				if connErr := exec.Connect(ctx.Context(), connTimeout); connErr != nil {
+					collectErr = fmt.Errorf("连接设备失败: %w", connErr)
+				} else {
+					rep, playbookErr := exec.ExecutePlaybookWithReport(ctx.Context(), commands, cmdTimeout, nil)
+					if playbookErr != nil {
+						collectErr = fmt.Errorf("执行比对采集命令失败: %w", playbookErr)
+					} else if rep != nil {
+						for _, res := range rep.Results {
+							cat := categoryMap[res.Command]
+							if cat == "" {
+								cat = "general"
+							}
+							// P1-3：提取"归一化字段/指标"级快照项（显式 key:value 结构化，其余折叠空白）
+							for _, item := range bizcompare.ExtractStructuredItems(res.CommandKey, cat, res.NormalizedLines) {
+								snap.AddItem(item.Key, item.Category, item.Value)
+							}
 						}
 					}
 				}
@@ -168,19 +230,25 @@ func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, unit *UnitPlan) err
 	}
 
 	if collectErr != nil {
+		if IsContextCancelled(ctx, collectErr) {
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during bizcompare", intPtrLocal(0))
+		}
 		logger.Warn("BizCompareExecutor", deviceIP, "业务快照采集失败: %v", collectErr)
 		// P1-3：标记设备级失败并落库，供比对阶段识别并跳过（不产生占位差异）
 		snap.MarkFailed(collectErr)
 		if saveErr := bizcompare.GetGlobalSnapshotStore().SaveSnapshot(snap); saveErr != nil {
 			logger.Warn("BizCompareExecutor", deviceIP, "失败状态快照保存失败: %v", saveErr)
 		}
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, collectErr.Error(), "写入业务比对 Unit 失败状态", nil)
 		return collectErr
 	}
 
 	store := bizcompare.GetGlobalSnapshotStore()
 	if err := store.SaveSnapshot(snap); err != nil {
-		return fmt.Errorf("保存快照失败: %w", err)
+		errMsg := fmt.Sprintf("保存快照失败: %v", err)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入业务比对快照保存失败状态", nil)
+		return fmt.Errorf("%s", errMsg)
 	}
 
-	return nil
+	return completeUnitExecution(handler, ctx, unit.ID, string(UnitStatusCompleted), len(commands), "业务比对采集完成", deviceIP)
 }

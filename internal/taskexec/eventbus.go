@@ -146,14 +146,23 @@ func (b *EventBus) Emit(event *TaskEvent) {
 
 // EmitSync 同步发送事件（严格串行调用处理器，带超时保护）
 func (b *EventBus) EmitSync(event *TaskEvent) {
-	if event == nil || b.isClosed() {
+	if event == nil {
 		return
 	}
 
-	handlers := b.snapshotHandlers()
-	if len(handlers) == 0 {
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
 		return
 	}
+	handlers := b.snapshotHandlersLocked()
+	if len(handlers) == 0 {
+		b.mu.RUnlock()
+		return
+	}
+	// 在读锁内登记 WaitGroup，消除与 Stop() 中 wg.Wait() 的并发 Add/Wait 竞态
+	b.wg.Add(1)
+	b.mu.RUnlock()
 
 	timer := time.NewTimer(DefaultEmitSyncTimeout)
 	defer timer.Stop()
@@ -162,14 +171,15 @@ func (b *EventBus) EmitSync(event *TaskEvent) {
 	select {
 	case b.syncSem <- struct{}{}:
 	case <-timer.C:
+		b.wg.Done()
 		log.Printf("[EventBus] EmitSync timeout waiting for previous event after %v, runID=%s", DefaultEmitSyncTimeout, event.RunID)
 		return
 	case <-b.ctx.Done():
+		b.wg.Done()
 		return
 	}
 
 	done := make(chan struct{})
-	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
 		defer func() { <-b.syncSem }()
@@ -257,7 +267,10 @@ func (b *EventBus) dispatchLoop() {
 func (b *EventBus) snapshotHandlers() []EventHandler {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	return b.snapshotHandlersLocked()
+}
 
+func (b *EventBus) snapshotHandlersLocked() []EventHandler {
 	if len(b.handlers) == 0 {
 		return nil
 	}

@@ -3,6 +3,8 @@ package connutil
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -35,6 +37,7 @@ type ConnectionConfig struct {
 	Protocol  string        // 协议: "ssh" 或 "telnet"
 	Timeout   time.Duration // 连接超时
 	ProxyAddr string                   // 代理地址 (SOCKS5/HTTP 代理，如 "127.0.0.1:1080")
+	JumpHost  *sshutil.JumpHostConfig  // 可选 SSH 跳板机隧道配置
 	Charset   string                   // 字符集: "" | utf-8 | gbk | gb18030 | big5 | auto
 	RawSink   report.RawTranscriptSink // 原始字节流输出（可选，SSH/Telnet 统一在转码前写入审计日志）
 
@@ -105,6 +108,7 @@ func (f *DefaultConnectionFactory) connectSSH(ctx context.Context, cfg Connectio
 		Password:  cfg.Password,
 		Timeout:   cfg.Timeout,
 		ProxyAddr: cfg.ProxyAddr,
+		JumpHost:  cfg.JumpHost,
 		Charset:   cfg.Charset,
 		RawSink:   cfg.RawSink,
 	}
@@ -147,13 +151,25 @@ func (f *DefaultConnectionFactory) connectTelnet(ctx context.Context, cfg Connec
 		rawSink = cfg.SSH.RawSink
 	}
 	telnetCfg := telnetutil.Config{
-		IP:       cfg.IP,
-		Port:     port,
-		Username: cfg.Username,
-		Password: cfg.Password,
-		Timeout:  cfg.Timeout,
-		Charset:  cfg.Charset,
-		RawSink:  rawSink,
+		IP:        cfg.IP,
+		Port:      port,
+		Username:  cfg.Username,
+		Password:  cfg.Password,
+		Timeout:   cfg.Timeout,
+		Charset:   cfg.Charset,
+		RawSink:   rawSink,
+		ProxyAddr: cfg.ProxyAddr,
+	}
+	if cfg.JumpHost != nil {
+		jump := cfg.JumpHost
+		timeout := cfg.Timeout
+		telnetCfg.DialFunc = func(dialCtx context.Context, network, addr string) (net.Conn, io.Closer, error) {
+			conn, jumpClient, err := sshutil.DialTCPViaJumpHost(dialCtx, jump, addr, timeout)
+			if err != nil {
+				return nil, nil, err
+			}
+			return conn, jumpClient, nil
+		}
 	}
 
 	client, err := telnetutil.NewClient(ctx, telnetCfg)

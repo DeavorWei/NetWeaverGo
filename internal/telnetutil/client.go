@@ -18,6 +18,7 @@ import (
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/report"
 	"github.com/NetWeaverGo/core/internal/sshutil"
+	"golang.org/x/net/proxy"
 )
 
 // ============================================================================
@@ -43,6 +44,10 @@ type Config struct {
 	Charset string
 	// RawSink 原始字节流审计输出（Tee 位于字符集转码之前）
 	RawSink report.RawTranscriptSink
+	// ProxyAddr SOCKS5 代理地址（如 "127.0.0.1:1080"）
+	ProxyAddr string
+	// DialFunc 可选自定义拨号器（例如经 SSH 跳板机隧道建立 TCP 连接）
+	DialFunc func(ctx context.Context, network, addr string) (net.Conn, io.Closer, error)
 }
 
 // ============================================================================
@@ -99,6 +104,8 @@ type Client struct {
 	rawSink report.RawTranscriptSink
 	// streamReader 在 filtered 流之上叠加 RawSink Tee 与 CharsetReader
 	streamReader io.Reader
+	// extraCloser 可选额外资源句柄（如跳板机 SSH 客户端），在 Close() 时级联释放
+	extraCloser io.Closer
 }
 
 // NewClient 创建并初始化一个 Telnet 客户端。
@@ -117,14 +124,40 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	addr := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
 	logger.Debug("Telnet", cfg.IP, "正在建立 Telnet 连接 -> %s (超时: %v)", addr, cfg.Timeout)
 
-	dialer := net.Dialer{Timeout: cfg.Timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	var (
+		conn        net.Conn
+		extraCloser io.Closer
+		err         error
+	)
+	if cfg.DialFunc != nil {
+		conn, extraCloser, err = cfg.DialFunc(ctx, "tcp", addr)
+	} else if proxyAddr := strings.TrimSpace(cfg.ProxyAddr); proxyAddr != "" {
+		cleanedProxy := strings.TrimPrefix(proxyAddr, "socks5://")
+		cleanedProxy = strings.TrimPrefix(cleanedProxy, "socks5h://")
+		forwardDialer := &net.Dialer{Timeout: cfg.Timeout}
+		dialer, pErr := proxy.SOCKS5("tcp", cleanedProxy, nil, forwardDialer)
+		if pErr != nil {
+			return nil, fmt.Errorf("创建 SOCKS5 代理拨号器失败: %w", pErr)
+		}
+		if ctxDialer, ok := dialer.(proxy.ContextDialer); ok {
+			conn, err = ctxDialer.DialContext(ctx, "tcp", addr)
+		} else {
+			conn, err = dialer.Dial("tcp", addr)
+		}
+	} else {
+		dialer := net.Dialer{Timeout: cfg.Timeout}
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
 	if err != nil {
+		if extraCloser != nil {
+			_ = extraCloser.Close()
+		}
 		return nil, fmt.Errorf("TCP 连接失败 %s: %w", addr, err)
 	}
 	logger.Verbose("Telnet", cfg.IP, "TCP 连接建立成功 -> %s", addr)
 
 	c := newClientFromConn(conn, cfg)
+	c.extraCloser = extraCloser
 
 	// 执行协议协商（保留所有非 IAC 文本，不吞登录提示）
 	if err := c.negotiate(ctx, cfg.Timeout); err != nil {
@@ -713,6 +746,11 @@ func (c *Client) Close() error {
 	}
 
 	err := c.conn.Close()
+	if c.extraCloser != nil {
+		if closeErr := c.extraCloser.Close(); err == nil {
+			err = closeErr
+		}
+	}
 	if c.rawSink != nil {
 		c.rawSink.WriteMarker("\n========== SESSION END %s ==========\n", time.Now().Format(time.RFC3339))
 	}

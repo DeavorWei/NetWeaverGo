@@ -132,13 +132,9 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 	}
 
 	bufferSize := config.DefaultBufferSize
-	paginationInterval := config.PaginationCheckInterval
 	if manager := config.GetRuntimeManagerIfInitialized(); manager != nil {
 		if size := manager.GetBufferSize(); size > 0 {
 			bufferSize = size
-		}
-		if interval := manager.GetPaginationCheckInterval(); interval > 0 {
-			paginationInterval = interval
 		}
 	}
 
@@ -319,8 +315,6 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 				return e.adapter.Results(), fmt.Errorf("读取错误: %w", err)
 			}
 		}
-
-		time.Sleep(paginationInterval)
 	}
 }
 

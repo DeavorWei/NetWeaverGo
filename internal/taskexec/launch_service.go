@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/NetWeaverGo/core/internal/ceas"
 	"github.com/NetWeaverGo/core/internal/config"
@@ -19,14 +20,16 @@ type LaunchNormalizer struct {
 }
 
 type LaunchValidator struct {
-	repo       Repository
-	deviceRepo repository.DeviceRepository
+	repo                 Repository
+	deviceRepo           repository.DeviceRepository
+	activeTargetProvider func() map[string]struct{}
 }
 
 type TaskLaunchService struct {
 	taskexec   *TaskExecutionService
 	normalizer *LaunchNormalizer
 	validator  *LaunchValidator
+	launchMu   sync.Mutex // 串行化冲突校验到 Run 注册临界区，消除并发连点 TOCTOU 竞态
 }
 
 type CanonicalLaunchSpec struct {
@@ -93,14 +96,19 @@ type CanonicalTopology struct {
 
 func NewTaskLaunchService(service *TaskExecutionService) *TaskLaunchService {
 	deviceRepo := repository.NewDeviceRepository()
+	var activeProvider func() map[string]struct{}
+	if service != nil && service.runtime != nil {
+		activeProvider = service.runtime.ActiveTargetIPs
+	}
 	return &TaskLaunchService{
 		taskexec: service,
 		normalizer: &LaunchNormalizer{
 			deviceRepo: deviceRepo,
 		},
 		validator: &LaunchValidator{
-			repo:       service.repo,
-			deviceRepo: deviceRepo,
+			repo:                 service.repo,
+			deviceRepo:           deviceRepo,
+			activeTargetProvider: activeProvider,
 		},
 	}
 }
@@ -142,6 +150,9 @@ func (s *TaskLaunchService) startTaskGroupInternal(ctx context.Context, taskGrou
 		return "", fmt.Errorf("marshal launch spec failed: %w", err)
 	}
 	logger.Verbose("TaskLaunchService", "-", "启动规格: %s", string(launchSpecJSON))
+
+	s.launchMu.Lock()
+	defer s.launchMu.Unlock()
 
 	if err := s.validator.ValidateLaunchSpec(ctx, spec); err != nil {
 		logger.Error("TaskLaunchService", "-", "启动规格校验失败: taskGroupID=%d, err=%v", taskGroupID, err)
@@ -475,17 +486,6 @@ func (v *LaunchValidator) ValidateLaunchSpec(ctx context.Context, spec *Canonica
 }
 
 func (v *LaunchValidator) findConflictingActiveRunTargets(ctx context.Context, spec *CanonicalLaunchSpec) ([]string, error) {
-	if v.repo == nil {
-		return nil, nil
-	}
-	runs, err := v.repo.ListRunningRuns(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if len(runs) == 0 {
-		return nil, nil
-	}
-
 	targetSet := make(map[string]struct{})
 	for _, ip := range specTargetIPs(spec) {
 		targetSet[ip] = struct{}{}
@@ -495,17 +495,37 @@ func (v *LaunchValidator) findConflictingActiveRunTargets(ctx context.Context, s
 	}
 
 	conflicts := make(map[string]struct{})
-	for _, run := range runs {
-		units, unitErr := v.repo.GetUnitsByRun(ctx, run.ID)
-		if unitErr != nil {
-			return nil, unitErr
-		}
-		for _, unit := range units {
-			if unit.TargetType != "device_ip" {
-				continue
+
+	// 1. 检查内存活跃目标（覆盖异步创建 Stage/Unit 的空窗期）
+	if v.activeTargetProvider != nil {
+		for ip := range v.activeTargetProvider() {
+			if _, ok := targetSet[ip]; ok {
+				conflicts[ip] = struct{}{}
 			}
-			if _, ok := targetSet[unit.TargetKey]; ok {
-				conflicts[unit.TargetKey] = struct{}{}
+		}
+	}
+
+	// 2. 检查数据库中活跃 Run 的非终态 device_ip Unit（已完成的旧 Unit 不误判冲突）
+	if v.repo != nil {
+		runs, err := v.repo.ListRunningRuns(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range runs {
+			units, unitErr := v.repo.GetUnitsByRun(ctx, run.ID)
+			if unitErr != nil {
+				return nil, unitErr
+			}
+			for _, unit := range units {
+				if unit.TargetType != "device_ip" {
+					continue
+				}
+				if UnitStatus(unit.Status).IsTerminal() {
+					continue
+				}
+				if _, ok := targetSet[unit.TargetKey]; ok {
+					conflicts[unit.TargetKey] = struct{}{}
+				}
 			}
 		}
 	}

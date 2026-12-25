@@ -15,6 +15,7 @@ import (
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/parser"
+	"github.com/NetWeaverGo/core/internal/report"
 	"github.com/NetWeaverGo/core/internal/repository"
 	"gorm.io/gorm"
 )
@@ -162,19 +163,19 @@ func (e *InspectionCollectExecutor) executeCollectUnit(ctx RuntimeContext, stage
 	scope := LogScope{RunID: taskID, StageID: stageID, UnitID: unit.ID, UnitKey: deviceIP}
 	logSession := ctx.Logger(scope).Session(scope)
 
-	var deviceProfile *config.DeviceProfile
-	if strings.TrimSpace(device.Vendor) != "" {
-		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
+	settings := e.effectiveSettings()
+	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, logSession, taskID, "", nil)
+	if optErr != nil {
+		return failCollectUnit(handler, ctx, unit, deviceIP, optErr.Error())
 	}
-	exec := executor.NewDeviceExecutor(device.IP, device.Port, device.Username, device.Password,
-		executor.ExecutorOptions{Vendor: device.Vendor, DeviceProfile: deviceProfile, Protocol: device.Protocol, LogSession: logSession, RunID: taskID, Charset: device.Charset})
+	exec := executor.NewDeviceExecutor(device.IP, device.Port, device.Username, device.Password, opts)
 	defer exec.Close()
 
 	connTimeout, cmdTimeout := 30*time.Second, unit.Timeout
 	if cmdTimeout <= 0 {
 		cmdTimeout = 60 * time.Second
 	}
-	if settings := e.effectiveSettings(); settings != nil && settings.ConnectTimeout != "" {
+	if settings != nil && settings.ConnectTimeout != "" {
 		if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 			connTimeout = d
 		}
@@ -192,7 +193,7 @@ func (e *InspectionCollectExecutor) executeCollectUnit(ctx RuntimeContext, stage
 	runCmd := func(cmd string) (string, error) {
 		return exec.ExecuteCommandSync(ctx.Context(), cmd, cmdTimeout)
 	}
-	successSteps, err := e.collectUnitCommands(ctx.Context(), taskID, deviceIP, unit, holder, ctx.IsCancelled, runCmd)
+	successSteps, err := e.collectUnitCommandsWithMeta(ctx.Context(), taskID, deviceIP, device.Vendor, device.Model, unit, holder, ctx.IsCancelled, runCmd)
 	if err != nil {
 		if err == errCollectCancelled {
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during collect", intPtrLocal(0))
@@ -207,10 +208,23 @@ func (e *InspectionCollectExecutor) executeCollectUnit(ctx RuntimeContext, stage
 // errCollectCancelled 采集阶段被取消的哨兵错误（由 collectUnitCommands 返回，供 executeCollectUnit 转换为取消终态）。
 var errCollectCancelled = errors.New("inspection collect cancelled")
 
+// inspectionRawFileName 对命令名做跨平台安全文件名清洗（避免 /、|、: 等字符导致写盘失败或越界）。
+func inspectionRawFileName(cmd string) string {
+	safe := report.SanitizeLogName(strings.TrimSpace(cmd))
+	if safe == "" {
+		safe = "cmd"
+	}
+	return safe + ".txt"
+}
+
 // collectUnitCommands 执行单台设备的全部采集命令并登记原始回显/落盘，返回实际成功命令数。
 // 仅成功执行的命令计入 doneSteps（阶段一 1.3 精度）；空命令跳过，失败命令不计满。
 // runCmd 注入命令执行器（生产为真实 DeviceExecutor.ExecuteCommandSync），便于无设备单测。
 func (e *InspectionCollectExecutor) collectUnitCommands(ctx context.Context, taskID, deviceIP string, unit *UnitPlan, holder RunDataHolder, isCancelled func() bool, runCmd func(cmd string) (string, error)) (int, error) {
+	return e.collectUnitCommandsWithMeta(ctx, taskID, deviceIP, "", "", unit, holder, isCancelled, runCmd)
+}
+
+func (e *InspectionCollectExecutor) collectUnitCommandsWithMeta(ctx context.Context, taskID, deviceIP, vendor, model string, unit *UnitPlan, holder RunDataHolder, isCancelled func() bool, runCmd func(cmd string) (string, error)) (int, error) {
 	success := 0
 	for _, step := range unit.Steps {
 		if isCancelled != nil && isCancelled() {
@@ -229,9 +243,11 @@ func (e *InspectionCollectExecutor) collectUnitCommands(ctx context.Context, tas
 		}
 		holder.SetCommandEcho(deviceIP, cmd, echo)
 
-		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, strings.ReplaceAll(cmd, " ", "_")+".txt")
+		// 落盘前执行分厂商脱敏并使用安全文件名清洗
+		sanitizedEcho := report.SanitizeContent(vendor, model, cmd, echo)
+		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, inspectionRawFileName(cmd))
 		if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err == nil {
-			_ = os.WriteFile(rawPath, []byte(echo), 0644)
+			_ = os.WriteFile(rawPath, []byte(sanitizedEcho), 0644)
 		}
 	}
 	return success, nil
@@ -364,8 +380,8 @@ func (e *InspectionParseExecutor) executeParseUnit(ctx RuntimeContext, stageID s
 		}
 		echo, ok := holder.GetCommandEcho(deviceIP, cmd)
 		if !ok || strings.TrimSpace(echo) == "" {
-			// 内存超限或缺失时回退读取落盘原始回显
-			rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, strings.ReplaceAll(cmd, " ", "_")+".txt")
+			// 内存超限或缺失时回退读取落盘原始回显（与采集阶段使用统一安全文件名）
+			rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, inspectionRawFileName(cmd))
 			if data, readErr := os.ReadFile(rawPath); readErr == nil {
 				echo, ok = string(data), true
 			}

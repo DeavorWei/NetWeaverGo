@@ -2,7 +2,13 @@ package sshutil
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"fmt"
+	"io"
 	"net"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,4 +106,139 @@ func TestDialWithProxy_ContextCancelDuringHandshake(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("上下文取消未及时中断 SSH 握手，耗时: %v", elapsed)
 	}
+}
+
+func makeTestSSHSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key failed: %v", err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("new signer failed: %v", err)
+	}
+	return signer
+}
+
+func startTestSSHServer(t *testing.T, allowForward bool, onClosed *atomic.Bool) (string, int) {
+	t.Helper()
+	signer := makeTestSSHSigner(t)
+	serverCfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			return nil, nil
+		},
+	}
+	serverCfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			tcpConn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(tc net.Conn) {
+				defer tc.Close()
+				sConn, chans, reqs, err := ssh.NewServerConn(tc, serverCfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for newChan := range chans {
+					if allowForward && newChan.ChannelType() == "direct-tcpip" {
+						var payload struct {
+							Host       string
+							Port       uint32
+							OriginHost string
+							OriginPort uint32
+						}
+						if err := ssh.Unmarshal(newChan.ExtraData(), &payload); err != nil {
+							_ = newChan.Reject(ssh.ConnectionFailed, err.Error())
+							continue
+						}
+						dest, err := net.DialTimeout("tcp", net.JoinHostPort(payload.Host, fmt.Sprintf("%d", payload.Port)), 2*time.Second)
+						if err != nil {
+							_ = newChan.Reject(ssh.ConnectionFailed, err.Error())
+							continue
+						}
+						ch, r, err := newChan.Accept()
+						if err != nil {
+							_ = dest.Close()
+							continue
+						}
+						go ssh.DiscardRequests(r)
+						go func() {
+							_, _ = io.Copy(dest, ch)
+							_ = dest.Close()
+						}()
+						go func() {
+							_, _ = io.Copy(ch, dest)
+							_ = ch.Close()
+						}()
+						continue
+					}
+					_ = newChan.Reject(ssh.UnknownChannelType, "unsupported")
+				}
+				_ = sConn.Wait()
+				if onClosed != nil {
+					onClosed.Store(true)
+				}
+			}(tcpConn)
+		}
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	return host, port
+}
+
+func TestDialViaJumpHost_TunnelsAndCascadesClose(t *testing.T) {
+	var jumpClosed atomic.Bool
+	jumpHost, jumpPort := startTestSSHServer(t, true, &jumpClosed)
+	targetHost, targetPort := startTestSSHServer(t, false, nil)
+
+	jumpCfg := &JumpHostConfig{
+		IP:            jumpHost,
+		Port:          jumpPort,
+		Username:      "jump",
+		Password:      "pass",
+		Timeout:       3 * time.Second,
+		HostKeyPolicy: hostKeyPolicyInsecure,
+	}
+	targetCfg := &ssh.ClientConfig{
+		User:            "device",
+		Auth:            []ssh.AuthMethod{ssh.Password("pass")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         3 * time.Second,
+	}
+
+	targetAddr := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
+	client, conn, jumpClient, err := DialViaJumpHost(context.Background(), jumpCfg, targetAddr, targetCfg)
+	if err != nil {
+		t.Fatalf("DialViaJumpHost 失败: %v", err)
+	}
+
+	sshClient := &SSHClient{
+		Client:     client,
+		conn:       conn,
+		jumpClient: jumpClient,
+	}
+	if err := sshClient.Close(); err != nil {
+		t.Fatalf("SSHClient.Close 失败: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if jumpClosed.Load() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("SSHClient.Close 后跳板机连接未被级联关闭")
 }

@@ -222,59 +222,21 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 		return string(UnitStatusCompleted), nil
 	}
 
-	// Create device executor options
+	// Create device executor options (统一装配 DeviceProfile / JumpHost 隧道 / Proxy / ErrorMode)
 	execCtx := ctx.Context()
 	settings := e.effectiveSettings()
 	errorMode := "pause"
 	if settings != nil && settings.ErrorMode != "" {
 		errorMode = settings.ErrorMode
 	}
-	var deviceProfile *config.DeviceProfile
-	if strings.TrimSpace(device.Vendor) != "" {
-		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
-	}
-	opts := executor.ExecutorOptions{
-		Vendor:         device.Vendor,
-		DeviceProfile:  deviceProfile,
-		LogSession:     logSession,
-		Protocol:       device.Protocol,
-		SuspendHandler: BuildDefaultSuspendHandler(ctx.RunID(), errorMode),
-		ErrorMode:      errorMode,
-		RunID:          ctx.RunID(),
-		Charset:        device.Charset,
-	}
-
-	// P1-3 修复：校验并支持连接模式 (direct | jumphost | proxy)
-	if strings.EqualFold(device.ConnectMode, "jumphost") {
-		if device.JumpHostID == nil || *device.JumpHostID == 0 {
-			errMsg := fmt.Sprintf("设备 %s 配置为跳板机连接模式，但未关联有效跳板机(JumpHostID)", deviceIP)
-			logger.Error("TaskExec", ctx.RunID(), "%s", errMsg)
-			failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "跳板机未配置", nil)
-			projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, errMsg, 0, 0)
-			emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelError, errMsg)
-			return string(UnitStatusFailed), fmt.Errorf("%s", errMsg)
-		}
-		jumpHost, err := e.repo.FindByID(*device.JumpHostID)
-		if err != nil || jumpHost == nil {
-			errMsg := fmt.Sprintf("设备 %s 关联的跳板机(ID: %d)不存在: %v", deviceIP, *device.JumpHostID, err)
-			logger.Error("TaskExec", ctx.RunID(), "%s", errMsg)
-			failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "跳板机不存在", nil)
-			projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, errMsg, 0, 0)
-			emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelError, errMsg)
-			return string(UnitStatusFailed), fmt.Errorf("%s", errMsg)
-		}
-		// 注入前置跳板跳转指令
-		jumpCmd := fmt.Sprintf("ssh -p %d %s@%s", device.Port, device.Username, device.IP)
-		opts.PreCommands = append([]string{jumpCmd}, opts.PreCommands...)
-	} else if strings.EqualFold(device.ConnectMode, "proxy") {
-		proxyAddr := ""
-		if settings != nil {
-			proxyAddr = settings.ProxyAddress
-		}
-		if proxyAddr == "" && strings.HasPrefix(device.Description, "proxy=") {
-			proxyAddr = strings.TrimPrefix(device.Description, "proxy=")
-		}
-		opts.ProxyAddr = proxyAddr
+	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, logSession, ctx.RunID(), errorMode, nil)
+	if optErr != nil {
+		errMsg := optErr.Error()
+		logger.Error("TaskExec", ctx.RunID(), "%s", errMsg)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "连接路由配置错误", nil)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, errMsg, 0, 0)
+		emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelError, errMsg)
+		return string(UnitStatusFailed), optErr
 	}
 
 	// Create device executor

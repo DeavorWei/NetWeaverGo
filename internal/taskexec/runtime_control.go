@@ -15,9 +15,12 @@ func (c *defaultRuntimeContext) applyRunPatchToSnapshot(patch *RunPatch) bool {
 	if c.snapshotHub == nil || patch == nil {
 		return false
 	}
-	if c.snapshotHub.ApplyRunPatch(c.runID, patch) {
-		logger.Verbose("TaskExec", c.runID, "增量更新 Run 快照成功: status=%t currentStage=%t progress=%t started=%t finished=%t",
-			patch.Status != nil, patch.CurrentStage != nil, patch.Progress != nil, patch.StartedAt != nil, patch.FinishedAt != nil)
+	found, changed := c.snapshotHub.ApplyRunPatchStatus(c.runID, patch)
+	if found {
+		if changed {
+			logger.Verbose("TaskExec", c.runID, "增量更新 Run 快照成功: status=%t currentStage=%t progress=%t started=%t finished=%t",
+				patch.Status != nil, patch.CurrentStage != nil, patch.Progress != nil, patch.StartedAt != nil, patch.FinishedAt != nil)
+		}
 		return true
 	}
 	logger.Verbose("TaskExec", c.runID, "增量更新 Run 快照未命中，执行快照重建")
@@ -28,9 +31,12 @@ func (c *defaultRuntimeContext) applyStagePatchToSnapshot(stageID string, patch 
 	if c.snapshotHub == nil || patch == nil {
 		return false
 	}
-	if c.snapshotHub.ApplyStagePatch(c.runID, stageID, patch) {
-		logger.Verbose("TaskExec", c.runID, "增量更新 Stage 快照成功: stage=%s, status=%t progress=%t completed=%t success=%t failed=%t cancelled=%t",
-			stageID, patch.Status != nil, patch.Progress != nil, patch.CompletedUnits != nil, patch.SuccessUnits != nil, patch.FailedUnits != nil, patch.CancelledUnits != nil)
+	found, changed := c.snapshotHub.ApplyStagePatchStatus(c.runID, stageID, patch)
+	if found {
+		if changed {
+			logger.Verbose("TaskExec", c.runID, "增量更新 Stage 快照成功: stage=%s, status=%t progress=%t completed=%t success=%t failed=%t cancelled=%t",
+				stageID, patch.Status != nil, patch.Progress != nil, patch.CompletedUnits != nil, patch.SuccessUnits != nil, patch.FailedUnits != nil, patch.CancelledUnits != nil)
+		}
 		return true
 	}
 	logger.Verbose("TaskExec", c.runID, "增量更新 Stage 快照未命中，执行快照重建: stage=%s", stageID)
@@ -41,9 +47,12 @@ func (c *defaultRuntimeContext) applyUnitPatchToSnapshot(unitID string, patch *U
 	if c.snapshotHub == nil || patch == nil {
 		return false
 	}
-	if c.snapshotHub.ApplyUnitPatch(c.runID, unitID, patch) {
-		logger.Verbose("TaskExec", c.runID, "增量更新 Unit 快照成功: unit=%s, status=%t doneSteps=%t err=%t started=%t finished=%t",
-			unitID, patch.Status != nil, patch.DoneSteps != nil, patch.ErrorMessage != nil, patch.StartedAt != nil, patch.FinishedAt != nil)
+	found, changed := c.snapshotHub.ApplyUnitPatchStatus(c.runID, unitID, patch)
+	if found {
+		if changed {
+			logger.Verbose("TaskExec", c.runID, "增量更新 Unit 快照成功: unit=%s, status=%t doneSteps=%t err=%t started=%t finished=%t",
+				unitID, patch.Status != nil, patch.DoneSteps != nil, patch.ErrorMessage != nil, patch.StartedAt != nil, patch.FinishedAt != nil)
+		}
 		return true
 	}
 	logger.Verbose("TaskExec", c.runID, "增量更新 Unit 快照未命中，执行快照重建: unit=%s", unitID)

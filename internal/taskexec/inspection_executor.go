@@ -116,6 +116,7 @@ loop:
 			localCompleted := completedCount
 			localFailed := failedCount
 			localCancelled := cancelledCount
+			mu.Unlock()
 
 			if IsContextCancelled(ctx, err) {
 				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelWarn, fmt.Sprintf("Inspection cancelled for %s", u.Target.Key))
@@ -126,7 +127,6 @@ loop:
 			}
 
 			applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), localCompleted, localFailed, localCancelled, stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled), "更新巡检阶段进度")
-			mu.Unlock()
 		}(unit)
 	}
 
@@ -408,18 +408,14 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 		return e.executeCheckOnly(ctx, stageID, unit, deviceIP, checkHolder, handler)
 	}
 
-	// 1. 建立设备连接
-	var deviceProfile *config.DeviceProfile
-	if strings.TrimSpace(device.Vendor) != "" {
-		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
-	}
-	opts := executor.ExecutorOptions{
-		Vendor:        device.Vendor,
-		DeviceProfile: deviceProfile,
-		Protocol:      device.Protocol,
-		LogSession:    logSession,
-		RunID:         ctx.RunID(),
-		Charset:       device.Charset,
+	// 1. 建立设备连接（统一装配 DeviceProfile / JumpHost 隧道 / Proxy）
+	settings := e.effectiveSettings()
+	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, logSession, ctx.RunID(), "", nil)
+	if optErr != nil {
+		errMsg := optErr.Error()
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "连接路由配置错误", nil)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
+		return optErr
 	}
 	exec := executor.NewDeviceExecutor(
 		device.IP,
@@ -435,7 +431,7 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 	if cmdTimeout <= 0 {
 		cmdTimeout = 60 * time.Second
 	}
-	if settings := e.effectiveSettings(); settings != nil && settings.ConnectTimeout != "" {
+	if settings != nil && settings.ConnectTimeout != "" {
 		if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 			connTimeout = d
 		}
@@ -451,7 +447,6 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 		errMsg := fmt.Sprintf("连接失败: %v", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入连接失败状态", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
-		emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelError, errMsg)
 		return fmt.Errorf("连接失败: %w", err)
 	}
 	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnected, "巡检采集连接成功", 0, 0)
@@ -708,8 +703,8 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 		return err
 	}
 
-	emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelInfo,
-		fmt.Sprintf("设备 %s 巡检完成: 通过 %d 项, 不合格 %d 项, 警告 %d 项", deviceIP, passCount, failCount, warnCount))
+	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionSucceeded,
+		fmt.Sprintf("设备 %s 巡检完成: 通过 %d 项, 不合格 %d 项, 警告 %d 项", deviceIP, passCount, failCount, warnCount), len(items), passCount)
 	if unitStatus == string(UnitStatusFailed) {
 		return fmt.Errorf("设备 %s 巡检判定失败: %d 项不合格", deviceIP, failCount)
 	}

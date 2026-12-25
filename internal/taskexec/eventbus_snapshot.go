@@ -268,8 +268,14 @@ func (h *SnapshotHub) UpsertUnit(runID string, unit *TaskRunUnit) bool {
 }
 
 func (h *SnapshotHub) ApplyRunPatch(runID string, patch *RunPatch) bool {
+	_, changed := h.ApplyRunPatchStatus(runID, patch)
+	return changed
+}
+
+// ApplyRunPatchStatus 返回 (found, changed)，区分"快照缺失"与"字段值未变化"。
+func (h *SnapshotHub) ApplyRunPatchStatus(runID string, patch *RunPatch) (bool, bool) {
 	if runID == "" || patch == nil {
-		return false
+		return false, false
 	}
 
 	h.mu.Lock()
@@ -277,7 +283,7 @@ func (h *SnapshotHub) ApplyRunPatch(runID string, patch *RunPatch) bool {
 
 	snapshot, ok := h.snapshots[runID]
 	if !ok || snapshot == nil {
-		return false
+		return false, false
 	}
 
 	changed := false
@@ -318,12 +324,18 @@ func (h *SnapshotHub) ApplyRunPatch(runID string, patch *RunPatch) bool {
 		h.touchSnapshotLocked(runID, snapshot)
 		h.enqueueDeltaOpLocked(runID, baseSeq, op)
 	}
-	return changed
+	return true, changed
 }
 
 func (h *SnapshotHub) ApplyStagePatch(runID, stageID string, patch *StagePatch) bool {
+	_, changed := h.ApplyStagePatchStatus(runID, stageID, patch)
+	return changed
+}
+
+// ApplyStagePatchStatus 返回 (found, changed)，区分"Stage 快照缺失"与"字段值未变化"。
+func (h *SnapshotHub) ApplyStagePatchStatus(runID, stageID string, patch *StagePatch) (bool, bool) {
 	if runID == "" || stageID == "" || patch == nil {
-		return false
+		return false, false
 	}
 
 	h.mu.Lock()
@@ -331,7 +343,7 @@ func (h *SnapshotHub) ApplyStagePatch(runID, stageID string, patch *StagePatch) 
 
 	snapshot, ok := h.snapshots[runID]
 	if !ok || snapshot == nil {
-		return false
+		return false, false
 	}
 
 	for idx := range snapshot.Stages {
@@ -383,15 +395,21 @@ func (h *SnapshotHub) ApplyStagePatch(runID, stageID string, patch *StagePatch) 
 			opStage := stage.Clone()
 			h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpStageUpsert, Stage: &opStage})
 		}
-		return changed
+		return true, changed
 	}
 
-	return false
+	return false, false
 }
 
 func (h *SnapshotHub) ApplyUnitPatch(runID, unitID string, patch *UnitPatch) bool {
+	_, changed := h.ApplyUnitPatchStatus(runID, unitID, patch)
+	return changed
+}
+
+// ApplyUnitPatchStatus 返回 (found, changed)，区分"Unit 快照缺失"与"字段值未变化"。
+func (h *SnapshotHub) ApplyUnitPatchStatus(runID, unitID string, patch *UnitPatch) (bool, bool) {
 	if runID == "" || unitID == "" || patch == nil {
-		return false
+		return false, false
 	}
 
 	h.mu.Lock()
@@ -399,7 +417,7 @@ func (h *SnapshotHub) ApplyUnitPatch(runID, unitID string, patch *UnitPatch) boo
 
 	snapshot, ok := h.snapshots[runID]
 	if !ok || snapshot == nil {
-		return false
+		return false, false
 	}
 
 	for idx := range snapshot.Units {
@@ -440,8 +458,8 @@ func (h *SnapshotHub) ApplyUnitPatch(runID, unitID string, patch *UnitPatch) boo
 			opUnit := unit.Clone()
 			h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpUnitUpsert, Unit: &opUnit})
 		}
-		return changed
+		return true, changed
 	}
 
-	return false
+	return false, false
 }

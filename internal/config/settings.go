@@ -261,12 +261,13 @@ func SetGlobalSettings(s models.GlobalSettings) {
 }
 
 // ResolveSSHHostKeyPolicy 解析 SSH 主机密钥校验策略与 known_hosts 路径。
+// 使用线程安全的内存缓存 GetGlobalSettings，避免高并发建连反复查库及无锁写全局日志开关。
 func ResolveSSHHostKeyPolicy() (policy string, knownHostsPath string) {
 	policy = "accept_new"
 	knownHostsPath = GetPathManager().GetSSHKnownHostsPath()
 
-	st, _, err := LoadSettings()
-	if err != nil || st == nil {
+	st := GetGlobalSettings()
+	if st == nil {
 		return policy, knownHostsPath
 	}
 

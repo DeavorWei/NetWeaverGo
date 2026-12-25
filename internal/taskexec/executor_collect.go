@@ -241,15 +241,16 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 	e.updateRunDeviceCollectionContext(ctx.RunID(), deviceIP, resolution.ResolvedVendor, resolution.VendorSource)
 	logger.Verbose("TaskExec", ctx.RunID(), "拓扑采集设备画像解析: device=%s, inventoryVendor=%s, taskVendor=%s, vendorSource=%s, resolvedVendor=%s, overrides=%d", deviceIP, strings.TrimSpace(device.Vendor), collectOptions.TaskVendor, resolution.VendorSource, resolution.ResolvedVendor, len(collectOptions.FieldOverrides))
 
-	// Create device executor options
+	// Create device executor options (统一支持 JumpHost 隧道 / Proxy)
 	execCtx := ctx.Context()
-	opts := executor.ExecutorOptions{
-		Vendor:        profile.Vendor,
-		DeviceProfile: profile,
-		LogSession:    logSession,
-		Protocol:      device.Protocol,
-		RunID:         ctx.RunID(),
-		Charset:       device.Charset,
+	settings := e.effectiveSettings()
+	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, logSession, ctx.RunID(), "", profile)
+	if optErr != nil {
+		errMsg := optErr.Error()
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "连接路由配置错误", nil)
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionFailed, errMsg, 0, 0)
+		return optErr
 	}
 
 	// Create device executor
@@ -271,7 +272,7 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 	// Get timeout settings (dynamic global settings)
 	connTimeout := 30 * time.Second
 	cmdTimeout := 60 * time.Second
-	if settings := e.effectiveSettings(); settings != nil {
+	if settings != nil {
 		if settings.ConnectTimeout != "" {
 			if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 				connTimeout = d

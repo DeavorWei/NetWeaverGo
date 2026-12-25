@@ -115,8 +115,9 @@ loop:
 			localCompleted := completedCount
 			localFailed := failedCount
 			localCancelled := cancelledCount
+			mu.Unlock()
 
-			// 在锁内发射事件，避免两个 goroutine 交错导致前端收到乱序进度
+			// 在锁外发射事件与更新进度，避免持锁执行同步 I/O / DB 写入
 			if IsContextCancelled(ctx, err) {
 				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelWarn, fmt.Sprintf("Backup cancelled for %s", u.Target.Key))
 			} else if err != nil {
@@ -126,7 +127,6 @@ loop:
 			}
 
 			applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), localCompleted, localFailed, localCancelled, stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled), "更新采集阶段进度")
-			mu.Unlock()
 		}(unit)
 	}
 
@@ -192,16 +192,13 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	// [step-0] 获取配置文件路径
 	emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeStepStarted, EventLevelInfo, "获取配置路径...")
 
-	var deviceProfile *config.DeviceProfile
-	if strings.TrimSpace(device.Vendor) != "" {
-		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
-	}
-	opts := executor.ExecutorOptions{
-		Vendor:        device.Vendor,
-		DeviceProfile: deviceProfile,
-		Protocol:      device.Protocol,
-		RunID:         ctx.RunID(),
-		Charset:       device.Charset,
+	settings := config.GetGlobalSettings()
+	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, nil, ctx.RunID(), "", nil)
+	if optErr != nil {
+		errMsg := optErr.Error()
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "连接路由配置错误", nil)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
+		return optErr
 	}
 	exec := executor.NewDeviceExecutor(
 		device.IP,
@@ -268,6 +265,8 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 		Timeout:        sftpTimeout,
 		HostKeyPolicy:  hostKeyPolicy,
 		KnownHostsPath: knownHostsPath,
+		ProxyAddr:      opts.ProxyAddr,
+		JumpHost:       opts.JumpHost,
 		// 注意：PTY 不设置 — SFTP连接不需要伪终端
 		// 注意：Algorithms 不设置 — 为nil时NewRawSSHClient内部使用内置默认兼容配置
 	}

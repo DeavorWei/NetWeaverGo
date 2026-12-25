@@ -2,6 +2,7 @@ package connutil
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -24,9 +25,17 @@ func (a *SSHConnectionAdapter) Read(p []byte) (n int, err error) {
 	return a.client.Read(p)
 }
 
-// Write 向 SSH 连接写入数据。
+// Write 向 SSH 连接写入数据（通过 SSHClient 互斥锁与关闭态检查保护并发安全）。
 func (a *SSHConnectionAdapter) Write(p []byte) (n int, err error) {
-	return a.client.Stdin.Write(p)
+	return a.client.Write(p)
+}
+
+// Stderr 返回底层 SSH 会话的标准错误流，供 StreamEngine 异步排空防止 channel window 阻塞。
+func (a *SSHConnectionAdapter) Stderr() io.Reader {
+	if a == nil || a.client == nil {
+		return nil
+	}
+	return a.client.Stderr
 }
 
 // Close 关闭 SSH 连接。

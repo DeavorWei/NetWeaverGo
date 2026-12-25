@@ -111,6 +111,7 @@ loop:
 			localCompleted := completedCount
 			localFailed := failedCount
 			localCancelled := cancelledCount
+			mu.Unlock()
 
 			if IsContextCancelled(ctx, err) {
 				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelWarn, fmt.Sprintf("CEAS cancelled for %s", u.Target.Key))
@@ -121,7 +122,6 @@ loop:
 			}
 
 			applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units), localCompleted, localFailed, localCancelled, stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled), "更新CEAS阶段进度")
-			mu.Unlock()
 		}(unit)
 	}
 
@@ -168,17 +168,13 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 		return fmt.Errorf("device not found: %w", err)
 	}
 
-	var deviceProfile *config.DeviceProfile
-	if strings.TrimSpace(device.Vendor) != "" {
-		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
-	}
-	opts := executor.ExecutorOptions{
-		Vendor:        device.Vendor,
-		DeviceProfile: deviceProfile,
-		Protocol:      device.Protocol,
-		LogSession:    logSession,
-		RunID:         ctx.RunID(),
-		Charset:       device.Charset,
+	settings := e.effectiveSettings()
+	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, logSession, ctx.RunID(), "", nil)
+	if optErr != nil {
+		errMsg := optErr.Error()
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "连接路由配置错误", nil)
+		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
+		return optErr
 	}
 	exec := executor.NewDeviceExecutor(
 		device.IP,
@@ -194,7 +190,7 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	if cmdTimeout <= 0 {
 		cmdTimeout = 60 * time.Second
 	}
-	if settings := e.effectiveSettings(); settings != nil && settings.ConnectTimeout != "" {
+	if settings != nil && settings.ConnectTimeout != "" {
 		if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 			connTimeout = d
 		}
@@ -210,7 +206,6 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 		errMsg := fmt.Sprintf("连接失败: %v", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入连接失败状态", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
-		emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelError, errMsg)
 		return fmt.Errorf("连接失败: %w", err)
 	}
 	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnected, "CEAS采集连接成功", 0, 0)
@@ -383,9 +378,8 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	if err := completeUnitExecution(handler, ctx, unit.ID, string(UnitStatusCompleted), 1, "CEAS采集完成", deviceIP); err != nil {
 		return err
 	}
-
-	emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelInfo,
-		fmt.Sprintf("设备 %s CEAS 采集完成: 发现节点 %d 个, ESN: %s", deviceIP, len(tree.AllNodes), esn))
+	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionSucceeded,
+		fmt.Sprintf("设备 %s CEAS 采集完成: 发现节点 %d 个, ESN: %s", deviceIP, len(tree.AllNodes), esn), 1, 1)
 	return nil
 }
 

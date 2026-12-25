@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,9 @@ type SSHClient struct {
 
 	// conn 保存底层的 TCP 连接，用于设置 deadline
 	conn net.Conn
+
+	// jumpClient 若通过跳板机隧道建立，保存跳板机 SSH 客户端以便级联释放
+	jumpClient *ssh.Client
 
 	// stdinMu 保护 Stdin 的并发写入
 	stdinMu sync.Mutex
@@ -97,6 +101,40 @@ type Config struct {
 	Charset string
 	// ProxyAddr SOCKS5 代理地址（如 "127.0.0.1:1080"）
 	ProxyAddr string
+	// JumpHost SSH 跳板机隧道配置（非空时通过跳板机嵌套拨号目标设备）
+	JumpHost *JumpHostConfig
+}
+
+const defaultMaxEchoBytes int64 = 256 * 1024 * 1024 // 256MB 安全熔断上限，避免多命令长会话误触发 EOF
+
+// startSessionWatchdog 保护握手后的 NewSession/RequestPty/Shell 不因设备卡死永久挂起。
+func startSessionWatchdog(ctx context.Context, timeout time.Duration, client *ssh.Client) (func(), *atomic.Bool) {
+	done := make(chan struct{})
+	watchDone := make(chan struct{})
+	var canceled atomic.Bool
+	var timer *time.Timer
+	if timeout > 0 {
+		timer = time.AfterFunc(timeout, func() {
+			canceled.Store(true)
+			_ = client.Close()
+		})
+	}
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			canceled.Store(true)
+			_ = client.Close()
+		case <-done:
+		}
+	}()
+	return func() {
+		close(done)
+		if timer != nil {
+			timer.Stop()
+		}
+		<-watchDone
+	}, &canceled
 }
 
 // NewSSHClient 建立SSH连接并请求交互式 Shell 终端
@@ -126,16 +164,38 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 	// 记录SSH配置信息（用于调试）
 	logSSHConfig(cfg.IP, sshConfig, cfg)
 
-	target := fmt.Sprintf("%s:%d", cfg.IP, cfg.Port)
-	client, conn, err := DialWithProxy(ctx, target, sshConfig, cfg.ProxyAddr)
+	target := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
+	var (
+		client     *ssh.Client
+		conn       net.Conn
+		jumpClient *ssh.Client
+	)
+	if cfg.JumpHost != nil {
+		client, conn, jumpClient, err = DialViaJumpHost(ctx, cfg.JumpHost, target, sshConfig)
+	} else {
+		client, conn, err = DialWithProxy(ctx, target, sshConfig, cfg.ProxyAddr)
+	}
 	if err != nil {
 		logSSHHandshakeError(cfg.IP, err, sshConfig, cfg)
 		return nil, err
 	}
 
+	cleanupClients := func() {
+		_ = client.Close()
+		if jumpClient != nil {
+			_ = jumpClient.Close()
+		}
+	}
+
+	// 保护握手后的会话/PTY/Shell 初始化不因对端无响应而永久挂死
+	stopWatch, canceled := startSessionWatchdog(ctx, cfg.Timeout, client)
 	session, err := client.NewSession()
 	if err != nil {
-		client.Close()
+		stopWatch()
+		cleanupClients()
+		if canceled.Load() && ctx.Err() != nil {
+			return nil, fmt.Errorf("会话创建已取消: %w", ctx.Err())
+		}
 		return nil, fmt.Errorf("会话创建失败: %w", err)
 	}
 
@@ -152,44 +212,56 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 		ssh.TTY_OP_OSPEED: uint32(ptyConfig.OSpeed),
 	}
 	if err := session.RequestPty(ptyConfig.TermType, ptyConfig.Width, ptyConfig.Height, modes); err != nil {
-		session.Close()
-		client.Close()
+		stopWatch()
+		_ = session.Close()
+		cleanupClients()
+		if canceled.Load() && ctx.Err() != nil {
+			return nil, fmt.Errorf("挂载伪终端(PTY)已取消: %w", ctx.Err())
+		}
 		return nil, fmt.Errorf("挂载伪终端(PTY)失败: %w", err)
 	}
 	logger.Verbose("SSH", cfg.IP, "PTY 配置: %s %dx%d", ptyConfig.TermType, ptyConfig.Width, ptyConfig.Height)
 
 	stdin, err := session.StdinPipe()
 	if err != nil {
-		session.Close()
-		client.Close()
+		stopWatch()
+		_ = session.Close()
+		cleanupClients()
 		return nil, err
 	}
 	stdout, err := session.StdoutPipe()
 	if err != nil {
-		session.Close()
-		client.Close()
+		stopWatch()
+		_ = session.Close()
+		cleanupClients()
 		return nil, err
 	}
 	stderr, err := session.StderrPipe()
 	if err != nil {
-		session.Close()
-		client.Close()
+		stopWatch()
+		_ = session.Close()
+		cleanupClients()
 		return nil, err
 	}
 
 	if err := session.Shell(); err != nil {
+		stopWatch()
 		logger.Debug("SSH", cfg.IP, "目标 %s Shell启动失败: %v", target, err)
-		session.Close()
-		client.Close()
+		_ = session.Close()
+		cleanupClients()
+		if canceled.Load() && ctx.Err() != nil {
+			return nil, fmt.Errorf("Shell启动已取消: %w", ctx.Err())
+		}
 		return nil, fmt.Errorf("Shell启动失败: %w", err)
 	}
+	stopWatch()
 
 	stdoutReader := io.Reader(stdout)
 	stderrReader := io.Reader(stderr)
 
 	maxEcho := cfg.MaxEchoBytes
 	if maxEcho <= 0 {
-		maxEcho = 10 * 1024 * 1024 // 默认 10MB
+		maxEcho = defaultMaxEchoBytes
 	}
 	stdoutReader = &LimitedEchoReader{r: stdoutReader, limit: maxEcho, ip: cfg.IP}
 	stderrReader = &LimitedEchoReader{r: stderrReader, limit: maxEcho, ip: cfg.IP}
@@ -222,6 +294,7 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 		Stderr:         stderrReader,
 		transcriptSink: sink,
 		conn:           conn,
+		jumpClient:     jumpClient,
 		readCtx:        readCtx,
 		readCancel:     readCancel,
 	}, nil
@@ -304,6 +377,20 @@ func (c *SSHClient) SendRawBytes(data []byte) error {
 	return err
 }
 
+// Write 并发安全地向 Stdin 写入原始字节。
+func (c *SSHClient) Write(p []byte) (int, error) {
+	c.stdinMu.Lock()
+	defer c.stdinMu.Unlock()
+
+	if c.closed.Load() {
+		return 0, fmt.Errorf("SSH 连接已关闭")
+	}
+	if c.Stdin == nil {
+		return 0, fmt.Errorf("SSHClient not fully initialized for terminal sending (Stdin is nil)")
+	}
+	return c.Stdin.Write(p)
+}
+
 // Read 从 Stdout 读取数据
 // 注意：Stdout.Read() 底层是 io.Pipe，本身并发安全，无需外部加锁
 func (c *SSHClient) Read(p []byte) (n int, err error) {
@@ -347,6 +434,14 @@ func (c *SSHClient) Close() error {
 			clientErr := c.Client.Close()
 			if err == nil {
 				err = clientErr
+			}
+		}
+
+		// 若经跳板机隧道建立，级联关闭跳板机 SSH Client，防止连接泄漏
+		if c.jumpClient != nil {
+			jumpErr := c.jumpClient.Close()
+			if err == nil {
+				err = jumpErr
 			}
 		}
 
@@ -425,17 +520,27 @@ func NewRawSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 	// 记录SSH配置信息（用于调试）
 	logSSHConfig(cfg.IP, sshConfig, cfg)
 
-	target := fmt.Sprintf("%s:%d", cfg.IP, cfg.Port)
-	client, conn, err := DialWithProxy(ctx, target, sshConfig, cfg.ProxyAddr)
+	target := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
+	var (
+		client     *ssh.Client
+		conn       net.Conn
+		jumpClient *ssh.Client
+	)
+	if cfg.JumpHost != nil {
+		client, conn, jumpClient, err = DialViaJumpHost(ctx, cfg.JumpHost, target, sshConfig)
+	} else {
+		client, conn, err = DialWithProxy(ctx, target, sshConfig, cfg.ProxyAddr)
+	}
 	if err != nil {
 		logSSHHandshakeError(cfg.IP, err, sshConfig, cfg)
 		return nil, err
 	}
 
 	return &SSHClient{
-		Client: client, // 仅带有底层client，没有挂载任何终端特性 Session
-		IP:     cfg.IP,
-		Port:   cfg.Port,
-		conn:   conn,
+		Client:     client, // 仅带有底层client，没有挂载任何终端特性 Session
+		IP:         cfg.IP,
+		Port:       cfg.Port,
+		conn:       conn,
+		jumpClient: jumpClient,
 	}, nil
 }

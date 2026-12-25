@@ -142,9 +142,10 @@ type RuntimeManager struct {
 	executorReg   *ExecutorRegistry
 	loggerFactory LoggerFactory
 
-	runningRuns map[string]*defaultRuntimeContext
-	logStores   map[string]*report.ExecutionLogStore
-	mu          sync.RWMutex
+	runningRuns   map[string]*defaultRuntimeContext
+	logStores     map[string]*report.ExecutionLogStore
+	activeTargets map[string]map[string]struct{} // runID -> 内存活跃目标 device_ip 集合
+	mu            sync.RWMutex
 
 	// C-003 修复：stopping 标志位，阻止在 Stop 期间注册新的 run
 	stopping bool
@@ -153,12 +154,13 @@ type RuntimeManager struct {
 // NewRuntimeManager 创建运行时管理器
 func NewRuntimeManager(repo Repository, eventBus *EventBus, snapshotHub *SnapshotHub) *RuntimeManager {
 	manager := &RuntimeManager{
-		repo:        repo,
-		eventBus:    eventBus,
-		snapshotHub: snapshotHub,
-		executorReg: NewExecutorRegistry(),
-		runningRuns: make(map[string]*defaultRuntimeContext),
-		logStores:   make(map[string]*report.ExecutionLogStore),
+		repo:          repo,
+		eventBus:      eventBus,
+		snapshotHub:   snapshotHub,
+		executorReg:   NewExecutorRegistry(),
+		runningRuns:   make(map[string]*defaultRuntimeContext),
+		logStores:     make(map[string]*report.ExecutionLogStore),
+		activeTargets: make(map[string]map[string]struct{}),
 	}
 	if repo != nil && eventBus != nil {
 		eventBus.Subscribe(NewTaskEventRepositoryProjector(repo))
@@ -201,10 +203,39 @@ func (m *RuntimeManager) GetEventBus() *EventBus {
 	return m.eventBus
 }
 
-// Stop 停止运行时
-func (m *RuntimeManager) Stop() {
-	m.eventBus.Stop()
+// ActiveTargetIPs 返回内存中所有正在运行任务的目标 device_ip 集合，用于消除异步落库窗口期的冲突漏检。
+func (m *RuntimeManager) ActiveTargetIPs() map[string]struct{} {
+	result := make(map[string]struct{})
+	if m == nil {
+		return result
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, targets := range m.activeTargets {
+		for ip := range targets {
+			result[ip] = struct{}{}
+		}
+	}
+	return result
+}
 
+func collectPlanTargetIPs(plan *ExecutionPlan) map[string]struct{} {
+	targets := make(map[string]struct{})
+	if plan == nil {
+		return targets
+	}
+	for _, stage := range plan.Stages {
+		for _, unit := range stage.Units {
+			if unit.Target.Type == "device_ip" && strings.TrimSpace(unit.Target.Key) != "" {
+				targets[strings.TrimSpace(unit.Target.Key)] = struct{}{}
+			}
+		}
+	}
+	return targets
+}
+
+// Stop 停止运行时（先置 stopping 并取消/收尾活跃运行，最后停止事件总线确保终态事件可送达）。
+func (m *RuntimeManager) Stop() {
 	// C-003 修复：使用写锁设置 stopping 标志并收集 runIDs，避免窗口期
 	m.mu.Lock()
 	m.stopping = true
@@ -225,6 +256,8 @@ func (m *RuntimeManager) Stop() {
 	for _, runID := range runIDs {
 		m.finalizeRunResources(runID, nil)
 	}
+
+	m.eventBus.Stop()
 }
 
 // CreateRun 创建新的运行实例
@@ -311,6 +344,7 @@ func (m *RuntimeManager) Execute(ctx context.Context, plan *ExecutionPlan, def *
 		}
 		m.logStores[run.ID] = store
 		m.runningRuns[run.ID] = runtimeCtx
+		m.activeTargets[run.ID] = collectPlanTargetIPs(plan)
 		m.mu.Unlock()
 		goto schedule
 	}
@@ -328,6 +362,7 @@ func (m *RuntimeManager) Execute(ctx context.Context, plan *ExecutionPlan, def *
 		return run, fmt.Errorf("runtime manager is stopping, cannot execute new run")
 	}
 	m.runningRuns[run.ID] = runtimeCtx
+	m.activeTargets[run.ID] = collectPlanTargetIPs(plan)
 	m.mu.Unlock()
 
 schedule:
@@ -372,6 +407,7 @@ func (m *RuntimeManager) finalizeRunResources(runID string, fallbackCtx *default
 	}
 	delete(m.runningRuns, runID)
 	delete(m.logStores, runID)
+	delete(m.activeTargets, runID)
 	m.mu.Unlock()
 
 	if runtimeCtx != nil && runtimeCtx.cancel != nil {
@@ -431,18 +467,26 @@ func (m *RuntimeManager) exportExecutionReportCSV(runID string, snapshot *Execut
 		return "", nil
 	}
 
-	taskNameSafe := report.SanitizeLogName(snapshot.TaskName)
-	if taskNameSafe == "" {
-		taskNameSafe = "task"
+	var outputDir string
+	m.mu.RLock()
+	if store := m.logStores[runID]; store != nil && store.StorageDir() != "" {
+		outputDir = store.StorageDir()
 	}
-	t := time.Now()
-	if snapshot.StartedAt != nil {
-		t = *snapshot.StartedAt
-	}
-	timeStr := t.Format("20060102_150405")
-	dirName := fmt.Sprintf("%s-%s", timeStr, taskNameSafe)
+	m.mu.RUnlock()
 
-	outputDir := filepath.Join(config.GetPathManager().GetStorageRoot(), "execution", dirName)
+	if outputDir == "" {
+		taskNameSafe := report.SanitizeLogName(snapshot.TaskName)
+		if taskNameSafe == "" {
+			taskNameSafe = "task"
+		}
+		t := time.Now()
+		if snapshot.StartedAt != nil {
+			t = *snapshot.StartedAt
+		}
+		timeStr := t.Format("20060102_150405")
+		dirName := fmt.Sprintf("%s-%s", timeStr, taskNameSafe)
+		outputDir = filepath.Join(config.GetPathManager().GetStorageRoot(), "execution", dirName)
+	}
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return "", fmt.Errorf("创建报告目录失败: %v", err)
 	}
