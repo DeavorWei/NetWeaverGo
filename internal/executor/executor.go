@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/config"
@@ -43,6 +44,12 @@ type ExecutorOptions struct {
 	Charset           string                     // 字符集: utf-8 | gbk | gb18030 | big5 | auto
 	ProxyAddr         string                     // 代理服务器地址 (SOCKS5/HTTP 代理，如 "127.0.0.1:1080")
 	ShadowMode        *bool                      // 影子对比模式（Phase 1 只记录）；nil 时按全局设置 matcherShadowMode（默认开启，off 关闭）
+	ErrorMode         string                     // 错误处理模式: pause | skip | abort（为空时保留默认行为）
+}
+
+type streamReadChunk struct {
+	data []byte
+	err  error
 }
 
 // DeviceExecutor 封装特定设备的连接数据流及命令步进下发生命周期
@@ -71,8 +78,18 @@ type DeviceExecutor struct {
 	deviceProfile *config.DeviceProfile
 	preCommands   []string // 前置命令序列（跳板跳转等）
 	charset       string   // 字符集编码
-	proxyAddr     string   // 代理服务器地址
-	shadowMode    bool     // 影子对比是否启用（用于汇总差异率输出）
+	proxyAddr     string // 代理服务器地址
+	shadowMode    bool   // 影子对比是否启用（用于汇总差异率输出）
+	errorMode     string // 错误处理模式: pause | skip | abort
+
+	// 连接级单一读取泵状态（消除同一连接多次 ExecuteCommandSync 时的幽灵读协程与字节窃取）
+	readPumpMu            sync.Mutex
+	readPumpConn          connutil.DeviceConnection
+	readCh                chan streamReadChunk
+	readPumpCancel        context.CancelFunc
+	sessionReady          bool
+	lastPromptFingerprint string
+	lastView              matcher.View
 
 	// vendor 设备厂商（来自 ExecutorOptions，作为视图反解 vendor 的兜底来源）
 	vendor string
@@ -165,6 +182,7 @@ func NewDeviceExecutor(ip string, port int, user, pass string, opts ExecutorOpti
 		charset:           charset,
 		proxyAddr:         strings.TrimSpace(opts.ProxyAddr),
 		shadowMode:        shadowEnabled,
+		errorMode:         strings.ToLower(strings.TrimSpace(opts.ErrorMode)),
 		replayer:          terminal.NewReplayer(terminalWidth),
 		commandCache:      DefaultCommandCache(),
 	}
@@ -204,6 +222,7 @@ func (e *DeviceExecutor) Connect(ctx context.Context, timeout time.Duration) err
 		Timeout:   timeout,
 		ProxyAddr: e.proxyAddr,
 		Charset:   e.charset,
+		RawSink:   e.rawSink(),
 	}
 
 	// SSH 协议需要额外配置
@@ -269,10 +288,94 @@ func (e *DeviceExecutor) logShadowMetrics() {
 		metrics.TotalEvaluations, metrics.Discrepancies, metrics.DiscrepancyRate*100)
 }
 
+// ensureReadPump 为当前连接启动且仅启动一个常驻读取协程，避免多次 ExecuteCommandSync 并发抢读。
+func (e *DeviceExecutor) ensureReadPump(conn connutil.DeviceConnection) <-chan streamReadChunk {
+	if e == nil || conn == nil {
+		return nil
+	}
+	e.readPumpMu.Lock()
+	defer e.readPumpMu.Unlock()
+
+	if e.readCh != nil && e.readPumpConn == conn {
+		return e.readCh
+	}
+	if e.readPumpCancel != nil {
+		e.readPumpCancel()
+		e.readPumpCancel = nil
+	}
+
+	bufferSize := config.DefaultBufferSize
+	if manager := config.GetRuntimeManagerIfInitialized(); manager != nil {
+		if size := manager.GetBufferSize(); size > 0 {
+			bufferSize = size
+		}
+	}
+
+	pumpCtx, pumpCancel := context.WithCancel(context.Background())
+	readCh := make(chan streamReadChunk, 16)
+	e.readPumpConn = conn
+	e.readCh = readCh
+	e.readPumpCancel = pumpCancel
+
+	go func() {
+		defer close(readCh)
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Warn("Executor", e.IP, "读取泵协程 panic 已恢复: %v", r)
+			}
+		}()
+
+		buf := make([]byte, bufferSize)
+		for {
+			select {
+			case <-pumpCtx.Done():
+				return
+			default:
+			}
+			n, err := conn.Read(buf)
+			var data []byte
+			if n > 0 {
+				data = make([]byte, n)
+				copy(data, buf[:n])
+			}
+			select {
+			case readCh <- streamReadChunk{data: data, err: err}:
+			case <-pumpCtx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	return readCh
+}
+
+func (e *DeviceExecutor) stopReadPump() {
+	if e == nil {
+		return
+	}
+	e.readPumpMu.Lock()
+	cancel := e.readPumpCancel
+	e.readPumpCancel = nil
+	e.readPumpConn = nil
+	e.readCh = nil
+	e.sessionReady = false
+	e.readPumpMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // Close 断开所有的流和连接
 func (e *DeviceExecutor) Close() {
 	// P0-4：关闭前输出影子对比差异率汇总
 	e.logShadowMetrics()
+
+	// 先取消连接级读取泵，避免关闭连接后继续阻塞投递
+	e.stopReadPump()
 
 	// 优先通过统一连接接口关闭
 	if e.conn != nil {

@@ -28,7 +28,7 @@ func (e *StreamEngine) executeSessionEffect(ctx context.Context, effect SessionE
 		return e.handleAnswerConfirm(act)
 
 	case ActRequestConfirmDecision:
-		return e.handleRequestConfirmDecision(ctx, act)
+		return e.handleRequestConfirmDecision(ctx, act, currentTimeout, timer)
 
 	case ActSendWarmup:
 		return e.handleSendWarmup()
@@ -67,45 +67,53 @@ func (e *StreamEngine) handleSendCommand(ctx context.Context, act ActSendCommand
 		return err
 	}
 
-	// 命令缓存读路径检查
+	e.consecutiveTimeouts = 0
+	isReadOnly := IsReadOnlyCommand(act.Command)
+
+	// 命令缓存读路径检查（仅允许只读查询命令命中缓存）
 	useCache := false
 	if settings := config.GetGlobalSettings(); settings != nil && settings.CommandCacheEnabled {
 		useCache = true
 	}
 	if useCache && e.executor != nil && e.executor.commandCache != nil {
-		cacheKey := e.currentCacheKey(act.Command)
-		if cachedResult, found := e.executor.commandCache.Get(cacheKey); found && cachedResult != nil {
-			logger.Info("StreamEngine", "-", ">>> [命中文档/命令缓存]: %s (复用回显跳过物理下发)", act.Command)
-			// 写入详细日志标记
-			if e.executor != nil {
-				_ = e.executor.writeDetailCommand(act.Command + " (cached)")
-				if len(cachedResult.NormalizedLines) > 0 && e.executor.logSession != nil {
-					_ = e.executor.logSession.Detail.WriteNormalizedLines(cachedResult.NormalizedLines)
+		if !isReadOnly {
+			// 下发非只读命令（配置/视图切换/保存）前清空缓存，防止后续查询读取过期回显
+			e.executor.commandCache.Clear()
+		} else {
+			cacheKey := e.currentCacheKey(act.Command)
+			if cachedResult, found := e.executor.commandCache.Get(cacheKey); found && cachedResult != nil {
+				logger.Info("StreamEngine", "-", ">>> [命中文档/命令缓存]: %s (复用回显跳过物理下发)", act.Command)
+				// 写入详细日志标记
+				if e.executor != nil {
+					_ = e.executor.writeDetailCommand(act.Command + " (cached)")
+					if len(cachedResult.NormalizedLines) > 0 && e.executor.logSession != nil {
+						_ = e.executor.logSession.Detail.WriteNormalizedLines(cachedResult.NormalizedLines)
+					}
 				}
+				// 填充当前命令上下文
+				if current := e.adapter.newContext.Current; current != nil {
+					current.RawBuffer = []byte(cachedResult.RawText)
+					current.NormalizedLines = cachedResult.NormalizedLines
+					current.Truncated = cachedResult.Truncated
+					current.Cached = true
+					current.PromptMatched = true
+					current.MarkCompleted()
+				}
+				// 广播事件
+				e.emitExecutionEvent(ExecutionEvent{
+					Type:      EventCmdStart,
+					Kind:      RecordCommandDispatched,
+					Command:   act.Command,
+					Index:     act.Index,
+					Timestamp: time.Now(),
+				})
+				// 注入完成事件推进状态机完成并调度下一条
+				batch := e.adapter.ReduceEventBatch(EvCommandPromptSeen{Prompt: "cache-hit"})
+				return e.executeBatch(ctx, batch, currentTimeout, defaultTimeout, timer)
 			}
-			// 填充当前命令上下文
-			if current := e.adapter.newContext.Current; current != nil {
-				current.RawBuffer = []byte(cachedResult.RawText)
-				current.NormalizedLines = cachedResult.NormalizedLines
-				current.Truncated = cachedResult.Truncated
-				current.Cached = true
-				current.PromptMatched = true
-				current.MarkCompleted()
-			}
-			// 广播事件
-			e.emitExecutionEvent(ExecutionEvent{
-				Type:      EventCmdStart,
-				Kind:      RecordCommandDispatched,
-				Command:   act.Command,
-				Index:     act.Index,
-				Timestamp: time.Now(),
-			})
-			// 注入完成事件推进状态机完成并调度下一条
-			batch := e.adapter.ReduceEventBatch(EvCommandPromptSeen{Prompt: "cache-hit"})
-			return e.executeBatch(ctx, batch, currentTimeout, defaultTimeout, timer)
+			// 缓存开启但未命中（不重复统计未启用缓存的场景）
+			metrics.Default.Inc(e.runID(), "cache.miss", 1)
 		}
-		// 缓存开启但未命中（不重复统计未启用缓存的场景）
-		metrics.Default.Inc(e.runID(), "cache.miss", 1)
 	}
 
 	// 发送命令
@@ -278,12 +286,12 @@ func (e *StreamEngine) handleEmitCommandDone(act ActEmitCommandDone) {
 		Timestamp:    time.Now(),
 	})
 
-	// 若开启命令缓存且执行成功，写入缓存以供后续命令或任务复用
+	// 若开启命令缓存、为只读查询命令且执行成功，写入缓存以供后续复用
 	cacheEnabled := false
 	if settings := config.GetGlobalSettings(); settings != nil && settings.CommandCacheEnabled {
 		cacheEnabled = true
 	}
-	if cacheEnabled && act.Success && e.executor != nil && e.executor.commandCache != nil {
+	if cacheEnabled && act.Success && IsReadOnlyCommand(act.Command) && e.executor != nil && e.executor.commandCache != nil {
 		results := e.adapter.Results()
 		if len(results) > 0 {
 			lastResult := results[len(results)-1]

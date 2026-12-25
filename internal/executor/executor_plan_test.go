@@ -938,3 +938,229 @@ func TestProcessResultsWithKeys_StrictOneToOne(t *testing.T) {
 		}
 	})
 }
+
+func TestDeviceExecutor_ExecuteCommandSync_ReuseConnectionAndSingleInit(t *testing.T) {
+	serverConn, clientConn := makePipeConnPair()
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	// 模拟真实设备会话：连接后先吐出 <SW1>，收到预热空行吐出 <SW1>，收到 init 与业务命令依次响应
+	go func() {
+		_, _ = serverConn.Write([]byte("<SW1>"))
+		buf := make([]byte, 1024)
+		var pending string
+		for {
+			n, err := serverConn.Read(buf)
+			if n > 0 {
+				pending += string(buf[:n])
+				for {
+					idx := strings.Index(pending, "\n")
+					if idx < 0 {
+						break
+					}
+					line := strings.TrimSpace(pending[:idx])
+					pending = pending[idx+1:]
+					switch line {
+					case "":
+						_, _ = serverConn.Write([]byte("\r\n<SW1>"))
+					case "screen-length 0 temporary":
+						_, _ = serverConn.Write([]byte("screen-length 0 temporary\r\nInfo: ok\r\n<SW1>"))
+					case "cmd1":
+						_, _ = serverConn.Write([]byte("cmd1\r\nout1\r\n<SW1>"))
+					case "cmd2":
+						_, _ = serverConn.Write([]byte("cmd2\r\nout2\r\n<SW1>"))
+					case "cmd3":
+						_, _ = serverConn.Write([]byte("cmd3\r\nout3\r\n<SW1>"))
+					default:
+						_, _ = serverConn.Write([]byte(line + "\r\n<SW1>"))
+					}
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	e := NewDeviceExecutor("10.0.0.1", 22, "admin", "pass", ExecutorOptions{
+		Vendor: "huawei",
+		DeviceProfile: &config.DeviceProfile{
+			Vendor: "huawei",
+			Init: config.InitConfig{
+				DisablePagerCommands: []string{"screen-length 0 temporary"},
+			},
+		},
+	})
+	e.conn = clientConn
+	defer e.Close()
+
+	out1, err := e.ExecuteCommandSync(context.Background(), "cmd1", 2*time.Second)
+	if err != nil || !strings.Contains(out1, "out1") {
+		t.Fatalf("第1次 ExecuteCommandSync 失败: out=%q err=%v", out1, err)
+	}
+	out2, err := e.ExecuteCommandSync(context.Background(), "cmd2", 2*time.Second)
+	if err != nil || !strings.Contains(out2, "out2") {
+		t.Fatalf("第2次 ExecuteCommandSync 失败: out=%q err=%v", out2, err)
+	}
+	out3, err := e.ExecuteCommandSync(context.Background(), "cmd3", 2*time.Second)
+	if err != nil || !strings.Contains(out3, "out3") {
+		t.Fatalf("第3次 ExecuteCommandSync 失败: out=%q err=%v", out3, err)
+	}
+}
+
+func TestDeviceExecutor_ExecuteCommandSync_ReturnsErrorOnCommandFailure(t *testing.T) {
+	reader := &scriptReader{
+		chunks: []string{
+			"<SW1>",
+			"\r\n<SW1>",
+			"badcmd\r\nError: Unrecognized command found at '^' position.\r\n<SW1>",
+		},
+	}
+	writer := &writeBuffer{}
+	e := NewDeviceExecutor("10.0.0.1", 22, "admin", "pass", ExecutorOptions{Vendor: "huawei"})
+	e.conn = &mockDeviceConnection{reader: reader, writer: writer}
+	defer e.Close()
+
+	raw, err := e.ExecuteCommandSync(context.Background(), "badcmd", 2*time.Second)
+	if err == nil {
+		t.Fatalf("命令报错时 ExecuteCommandSync 应返回非 nil error，实际 raw=%q err=nil", raw)
+	}
+	if !strings.Contains(raw, "Unrecognized command") {
+		t.Fatalf("错误时仍应保留 RawText，实际 raw=%q", raw)
+	}
+}
+
+func TestExecuteInternal_EventCallbackOffsetsInitCommands(t *testing.T) {
+	reader := &scriptReader{
+		chunks: []string{
+			"<SW>",
+			"\r\n<SW>",
+			"screen-length 0 temporary\r\nInfo: ok\r\n<SW>",
+			"display version\r\nVRP\r\n<SW>",
+			"display clock\r\n2026-12-25\r\n<SW>",
+		},
+	}
+	writer := &writeBuffer{}
+	e := NewDeviceExecutor("10.0.0.1", 22, "admin", "pass", ExecutorOptions{
+		Vendor: "huawei",
+		DeviceProfile: &config.DeviceProfile{
+			Vendor: "huawei",
+			Init: config.InitConfig{
+				DisablePagerCommands: []string{"screen-length 0 temporary"},
+			},
+		},
+	})
+	e.conn = &mockDeviceConnection{reader: reader, writer: writer}
+	defer e.Close()
+
+	var events []ExecutionEvent
+	plan := ExecutionPlan{
+		Name: "offset-test",
+		Commands: []PlannedCommand{
+			{Key: "version", Command: "display version", Timeout: 2 * time.Second},
+			{Key: "clock", Command: "display clock", Timeout: 2 * time.Second},
+		},
+		ContinueOnCmdError: true,
+	}
+
+	_, err := e.ExecutePlanWithEvents(context.Background(), plan, func(ev ExecutionEvent) {
+		events = append(events, ev)
+	})
+	if err != nil {
+		t.Fatalf("ExecutePlanWithEvents 不应失败: %v", err)
+	}
+
+	var bizDispatched []int
+	for _, ev := range events {
+		if ev.TotalCommands != 2 {
+			t.Errorf("业务事件 TotalCommands 应为 2，实际 %d (event=%+v)", ev.TotalCommands, ev)
+		}
+		if ev.Kind == RecordCommandDispatched {
+			if strings.Contains(ev.Command, "screen-length") {
+				t.Fatalf("初始化命令不应泄漏到业务事件回调: %+v", ev)
+			}
+			bizDispatched = append(bizDispatched, ev.Index)
+		}
+	}
+	if len(bizDispatched) != 2 || bizDispatched[0] != 0 || bizDispatched[1] != 1 {
+		t.Fatalf("业务命令事件索引应从 0..1 对齐，实际=%v", bizDispatched)
+	}
+}
+
+type pipeDeviceConn struct {
+	r  *mockPipeEnd
+	w  *mockPipeEnd
+	cl func() error
+}
+
+type mockPipeEnd struct {
+	ch     chan []byte
+	closed chan struct{}
+	buf    []byte
+}
+
+func newPipePair() (*pipeDeviceConn, *pipeDeviceConn) {
+	aToB := &mockPipeEnd{ch: make(chan []byte, 64), closed: make(chan struct{})}
+	bToA := &mockPipeEnd{ch: make(chan []byte, 64), closed: make(chan struct{})}
+	var closeOnce syncPipeCloser
+	closeAll := func() error {
+		closeOnce.close(aToB, bToA)
+		return nil
+	}
+	return &pipeDeviceConn{r: bToA, w: aToB, cl: closeAll},
+		&pipeDeviceConn{r: aToB, w: bToA, cl: closeAll}
+}
+
+type syncPipeCloser struct {
+	closed bool
+}
+
+func (s *syncPipeCloser) close(ends ...*mockPipeEnd) {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	for _, end := range ends {
+		close(end.closed)
+	}
+}
+
+func (p *pipeDeviceConn) Read(b []byte) (int, error) {
+	if len(p.r.buf) > 0 {
+		n := copy(b, p.r.buf)
+		p.r.buf = p.r.buf[n:]
+		return n, nil
+	}
+	select {
+	case data := <-p.r.ch:
+		n := copy(b, data)
+		if n < len(data) {
+			p.r.buf = append([]byte(nil), data[n:]...)
+		}
+		return n, nil
+	case <-p.r.closed:
+		return 0, errors.New("closed")
+	}
+}
+
+func (p *pipeDeviceConn) Write(b []byte) (int, error) {
+	cp := append([]byte(nil), b...)
+	select {
+	case p.w.ch <- cp:
+		return len(b), nil
+	case <-p.w.closed:
+		return 0, errors.New("closed")
+	}
+}
+
+func (p *pipeDeviceConn) Close() error                       { return p.cl() }
+func (p *pipeDeviceConn) SendCommand(cmd string) (string, error) { _, err := p.Write([]byte(cmd + "\n")); return "", err }
+func (p *pipeDeviceConn) SendRawBytes(data []byte) error     { _, err := p.Write(data); return err }
+func (p *pipeDeviceConn) SetReadDeadline(t time.Time) error  { return nil }
+func (p *pipeDeviceConn) CancelRead()                        {}
+func (p *pipeDeviceConn) IsClosed() bool                     { return false }
+func (p *pipeDeviceConn) RemoteAddr() string                 { return "pipe:22" }
+
+func makePipeConnPair() (*pipeDeviceConn, *pipeDeviceConn) {
+	return newPipePair()
+}

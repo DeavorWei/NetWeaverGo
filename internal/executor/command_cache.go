@@ -1,8 +1,49 @@
 package executor
 
 import (
+	"strings"
 	"sync"
 )
+
+// IsReadOnlyCommand 判断命令是否为可安全缓存的只读查询命令。
+// 仅白名单放行常见查询命令前缀，并排除包含输出重定向写入的命令。
+func IsReadOnlyCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	// 排除重定向写入或持久化管道指令
+	if strings.Contains(lower, ">") ||
+		strings.Contains(lower, "| save") ||
+		strings.Contains(lower, "| redirect") ||
+		strings.Contains(lower, "| tee") {
+		return false
+	}
+	// 精确无参只读命令
+	switch lower {
+	case "pwd", "dir", "ls", "whoami", "hostname":
+		return true
+	}
+	// 白名单前缀（必须带空格分隔，防止误匹配 displayx 等非预期命令）
+	prefixes := []string{
+		"display ",
+		"disp ",
+		"show ",
+		"sh ",
+		"dir ",
+		"more ",
+		"ping ",
+		"tracert ",
+		"traceroute ",
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
+}
 
 const (
 	// DefaultMaxCacheEntries 默认单设备缓存条目上限

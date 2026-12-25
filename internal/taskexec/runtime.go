@@ -163,6 +163,21 @@ func NewRuntimeManager(repo Repository, eventBus *EventBus, snapshotHub *Snapsho
 	if repo != nil && eventBus != nil {
 		eventBus.Subscribe(NewTaskEventRepositoryProjector(repo))
 	}
+	if eventBus != nil {
+		GetGlobalSuspendManager().SetOnRegister(func(req *SuspendRequest) {
+			if req == nil || req.RunID == "" {
+				return
+			}
+			evt := NewTaskEvent(req.RunID, EventTypeUnitProgress, fmt.Sprintf("设备 %s 挂起等待人工审批: %s", req.DeviceIP, req.Prompt)).
+				WithLevel(EventLevelWarn).
+				WithPayload("suspended", true).
+				WithPayload("requestId", req.ID).
+				WithPayload("deviceIp", req.DeviceIP).
+				WithPayload("prompt", req.Prompt).
+				WithPayload("command", req.Command)
+			eventBus.Emit(evt)
+		})
+	}
 	return manager
 }
 

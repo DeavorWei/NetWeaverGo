@@ -10,6 +10,9 @@ import (
 // MaxRawBufferSize 单条命令原始回显内存缓冲区上限 (8MB)，超限截断并打标保全系统内存
 const MaxRawBufferSize = 8 * 1024 * 1024
 
+// MaxConfirmCount 单条命令最多允许响应的交互确认轮次（支持 save 等多轮确认，防死循环）
+const MaxConfirmCount = 5
+
 // CommandContext 每条命令执行过程的独立上下文
 type CommandContext struct {
 	// Index 命令在队列中的索引
@@ -40,8 +43,10 @@ type CommandContext struct {
 	NormalizedLines []string
 	normalizedBytes int
 
-	// ConfirmHandled 标记当前命令是否已处理过交互确认提示，防止重复回复
-	ConfirmHandled bool
+	// LastConfirmPrompt / ConfirmCount 记录最近一次已处理的交互确认提示及次数，
+	// 既防止同一提示重复回复，又支持 save 等多轮不同确认提示。
+	LastConfirmPrompt string
+	ConfirmCount      int
 
 	// Cached 标记当前命令结果是否命中缓存
 	Cached bool

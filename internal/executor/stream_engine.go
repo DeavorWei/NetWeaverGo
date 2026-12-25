@@ -11,7 +11,6 @@ import (
 	"github.com/NetWeaverGo/core/internal/connutil"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/matcher"
-	"github.com/NetWeaverGo/core/internal/sshutil"
 	"github.com/NetWeaverGo/core/internal/terminal"
 )
 
@@ -48,9 +47,10 @@ type StreamEngine struct {
 	suspendHandler SuspendHandler
 
 	// eventCallback 执行事件回调（命令开始/完成）
-	eventCallback      func(event ExecutionEvent)
-	sessionSeq         uint64
-	savedConfirmPolicy string // 风险命令临时收紧前保存的原交互确认策略
+	eventCallback       func(event ExecutionEvent)
+	sessionSeq          uint64
+	savedConfirmPolicy  string // 风险命令临时收紧前保存的原交互确认策略
+	consecutiveTimeouts int    // 连续超时计数，防止 skip 策略无限续等死循环
 }
 
 // currentCacheKey 组装命令缓存键：视图 + 命令。
@@ -142,12 +142,8 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 		}
 	}
 
-	buf := make([]byte, bufferSize)
-	var outReader io.Reader = e.conn // DeviceConnection 实现了 io.Reader
-	if e.executor != nil && e.executor.charset != "" && !strings.EqualFold(e.executor.charset, "utf-8") {
-		outReader = sshutil.NewCharsetReader(outReader, e.executor.charset)
-		logger.Debug("StreamEngine", "-", "启用字符集转码 Reader: %s", e.executor.charset)
-	}
+	// 字符集转码已统一收口在底层协议客户端（SSH/Telnet），此处不再重复包装，防止 GBK/Big5 双重转码乱码
+	outReader := io.Reader(e.conn)
 
 	// 丢弃并记录 stderr（SSH 有独立 stderr，Telnet 没有）
 	// 通过类型断言检查是否支持 stderr
@@ -189,47 +185,61 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 	timer := time.NewTimer(currentTimeout)
 	defer timer.Stop()
 
-	// 读取结果通道
-	// 关键修复：readResult 携带数据副本，避免共享缓冲区竞态条件
-	type readResult struct {
-		data []byte // 存储读取数据的副本
-		err  error
-	}
-	readCh := make(chan readResult, 1)
-
-	// 后台读取协程
-	go func() {
-		defer close(readCh)
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Warn("StreamEngine", "-", "读取协程 panic 已恢复: %v", r)
+	// 若会话已预初始化（同一连接复用执行后续命令），立即触发发送首条命令，避免死等初始 Prompt
+	if e.adapter.NewState() == NewStateReady {
+		effects := e.adapter.reducer.trySendCommand()
+		e.adapter.newState = e.adapter.reducer.State()
+		e.adapter.newContext = e.adapter.reducer.Context()
+		if len(effects) > 0 {
+			if err := e.executeBatch(runCtx, NewTransitionBatch(effects...), &currentTimeout, defaultTimeout, timer); err != nil {
+				e.adapter.MarkFailed(err.Error())
+				return e.adapter.Results(), err
 			}
-		}()
-
-		for {
-			select {
-			case <-runCtx.Done():
-				return
-			default:
-			}
-			n, err := outReader.Read(buf)
-			// 关键修复：立即复制数据，避免竞态条件
-			// 主线程稍后取数据时，buf 可能已被下一次读取覆盖
-			var data []byte
-			if n > 0 {
-				data = make([]byte, n)
-				copy(data, buf[:n])
-			}
-			select {
-			case readCh <- readResult{data: data, err: err}:
-			case <-runCtx.Done():
-				return
-			}
-			if err != nil {
-				return
+			if e.adapter.NewState() == NewStateCompleted {
+				return e.adapter.Results(), nil
 			}
 		}
-	}()
+	}
+
+	// 读取结果通道：复用 DeviceExecutor 的连接级单一读取泵，彻底避免多调 ExecuteCommandSync 时幽灵读协程抢字节
+	var readCh <-chan streamReadChunk
+	if e.executor != nil && e.conn != nil && e.conn == e.executor.conn {
+		readCh = e.executor.ensureReadPump(e.conn)
+	} else {
+		localCh := make(chan streamReadChunk, 1)
+		buf := make([]byte, bufferSize)
+		go func() {
+			defer close(localCh)
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Warn("StreamEngine", "-", "读取协程 panic 已恢复: %v", r)
+				}
+			}()
+
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				default:
+				}
+				n, err := outReader.Read(buf)
+				var data []byte
+				if n > 0 {
+					data = make([]byte, n)
+					copy(data, buf[:n])
+				}
+				select {
+				case localCh <- streamReadChunk{data: data, err: err}:
+				case <-runCtx.Done():
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		readCh = localCh
+	}
 
 	// 主事件循环
 	for {
@@ -267,7 +277,8 @@ func (e *StreamEngine) Run(ctx context.Context, mode RunMode, defaultTimeout tim
 			data, err := res.data, res.err
 
 			if len(data) > 0 {
-				// 接收到数据，重置计时器
+				// 接收到数据，清零连续超时计数并重置计时器
+				e.consecutiveTimeouts = 0
 				if !timer.Stop() {
 					select {
 					case <-timer.C:

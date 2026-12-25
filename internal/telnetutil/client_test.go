@@ -2,9 +2,15 @@ package telnetutil
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"net"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // mockConn 实现 net.Conn 接口，用于测试。
@@ -375,5 +381,242 @@ func TestClient_IsClosed(t *testing.T) {
 	c.closed.Store(true)
 	if !c.IsClosed() {
 		t.Error("标记为关闭后应返回 true")
+	}
+}
+
+// ============================================================================
+// 端到端 Telnet 客户端回归测试（Stage 2）
+// ============================================================================
+
+func startMockTelnetServer(t *testing.T, handler func(conn net.Conn)) (string, int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		handler(conn)
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	return host, port
+}
+
+func readUntilContains(conn net.Conn, target string, timeout time.Duration) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	buf := make([]byte, 256)
+	var acc string
+	for {
+		n, err := conn.Read(buf)
+		if n > 0 {
+			acc += string(buf[:n])
+			if strings.Contains(acc, target) {
+				return true
+			}
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+func TestTelnetClient_NegotiatePreservesLoginPromptAndFast(t *testing.T) {
+	host, port := startMockTelnetServer(t, func(conn net.Conn) {
+		buf := make([]byte, 256)
+		_, _ = conn.Read(buf) // 读取客户端初始协商
+		// 紧接着协商包立即发送 Username:（旧逻辑会吞掉该提示并硬等 5s）
+		_, _ = conn.Write([]byte{IAC, WILL, OPT_ECHO})
+		_, _ = conn.Write([]byte("Welcome\r\nUsername:"))
+
+		if !readUntilContains(conn, "admin", 2*time.Second) {
+			return
+		}
+		_, _ = conn.Write([]byte("Password:"))
+		if !readUntilContains(conn, "secret", 2*time.Second) {
+			return
+		}
+		_, _ = conn.Write([]byte("\r\n<SW1>"))
+		// 保持连接打开等待读取
+		time.Sleep(500 * time.Millisecond)
+	})
+
+	start := time.Now()
+	client, err := NewClient(context.Background(), Config{
+		IP:       host,
+		Port:     port,
+		Username: "admin",
+		Password: "secret",
+		Timeout:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Telnet 连接认证失败: %v", err)
+	}
+	defer client.Close()
+
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("协商+认证不应硬等 5s，实际耗时: %v", elapsed)
+	}
+
+	// 认证后初始提示符 <SW1> 应立即可读
+	out := make([]byte, 64)
+	_ = client.SetReadDeadline(time.Now().Add(time.Second))
+	n, err := client.Read(out)
+	if err != nil {
+		t.Fatalf("读取初始提示符失败: %v", err)
+	}
+	if !strings.Contains(string(out[:n]), "<SW1>") {
+		t.Fatalf("期望读到初始提示符 <SW1>，实际: %q", string(out[:n]))
+	}
+}
+
+func TestTelnetClient_ReadLoopsOnPureIAC(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	client := newClientFromConn(c1, Config{IP: "127.0.0.1", Port: 23})
+	go func() {
+		// 先发送纯 IAC 控制包，再发送真实文本
+		_, _ = c2.Write([]byte{IAC, NOP, IAC, GA})
+		time.Sleep(20 * time.Millisecond)
+		_, _ = c2.Write([]byte("OK"))
+	}()
+
+	buf := make([]byte, 64)
+	n, err := client.Read(buf)
+	if err != nil {
+		t.Fatalf("纯 IAC 控制包不应误报 EOF 或错误: %v", err)
+	}
+	if string(buf[:n]) != "OK" {
+		t.Fatalf("期望读取到 OK，实际: %q", string(buf[:n]))
+	}
+}
+
+func TestTelnetClient_FilterIAC_SplitAcrossReads(t *testing.T) {
+	mock := &mockConn{}
+	c := &Client{
+		optHandler: NewOptionHandler("VT100", 80, 24),
+		conn:       mock,
+	}
+
+	out1 := c.filterIAC([]byte{'A', IAC, WILL})
+	if string(out1) != "A" {
+		t.Fatalf("首片应仅输出 A，实际: %q", string(out1))
+	}
+	out2 := c.filterIAC([]byte{OPT_ECHO, 'B', IAC, SB, OPT_TERMINAL_TYPE})
+	if string(out2) != "B" {
+		t.Fatalf("第二片应输出 B，实际: %q", string(out2))
+	}
+	out3 := c.filterIAC([]byte{TTYPE_SEND, IAC, SE, 'C'})
+	if string(out3) != "C" {
+		t.Fatalf("第三片应输出 C，实际: %q", string(out3))
+	}
+	// 子协商响应应已写回连接
+	if !bytes.Contains(mock.writeBuf.Bytes(), []byte{IAC, SB, OPT_TERMINAL_TYPE, TTYPE_IS}) {
+		t.Fatalf("期望自动回复 TERMINAL_TYPE 子协商，实际写入: %v", mock.writeBuf.Bytes())
+	}
+}
+
+func TestTelnetClient_PasswordOnlyVTYAndAuthFailure(t *testing.T) {
+	t.Run("password only success", func(t *testing.T) {
+		host, port := startMockTelnetServer(t, func(conn net.Conn) {
+			buf := make([]byte, 256)
+			_, _ = conn.Read(buf)
+			_, _ = conn.Write([]byte("Password:"))
+			n, err := conn.Read(buf)
+			if err != nil || !strings.Contains(string(buf[:n]), "vtypass") {
+				return
+			}
+			_, _ = conn.Write([]byte("\r\n[H3C]"))
+			time.Sleep(200 * time.Millisecond)
+		})
+		client, err := NewClient(context.Background(), Config{
+			IP:       host,
+			Port:     port,
+			Password: "vtypass",
+			Timeout:  3 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("纯密码 VTY 认证失败: %v", err)
+		}
+		_ = client.Close()
+	})
+
+	t.Run("auth failure detected immediately", func(t *testing.T) {
+		host, port := startMockTelnetServer(t, func(conn net.Conn) {
+			buf := make([]byte, 256)
+			_, _ = conn.Read(buf)
+			_, _ = conn.Write([]byte("Password:"))
+			_, _ = conn.Read(buf)
+			_, _ = conn.Write([]byte("\r\n% Authentication failed\r\n"))
+			time.Sleep(200 * time.Millisecond)
+		})
+		_, err := NewClient(context.Background(), Config{
+			IP:       host,
+			Port:     port,
+			Password: "wrong",
+			Timeout:  3 * time.Second,
+		})
+		if err == nil || !strings.Contains(err.Error(), "设备拒绝登录") {
+			t.Fatalf("期望立刻识别认证失败，实际: %v", err)
+		}
+	})
+}
+
+func TestTelnetClient_ContextCancelUnblocks(t *testing.T) {
+	host, port := startMockTelnetServer(t, func(conn net.Conn) {
+		buf := make([]byte, 256)
+		_, _ = conn.Read(buf)
+		// 保持静默直到客户端取消
+		time.Sleep(3 * time.Second)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := NewClient(ctx, Config{
+		IP:       host,
+		Port:     port,
+		Username: "admin",
+		Password: "secret",
+		Timeout:  5 * time.Second,
+	})
+	if err == nil {
+		t.Fatal("ctx 取消后应返回错误")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("ctx 取消应立刻解除阻塞，实际耗时: %v", time.Since(start))
+	}
+}
+
+func TestTelnetClient_GBKSingleDecode(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	client := newClientFromConn(c1, Config{IP: "127.0.0.1", Port: 23, Charset: "gbk"})
+	gbkBytes, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("华为交换机"))
+	if err != nil {
+		t.Fatalf("GBK encode failed: %v", err)
+	}
+	go func() {
+		_, _ = c2.Write(gbkBytes)
+		_ = c2.Close()
+	}()
+
+	got, err := io.ReadAll(client)
+	if err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if string(got) != "华为交换机" {
+		t.Fatalf("期望 GBK 单次解码得到 '华为交换机'，实际: %q", string(got))
 	}
 }

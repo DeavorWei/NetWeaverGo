@@ -191,13 +191,14 @@ func (r *SessionReducer) handleConfirmSeen(e EvConfirmSeen) []SessionEffect {
 		return nil
 	}
 
-	// 单命令生命周期去重防重入：同一条命令只处理一次确认应答
-	if r.ctx.Current != nil && r.ctx.Current.ConfirmHandled {
-		logger.Debug("SessionReducer", "-", "[交互确认] 当前命令已处理过确认提示，跳过重复处理: %s", e.Prompt)
-		return nil
-	}
+	// 单命令生命周期去重与轮次上限：相同提示去重，不同提示支持多轮确认（如 save），最多 MaxConfirmCount 次
 	if r.ctx.Current != nil {
-		r.ctx.Current.ConfirmHandled = true
+		if r.ctx.Current.ConfirmCount >= MaxConfirmCount || (r.ctx.Current.LastConfirmPrompt != "" && r.ctx.Current.LastConfirmPrompt == e.Prompt) {
+			logger.Debug("SessionReducer", "-", "[交互确认] 跳过重复或超限确认提示 (count=%d): %s", r.ctx.Current.ConfirmCount, e.Prompt)
+			return nil
+		}
+		r.ctx.Current.LastConfirmPrompt = e.Prompt
+		r.ctx.Current.ConfirmCount++
 	}
 
 	policy := r.ctx.ConfirmPolicy
@@ -383,7 +384,9 @@ func (r *SessionReducer) handleStreamClosed(e EvStreamClosed) []SessionEffect {
 
 // handleCommandPromptSeen 处理命令完成后提示符检测事件
 func (r *SessionReducer) handleCommandPromptSeen(e EvCommandPromptSeen) []SessionEffect {
-	r.ctx.SetCurrentView(matcher.ResolveView(r.ctx.Vendor, e.Prompt))
+	if e.Prompt != "" && e.Prompt != "cache-hit" {
+		r.ctx.SetCurrentView(matcher.ResolveView(r.ctx.Vendor, e.Prompt))
+	}
 
 	if r.state == NewStateRunning {
 		return r.completeCurrentCommand()
@@ -497,6 +500,15 @@ func (r *SessionReducer) processPendingLines() []SessionEffect {
 		if matched, rule := r.matcher.MatchErrorRule(line); matched {
 			if rule.Severity == matcher.SeverityWarning {
 				logger.Warn("SessionReducer", "-", "[告警放行] %s: %s", rule.Name, rule.Message)
+				continue
+			}
+
+			// 与 handleErrorMatched 语义对齐：ContinueOnCmdError=true 时记录失败并继续等待提示符
+			if r.ctx.ContinueOnCmdError {
+				if r.ctx.Current != nil && !r.ctx.Current.HasError() {
+					logger.Warn("SessionReducer", "-", "[错误放行] %s: %s (ContinueOnCmdError=true)", rule.Name, rule.Message)
+					r.ctx.MarkCurrentCommandFailed(fmt.Sprintf("%s: %s", rule.Name, line))
+				}
 				continue
 			}
 

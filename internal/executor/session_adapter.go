@@ -277,6 +277,33 @@ func (a *SessionAdapter) SetVendor(vendor string) {
 	a.reducer.Context().SetVendor(vendor)
 }
 
+// SetPreInitialized 将已初始化完成的会话状态直接置为 Ready，用于同一连接连续下发命令时复用。
+func (a *SessionAdapter) SetPreInitialized(promptFingerprint string, view matcher.View) {
+	if a == nil {
+		return
+	}
+	a.reducer.state = NewStateReady
+	a.newState = NewStateReady
+	a.newContext.InitResidualCleared = true
+	a.reducer.ctx.InitResidualCleared = true
+	if promptFingerprint != "" {
+		a.newContext.PromptFingerprint = promptFingerprint
+		a.reducer.ctx.PromptFingerprint = promptFingerprint
+	}
+	if view != "" {
+		a.newContext.SetCurrentView(view)
+		a.reducer.ctx.SetCurrentView(view)
+	}
+}
+
+// PromptFingerprint 返回当前会话记录的提示符指纹。
+func (a *SessionAdapter) PromptFingerprint() string {
+	if a == nil || a.newContext == nil {
+		return ""
+	}
+	return a.newContext.PromptFingerprint
+}
+
 // CurrentView 获取会话级当前视图（命令缓存键的视图维度）
 func (a *SessionAdapter) CurrentView() matcher.View {
 	if a.newContext != nil {

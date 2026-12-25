@@ -41,10 +41,14 @@ func (e *DeviceExecutor) ExecutePlaybookWithEvents(
 		}
 	}
 
+	continueOnCmdError := true
+	if e.OnSuspend != nil && (e.errorMode == "pause" || e.errorMode == "abort") {
+		continueOnCmdError = false
+	}
 	plan := ExecutionPlan{
 		Name:                  "playbook",
 		Commands:              plannedCmds,
-		ContinueOnCmdError:    true,
+		ContinueOnCmdError:    continueOnCmdError,
 		AbortOnTransportErr:   true,
 		AbortOnCommandTimeout: true,
 		Mode:                  PlanModePlaybook,
@@ -89,10 +93,14 @@ func (e *DeviceExecutor) ExecutePlaybookWithReport(
 		}
 	}
 
+	continueOnCmdError := true
+	if e.OnSuspend != nil && (e.errorMode == "pause" || e.errorMode == "abort") {
+		continueOnCmdError = false
+	}
 	plan := ExecutionPlan{
 		Name:                  "playbook",
 		Commands:              plannedCmds,
-		ContinueOnCmdError:    true,
+		ContinueOnCmdError:    continueOnCmdError,
 		AbortOnTransportErr:   true,
 		AbortOnCommandTimeout: true,
 		Mode:                  PlanModePlaybook,
@@ -132,15 +140,30 @@ func (e *DeviceExecutor) ExecuteCommandSync(ctx context.Context, cmd string, def
 	plan := ExecutionPlan{
 		Name: "single-cmd",
 		Commands: []PlannedCommand{
-			{Key: "cmd", Command: cmd, Timeout: defaultTimeout},
+			{Key: "cmd", Command: cmd, Timeout: defaultTimeout, ContinueOnError: true},
 		},
+		ContinueOnCmdError:    true,
+		AbortOnTransportErr:   true,
+		AbortOnCommandTimeout: true,
 	}
 	report, err := e.ExecutePlan(ctx, plan)
 	if err != nil {
-		return "", err
+		rawText := ""
+		if report != nil && len(report.Results) > 0 && report.Results[0] != nil {
+			rawText = report.Results[0].RawText
+		}
+		return rawText, err
 	}
 	if len(report.Results) > 0 && report.Results[0] != nil {
-		return report.Results[0].RawText, nil
+		res := report.Results[0]
+		if !res.Success {
+			errMsg := strings.TrimSpace(res.ErrorMessage)
+			if errMsg == "" {
+				errMsg = "command execution failed"
+			}
+			return res.RawText, fmt.Errorf("命令 %q 执行失败: %s", cmd, errMsg)
+		}
+		return res.RawText, nil
 	}
 	return "", fmt.Errorf("no result")
 }
@@ -170,8 +193,18 @@ func (e *DeviceExecutor) executeInternal(
 		}
 	}()
 
-	// 方案三：将初始化命令前置到统一命令队列，由同一状态机驱动。
-	unifiedCommands, initCmdCount := e.buildUnifiedPlanCommands(plan.Commands)
+	// 方案三：首次执行时将初始化命令前置到统一命令队列；
+	// 同一连接复用（sessionReady=true）时跳过重复初始化，直接复用已就绪态。
+	var unifiedCommands []PlannedCommand
+	var initCmdCount int
+	reuseSession := e.sessionReady
+	if reuseSession {
+		unifiedCommands = make([]PlannedCommand, len(plan.Commands))
+		copy(unifiedCommands, plan.Commands)
+		initCmdCount = 0
+	} else {
+		unifiedCommands, initCmdCount = e.buildUnifiedPlanCommands(plan.Commands)
+	}
 
 	// 提取命令字符串列表、标识与逐命令超时（统一队列）
 	commandStrings := make([]string, len(unifiedCommands))
@@ -190,7 +223,29 @@ func (e *DeviceExecutor) executeInternal(
 		ptyWidth = e.deviceProfile.PTY.Width
 	}
 	engine := NewStreamEngine(e, e.conn, commandStrings, ptyWidth)
-	engine.SetExecutionEventCallback(eventCallback)
+	if reuseSession {
+		engine.adapter.SetPreInitialized(e.lastPromptFingerprint, e.lastView)
+	}
+
+	// 过滤前置初始化命令的事件并修正业务命令索引偏移，防止 DoneSteps 错位或超限
+	wrappedCallback := eventCallback
+	if eventCallback != nil && initCmdCount > 0 {
+		bizTotal := len(plan.Commands)
+		wrappedCallback = func(ev ExecutionEvent) {
+			if ev.Kind == RecordExecutionCompleted {
+				ev.TotalCommands = bizTotal
+				eventCallback(ev)
+				return
+			}
+			if ev.Index < initCmdCount {
+				return
+			}
+			ev.Index -= initCmdCount
+			ev.TotalCommands = bizTotal
+			eventCallback(ev)
+		}
+	}
+	engine.SetExecutionEventCallback(wrappedCallback)
 
 	// 设置设备厂商（视图反解 vendor 取值顺序：deviceProfile.Vendor → opts.Vendor，方案 B5）
 	vendorForView := ""
@@ -279,6 +334,15 @@ func (e *DeviceExecutor) executeInternal(
 		} else {
 			logger.Debug("Executor", e.IP, "错误被判定为非致命，继续执行: class=%s", errorClass)
 		}
+	}
+
+	// 记录会话就绪态，供同一连接后续 ExecuteCommandSync/ExecutePlan 复用
+	if report.SessionHealthy && engine.adapter.NewState() == NewStateCompleted {
+		e.sessionReady = true
+		e.lastPromptFingerprint = engine.adapter.PromptFingerprint()
+		e.lastView = engine.adapter.CurrentView()
+	} else {
+		e.sessionReady = false
 	}
 
 	// 发送执行完成事件

@@ -36,12 +36,17 @@ type InspectionCollectExecutor struct {
 
 // NewInspectionCollectExecutor 创建巡检采集执行器
 func NewInspectionCollectExecutor(repo repository.DeviceRepository) *InspectionCollectExecutor {
-	settings, _, _ := config.LoadSettings()
 	return &InspectionCollectExecutor{
 		repo:        repo,
 		pathManager: config.GetPathManager(),
-		settings:    settings,
 	}
+}
+
+func (e *InspectionCollectExecutor) effectiveSettings() *models.GlobalSettings {
+	if e != nil && e.settings != nil {
+		return e.settings
+	}
+	return config.GetGlobalSettings()
 }
 
 // Kind 返回支持的阶段类型
@@ -157,16 +162,20 @@ func (e *InspectionCollectExecutor) executeCollectUnit(ctx RuntimeContext, stage
 	scope := LogScope{RunID: taskID, StageID: stageID, UnitID: unit.ID, UnitKey: deviceIP}
 	logSession := ctx.Logger(scope).Session(scope)
 
+	var deviceProfile *config.DeviceProfile
+	if strings.TrimSpace(device.Vendor) != "" {
+		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
+	}
 	exec := executor.NewDeviceExecutor(device.IP, device.Port, device.Username, device.Password,
-		executor.ExecutorOptions{Vendor: device.Vendor, Protocol: device.Protocol, LogSession: logSession, RunID: taskID, Charset: device.Charset})
+		executor.ExecutorOptions{Vendor: device.Vendor, DeviceProfile: deviceProfile, Protocol: device.Protocol, LogSession: logSession, RunID: taskID, Charset: device.Charset})
 	defer exec.Close()
 
 	connTimeout, cmdTimeout := 30*time.Second, unit.Timeout
 	if cmdTimeout <= 0 {
 		cmdTimeout = 60 * time.Second
 	}
-	if e.settings != nil && e.settings.ConnectTimeout != "" {
-		if d, err := time.ParseDuration(e.settings.ConnectTimeout); err == nil {
+	if settings := e.effectiveSettings(); settings != nil && settings.ConnectTimeout != "" {
+		if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 			connTimeout = d
 		}
 	}

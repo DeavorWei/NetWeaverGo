@@ -2,10 +2,12 @@ package taskexec
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/bizcompare"
+	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/executor"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/repository"
@@ -123,11 +125,16 @@ func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, unit *UnitPlan) err
 		if err != nil || device == nil {
 			collectErr = fmt.Errorf("设备未找到: %s", deviceIP)
 		} else {
+			var deviceProfile *config.DeviceProfile
+			if strings.TrimSpace(device.Vendor) != "" {
+				deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
+			}
 			opts := executor.ExecutorOptions{
-				Vendor:   device.Vendor,
-				Protocol: device.Protocol,
-				RunID:    ctx.RunID(),
-				Charset:  device.Charset,
+				Vendor:        device.Vendor,
+				DeviceProfile: deviceProfile,
+				Protocol:      device.Protocol,
+				RunID:         ctx.RunID(),
+				Charset:       device.Charset,
 			}
 			exec := executor.NewDeviceExecutor(
 				device.IP,

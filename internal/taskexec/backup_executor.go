@@ -192,11 +192,16 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	// [step-0] 获取配置文件路径
 	emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeStepStarted, EventLevelInfo, "获取配置路径...")
 
+	var deviceProfile *config.DeviceProfile
+	if strings.TrimSpace(device.Vendor) != "" {
+		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
+	}
 	opts := executor.ExecutorOptions{
-		Vendor:   device.Vendor,
-		Protocol: device.Protocol,
-		RunID:    ctx.RunID(),
-		Charset:  device.Charset,
+		Vendor:        device.Vendor,
+		DeviceProfile: deviceProfile,
+		Protocol:      device.Protocol,
+		RunID:         ctx.RunID(),
+		Charset:       device.Charset,
 	}
 	exec := executor.NewDeviceExecutor(
 		device.IP,

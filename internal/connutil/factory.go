@@ -34,8 +34,9 @@ type ConnectionConfig struct {
 	Password  string        // 密码
 	Protocol  string        // 协议: "ssh" 或 "telnet"
 	Timeout   time.Duration // 连接超时
-	ProxyAddr string        // 代理地址 (SOCKS5/HTTP 代理，如 "127.0.0.1:1080")
-	Charset   string        // 字符集: "" | utf-8 | gbk | gb18030 | big5 | auto（SSH 专用）
+	ProxyAddr string                   // 代理地址 (SOCKS5/HTTP 代理，如 "127.0.0.1:1080")
+	Charset   string                   // 字符集: "" | utf-8 | gbk | gb18030 | big5 | auto
+	RawSink   report.RawTranscriptSink // 原始字节流输出（可选，SSH/Telnet 统一在转码前写入审计日志）
 
 	// SSH 专用配置（仅在 Protocol="ssh" 时生效）
 	SSH *SSHOptions
@@ -105,6 +106,7 @@ func (f *DefaultConnectionFactory) connectSSH(ctx context.Context, cfg Connectio
 		Timeout:   cfg.Timeout,
 		ProxyAddr: cfg.ProxyAddr,
 		Charset:   cfg.Charset,
+		RawSink:   cfg.RawSink,
 	}
 
 	// 应用 SSH 专用选项
@@ -113,7 +115,9 @@ func (f *DefaultConnectionFactory) connectSSH(ctx context.Context, cfg Connectio
 		sshCfg.HostKeyPolicy = cfg.SSH.HostKeyPolicy
 		sshCfg.KnownHostsPath = cfg.SSH.KnownHostsPath
 		sshCfg.PTY = cfg.SSH.PTY
-		sshCfg.RawSink = cfg.SSH.RawSink
+		if cfg.SSH.RawSink != nil {
+			sshCfg.RawSink = cfg.SSH.RawSink
+		}
 	} else {
 		// 使用全局 SSH 主机密钥策略
 		hostKeyPolicy, knownHostsPath := config.ResolveSSHHostKeyPolicy()
@@ -138,12 +142,18 @@ func (f *DefaultConnectionFactory) connectTelnet(ctx context.Context, cfg Connec
 		port = DefaultTelnetPort
 	}
 
+	rawSink := cfg.RawSink
+	if rawSink == nil && cfg.SSH != nil {
+		rawSink = cfg.SSH.RawSink
+	}
 	telnetCfg := telnetutil.Config{
 		IP:       cfg.IP,
 		Port:     port,
 		Username: cfg.Username,
 		Password: cfg.Password,
 		Timeout:  cfg.Timeout,
+		Charset:  cfg.Charset,
+		RawSink:  rawSink,
 	}
 
 	client, err := telnetutil.NewClient(ctx, telnetCfg)

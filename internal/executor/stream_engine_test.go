@@ -540,3 +540,172 @@ func TestStreamEngine_RiskGateRestoresConfirmPolicyOnBypassAndTrust(t *testing.T
 			engine.adapter.ConfirmPolicy(), engine.savedConfirmPolicy)
 	}
 }
+
+func TestStreamEngine_ErrorModeSkipTimeout_DoesNotLoop(t *testing.T) {
+	writer := &writeBuffer{}
+	conn := &mockDeviceConnection{reader: &scriptReader{}, writer: writer}
+	exec := NewDeviceExecutor("10.0.0.1", 22, "admin", "pass", ExecutorOptions{
+		Vendor:    "huawei",
+		ErrorMode: "skip",
+		SuspendHandler: func(ctx context.Context, ip, deviceLog, failedCmd string) ErrorAction {
+			return ActionContinue
+		},
+	})
+	exec.conn = conn
+
+	engine := NewStreamEngine(exec, conn, []string{"display hang"}, 80)
+	engine.SetSuspendHandler(exec.OnSuspend)
+	curTimeout := 50 * time.Millisecond
+	timer := time.NewTimer(curTimeout)
+	defer timer.Stop()
+
+	shouldContinue, err := engine.handleReadTimeout(context.Background(), curTimeout, timer)
+	if shouldContinue || err == nil {
+		t.Fatalf("errorMode=skip 超时后应立即终止防死循环，实际 shouldContinue=%v err=%v", shouldContinue, err)
+	}
+	if !strings.Contains(err.Error(), "skip") {
+		t.Fatalf("错误信息应说明 skip 终止原因，实际: %v", err)
+	}
+}
+
+func TestStreamEngine_ErrorModeAbort_StopsOnDeviceError(t *testing.T) {
+	reader := &scriptReader{
+		chunks: []string{
+			"<SW1>",
+			"\r\n<SW1>",
+			"bad cmd\r\nError: Unrecognized command\r\n<SW1>",
+			"should-not-run\r\nok\r\n<SW1>",
+		},
+	}
+	writer := &writeBuffer{}
+	conn := &mockDeviceConnection{reader: reader, writer: writer}
+
+	exec := NewDeviceExecutor("10.0.0.1", 22, "admin", "pass", ExecutorOptions{
+		Vendor:    "huawei",
+		ErrorMode: "abort",
+		SuspendHandler: func(ctx context.Context, ip, deviceLog, failedCmd string) ErrorAction {
+			return ActionAbort
+		},
+	})
+	exec.conn = conn
+	defer exec.Close()
+
+	_, err := exec.ExecutePlaybookWithReport(context.Background(), []string{"bad cmd", "should-not-run"}, 2*time.Second, nil)
+	if err == nil {
+		t.Fatal("errorMode=abort 遇到设备报错应返回错误并中止")
+	}
+	if strings.Contains(writer.String(), "should-not-run") {
+		t.Fatalf("abort 模式下不应继续下发后续命令，实际发送: %q", writer.String())
+	}
+}
+
+func TestStreamEngine_ConfirmApproval_ResetsTimer(t *testing.T) {
+	writer := &writeBuffer{}
+	conn := &mockDeviceConnection{reader: &scriptReader{}, writer: writer}
+	engine := NewStreamEngine(nil, conn, []string{"save"}, 80)
+	curTimeout := 200 * time.Millisecond
+	// 创建一个已过期的 timer，模拟人工审批耗时超过 cmdTimeout
+	timer := time.NewTimer(1 * time.Millisecond)
+	time.Sleep(15 * time.Millisecond)
+	defer timer.Stop()
+
+	engine.SetSuspendHandler(func(ctx context.Context, ip, deviceLog, failedCmd string) ErrorAction {
+		return ActionContinue
+	})
+
+	err := engine.executeSessionEffect(context.Background(), ActRequestConfirmDecision{
+		Prompt:  "Continue? [Y/N]:",
+		Command: "save",
+	}, &curTimeout, curTimeout, timer)
+	if err != nil {
+		t.Fatalf("确认放行失败: %v", err)
+	}
+	// 确认后计时器应被重置，短时间内不应立刻触发
+	select {
+	case <-timer.C:
+		t.Fatal("确认放行后应重置计时器，不应立刻触发过期超时")
+	case <-time.After(40 * time.Millisecond):
+	}
+}
+
+func TestReducer_MultiRoundDistinctConfirmPrompts(t *testing.T) {
+	m := matcher.NewStreamMatcher()
+	m.SetConfirmPatterns(matcher.DefaultConfirmPatterns)
+
+	reducer := NewSessionReducer([]string{"save"}, m)
+	reducer.ctx.SetConfirmPolicy("auto_yes")
+	reducer.state = NewStateRunning
+	reducer.ctx.AdvanceCommand()
+
+	// 第一轮确认提示
+	b1 := reducer.ReduceBatch(EvConfirmSeen{Prompt: "Continue? [Y/N]:"})
+	if len(b1.Effects) != 1 {
+		t.Fatalf("第一轮确认应产生 1 个动作，实际 %d", len(b1.Effects))
+	}
+	// 相同提示应去重
+	bDup := reducer.ReduceBatch(EvConfirmSeen{Prompt: "Continue? [Y/N]:"})
+	if len(bDup.Effects) != 0 {
+		t.Fatalf("相同提示应去重，实际 %d", len(bDup.Effects))
+	}
+	// 第二轮不同确认提示（如华为 save 输入文件名后再次确认覆盖）应继续响应
+	b2 := reducer.ReduceBatch(EvConfirmSeen{Prompt: "Overwrite the file? [Y/N]:"})
+	if len(b2.Effects) != 1 {
+		t.Fatalf("第二轮不同确认提示应产生 1 个动作，实际 %d", len(b2.Effects))
+	}
+}
+
+func TestStreamEngine_CommandCache_ReadOnlyAndInvalidation(t *testing.T) {
+	if !IsReadOnlyCommand("display version") || !IsReadOnlyCommand("show ip int brief") {
+		t.Fatal("只读查询命令应被判定为可缓存")
+	}
+	if IsReadOnlyCommand("quit") || IsReadOnlyCommand("system-view") || IsReadOnlyCommand("display version > flash:/v.txt") {
+		t.Fatal("写/视图切换/重定向命令绝不应被判定为可缓存")
+	}
+
+	st := *config.GetGlobalSettings()
+	oldCache := st.CommandCacheEnabled
+	st.CommandCacheEnabled = true
+	config.SetGlobalSettings(st)
+	defer func() {
+		st.CommandCacheEnabled = oldCache
+		config.SetGlobalSettings(st)
+	}()
+
+	reader := &scriptReader{
+		chunks: []string{
+			"<SW1>",
+			"\r\n<SW1>",
+			"display version\r\nVersion 1\r\n<SW1>",
+			"system-view\r\n[SW1]",
+			"quit\r\n<SW1>",
+			"display version\r\nVersion 2\r\n<SW1>",
+		},
+	}
+	writer := &writeBuffer{}
+	conn := &mockDeviceConnection{reader: reader, writer: writer}
+	exec := &DeviceExecutor{
+		IP:           "10.0.0.1",
+		vendor:       "huawei",
+		commandCache: DefaultCommandCache(),
+	}
+	engine := NewStreamEngine(exec, conn, []string{"display version", "system-view", "quit", "display version"}, 80)
+	engine.adapter.SetVendor("huawei")
+
+	results, err := engine.RunPlaybook(context.Background(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("执行失败: %v", err)
+	}
+	if len(results) != 4 {
+		t.Fatalf("应有 4 条结果，实际 %d", len(results))
+	}
+	// 执行过写/视图切换命令后缓存应已被清空，第 4 条 display version 必须重新下发而非命中缓存
+	if results[3].Cached {
+		t.Fatalf("经过 system-view/quit 后缓存应已失效，不应命中缓存: %+v", results[3])
+	}
+	if !strings.Contains(results[3].NormalizedText, "Version 2") {
+		t.Fatalf("应读取到最新回显 Version 2，实际: %q", results[3].NormalizedText)
+	}
+	if strings.Count(writer.String(), "display version\n") != 2 {
+		t.Fatalf("display version 应物理下发 2 次，实际写入: %q", writer.String())
+	}
+}

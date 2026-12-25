@@ -23,8 +23,19 @@ type SuspendRequest struct {
 
 // SuspendManager 挂起决策管理器，管理运行中设备的挂起状态与用户审批
 type SuspendManager struct {
-	mu       sync.RWMutex
-	requests map[string]*SuspendRequest
+	mu         sync.RWMutex
+	requests   map[string]*SuspendRequest
+	onRegister func(req *SuspendRequest)
+}
+
+// SetOnRegister 注册挂起请求通知回调，用于将挂起事件实时推送至事件总线与前端。
+func (m *SuspendManager) SetOnRegister(fn func(req *SuspendRequest)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onRegister = fn
+	m.mu.Unlock()
 }
 
 var (
@@ -48,11 +59,16 @@ func (m *SuspendManager) Register(req *SuspendRequest) {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	req.decision = make(chan executor.ErrorAction, 1)
 	m.requests[req.ID] = req
+	onRegister := m.onRegister
+	m.mu.Unlock()
+
 	logger.Info("SuspendManager", req.RunID, "设备 %s 挂起等待决策 [RequestID: %s, Command: %s, Reason: %s]",
 		req.DeviceIP, req.ID, req.Command, req.Prompt)
+	if onRegister != nil {
+		onRegister(req)
+	}
 }
 
 // Resolve 响应挂起请求

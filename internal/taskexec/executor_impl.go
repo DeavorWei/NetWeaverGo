@@ -22,8 +22,14 @@ type DeviceCommandExecutor struct {
 
 // NewDeviceCommandExecutor creates executor
 func NewDeviceCommandExecutor(repo repository.DeviceRepository) *DeviceCommandExecutor {
-	settings, _, _ := config.LoadSettings()
-	return &DeviceCommandExecutor{repo: repo, settings: settings}
+	return &DeviceCommandExecutor{repo: repo}
+}
+
+func (e *DeviceCommandExecutor) effectiveSettings() *models.GlobalSettings {
+	if e != nil && e.settings != nil {
+		return e.settings
+	}
+	return config.GetGlobalSettings()
 }
 
 // Kind returns executor type
@@ -218,9 +224,10 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 
 	// Create device executor options
 	execCtx := ctx.Context()
+	settings := e.effectiveSettings()
 	errorMode := "pause"
-	if e.settings != nil && e.settings.ErrorMode != "" {
-		errorMode = e.settings.ErrorMode
+	if settings != nil && settings.ErrorMode != "" {
+		errorMode = settings.ErrorMode
 	}
 	var deviceProfile *config.DeviceProfile
 	if strings.TrimSpace(device.Vendor) != "" {
@@ -232,6 +239,7 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 		LogSession:     logSession,
 		Protocol:       device.Protocol,
 		SuspendHandler: BuildDefaultSuspendHandler(ctx.RunID(), errorMode),
+		ErrorMode:      errorMode,
 		RunID:          ctx.RunID(),
 		Charset:        device.Charset,
 	}
@@ -260,8 +268,8 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 		opts.PreCommands = append([]string{jumpCmd}, opts.PreCommands...)
 	} else if strings.EqualFold(device.ConnectMode, "proxy") {
 		proxyAddr := ""
-		if e.settings != nil {
-			proxyAddr = e.settings.ProxyAddress
+		if settings != nil {
+			proxyAddr = settings.ProxyAddress
 		}
 		if proxyAddr == "" && strings.HasPrefix(device.Description, "proxy=") {
 			proxyAddr = strings.TrimPrefix(device.Description, "proxy=")
@@ -285,28 +293,31 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 		}
 	}()
 
-	// Get connection timeout from settings
+	// Get connection & command timeout (unit.Timeout > global settings > defaults)
 	connTimeout := 30 * time.Second
 	cmdTimeout := 60 * time.Second
-	if e.settings != nil {
-		if e.settings.ConnectTimeout != "" {
-			if d, err := time.ParseDuration(e.settings.ConnectTimeout); err == nil {
+	if settings != nil {
+		if settings.ConnectTimeout != "" {
+			if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 				connTimeout = d
 			} else {
 				// H-003 修复：配置解析失败时记录 Warning 日志
 				logger.Warn("TaskExec", ctx.RunID(), "连接超时配置格式错误: %s, 使用默认值 30s, 错误: %v",
-					e.settings.ConnectTimeout, err)
+					settings.ConnectTimeout, err)
 			}
 		}
-		if e.settings.CommandTimeout != "" {
-			if d, err := time.ParseDuration(e.settings.CommandTimeout); err == nil {
+		if settings.CommandTimeout != "" {
+			if d, err := time.ParseDuration(settings.CommandTimeout); err == nil {
 				cmdTimeout = d
 			} else {
 				// H-003 修复：配置解析失败时记录 Warning 日志
 				logger.Warn("TaskExec", ctx.RunID(), "命令超时配置格式错误: %s, 使用默认值 60s, 错误: %v",
-					e.settings.CommandTimeout, err)
+					settings.CommandTimeout, err)
 			}
 		}
+	}
+	if unit.Timeout > 0 {
+		cmdTimeout = unit.Timeout
 	}
 
 	if ctx.IsCancelled() {

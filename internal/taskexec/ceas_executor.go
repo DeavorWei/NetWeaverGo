@@ -29,13 +29,18 @@ type CEASExecutor struct {
 
 // NewCEASExecutor 创建CEAS执行器
 func NewCEASExecutor(repo repository.DeviceRepository, db *gorm.DB) *CEASExecutor {
-	settings, _, _ := config.LoadSettings()
 	return &CEASExecutor{
 		repo:        repo,
 		pathManager: config.GetPathManager(),
 		db:          db,
-		settings:    settings,
 	}
+}
+
+func (e *CEASExecutor) effectiveSettings() *models.GlobalSettings {
+	if e != nil && e.settings != nil {
+		return e.settings
+	}
+	return config.GetGlobalSettings()
 }
 
 // Kind 返回支持的阶段类型
@@ -163,12 +168,17 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 		return fmt.Errorf("device not found: %w", err)
 	}
 
+	var deviceProfile *config.DeviceProfile
+	if strings.TrimSpace(device.Vendor) != "" {
+		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
+	}
 	opts := executor.ExecutorOptions{
-		Vendor:     device.Vendor,
-		Protocol:   device.Protocol,
-		LogSession: logSession,
-		RunID:      ctx.RunID(),
-		Charset:    device.Charset,
+		Vendor:        device.Vendor,
+		DeviceProfile: deviceProfile,
+		Protocol:      device.Protocol,
+		LogSession:    logSession,
+		RunID:         ctx.RunID(),
+		Charset:       device.Charset,
 	}
 	exec := executor.NewDeviceExecutor(
 		device.IP,
@@ -184,8 +194,8 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	if cmdTimeout <= 0 {
 		cmdTimeout = 60 * time.Second
 	}
-	if e.settings != nil && e.settings.ConnectTimeout != "" {
-		if d, err := time.ParseDuration(e.settings.ConnectTimeout); err == nil {
+	if settings := e.effectiveSettings(); settings != nil && settings.ConnectTimeout != "" {
+		if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 			connTimeout = d
 		}
 	}

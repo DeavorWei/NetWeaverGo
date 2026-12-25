@@ -33,14 +33,19 @@ type InspectionCheckExecutor struct {
 
 // NewInspectionCheckExecutor 创建巡检执行器
 func NewInspectionCheckExecutor(repo repository.DeviceRepository, db *gorm.DB, parserProvider parser.ParserProvider) *InspectionCheckExecutor {
-	settings, _, _ := config.LoadSettings()
 	return &InspectionCheckExecutor{
 		repo:           repo,
 		pathManager:    config.GetPathManager(),
 		db:             db,
-		settings:       settings,
 		parserProvider: parserProvider,
 	}
+}
+
+func (e *InspectionCheckExecutor) effectiveSettings() *models.GlobalSettings {
+	if e != nil && e.settings != nil {
+		return e.settings
+	}
+	return config.GetGlobalSettings()
 }
 
 // Kind 返回支持的阶段类型
@@ -404,12 +409,17 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 	}
 
 	// 1. 建立设备连接
+	var deviceProfile *config.DeviceProfile
+	if strings.TrimSpace(device.Vendor) != "" {
+		deviceProfile, _ = config.ResolveProfile(device.Vendor, device.Model, device.Version)
+	}
 	opts := executor.ExecutorOptions{
-		Vendor:     device.Vendor,
-		Protocol:   device.Protocol,
-		LogSession: logSession,
-		RunID:      ctx.RunID(),
-		Charset:    device.Charset,
+		Vendor:        device.Vendor,
+		DeviceProfile: deviceProfile,
+		Protocol:      device.Protocol,
+		LogSession:    logSession,
+		RunID:         ctx.RunID(),
+		Charset:       device.Charset,
 	}
 	exec := executor.NewDeviceExecutor(
 		device.IP,
@@ -425,8 +435,8 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 	if cmdTimeout <= 0 {
 		cmdTimeout = 60 * time.Second
 	}
-	if e.settings != nil && e.settings.ConnectTimeout != "" {
-		if d, err := time.ParseDuration(e.settings.ConnectTimeout); err == nil {
+	if settings := e.effectiveSettings(); settings != nil && settings.ConnectTimeout != "" {
+		if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 			connTimeout = d
 		}
 	}

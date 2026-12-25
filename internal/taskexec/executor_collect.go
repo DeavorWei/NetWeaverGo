@@ -26,8 +26,14 @@ type DeviceCollectExecutor struct {
 
 // NewDeviceCollectExecutor creates executor
 func NewDeviceCollectExecutor(repo repository.DeviceRepository, db *gorm.DB) *DeviceCollectExecutor {
-	settings, _, _ := config.LoadSettings()
-	return &DeviceCollectExecutor{repo: repo, settings: settings, db: db}
+	return &DeviceCollectExecutor{repo: repo, db: db}
+}
+
+func (e *DeviceCollectExecutor) effectiveSettings() *models.GlobalSettings {
+	if e != nil && e.settings != nil {
+		return e.settings
+	}
+	return config.GetGlobalSettings()
 }
 
 type topologyCollectOptions struct {
@@ -262,17 +268,17 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 		}
 	}()
 
-	// Get timeout settings
+	// Get timeout settings (dynamic global settings)
 	connTimeout := 30 * time.Second
 	cmdTimeout := 60 * time.Second
-	if e.settings != nil {
-		if e.settings.ConnectTimeout != "" {
-			if d, err := time.ParseDuration(e.settings.ConnectTimeout); err == nil {
+	if settings := e.effectiveSettings(); settings != nil {
+		if settings.ConnectTimeout != "" {
+			if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 				connTimeout = d
 			}
 		}
-		if e.settings.CommandTimeout != "" {
-			if d, err := time.ParseDuration(e.settings.CommandTimeout); err == nil {
+		if settings.CommandTimeout != "" {
+			if d, err := time.ParseDuration(settings.CommandTimeout); err == nil {
 				cmdTimeout = d
 			}
 		}

@@ -61,6 +61,20 @@ func (e *StreamEngine) handleReadTimeout(ctx context.Context, currentTimeout tim
 			return false, fmt.Errorf("设备 %s 的执行因超时被用户中止", e.deviceIP())
 
 		case ActionContinue:
+			// 防止 errorMode=skip 或连续超时导致无限 Reset 死循环占满并发槽位
+			e.consecutiveTimeouts++
+			isAutoSkip := e.executor != nil && strings.EqualFold(e.executor.errorMode, "skip")
+			const maxManualTimeoutContinues = 3
+			if isAutoSkip {
+				logger.Warn("StreamEngine", e.deviceIP(), "errorMode=skip 遇到命令超时，避免死循环与串台，终止当前设备会话: cmd=%s", failedCmd)
+				e.adapter.MarkFailed("读取超时（skip模式终止当前设备以防死循环）")
+				return false, fmt.Errorf("设备 %s 执行命令 %q 超时（skip 模式终止会话以防死循环）", e.deviceIP(), failedCmd)
+			}
+			if e.consecutiveTimeouts > maxManualTimeoutContinues {
+				logger.Warn("StreamEngine", e.deviceIP(), "连续超时续等超过上限(%d次)，自动中止当前设备会话: cmd=%s", maxManualTimeoutContinues, failedCmd)
+				e.adapter.MarkFailed("连续读取超时超过上限，自动中止")
+				return false, fmt.Errorf("设备 %s 连续读取超时超过 %d 次，自动中止", e.deviceIP(), maxManualTimeoutContinues)
+			}
 			// 用户选择继续
 			if e.executor != nil && e.executor.EventBus != nil {
 				e.executor.EventBus <- report.ExecutorEvent{
@@ -72,7 +86,7 @@ func (e *StreamEngine) handleReadTimeout(ctx context.Context, currentTimeout tim
 			}
 			// 重置计时器继续执行
 			timer.Reset(currentTimeout)
-			logger.Debug("StreamEngine", "-", "用户选择放行超时，继续执行")
+			logger.Debug("StreamEngine", "-", "用户选择放行超时，继续执行 (attempt=%d)", e.consecutiveTimeouts)
 			return true, nil
 		}
 	}
@@ -216,6 +230,15 @@ func (e *StreamEngine) handleRiskCommandGate(
 					return false, e.handleRiskRejected(ctx, act, errMsg, currentTimeout, defaultTimeout, timer)
 				}
 				logger.Info("StreamEngine", "-", "工程师确认执行高危命令: %q", act.Command)
+				if timer != nil && currentTimeout != nil && *currentTimeout > 0 {
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(*currentTimeout)
+				}
 			} else {
 				errMsg := fmt.Sprintf("无挂起处理器，高危命令被默认阻断: %q", act.Command)
 				logger.Warn("StreamEngine", "-", "%s", errMsg)
@@ -258,7 +281,7 @@ func (e *StreamEngine) handleRiskRejected(
 	return fmt.Errorf("%s", errMsg)
 }
 
-func (e *StreamEngine) handleRequestConfirmDecision(ctx context.Context, act ActRequestConfirmDecision) error {
+func (e *StreamEngine) handleRequestConfirmDecision(ctx context.Context, act ActRequestConfirmDecision, currentTimeout *time.Duration, timer *time.Timer) error {
 	metrics.Default.LabelInc(e.runID(), "confirm.triggered", "ask_user")
 	if e.suspendHandler != nil {
 		logger.Info("StreamEngine", "-", "触发交互确认挂起: prompt=%s, cmd=%s", act.Prompt, act.Command)
@@ -273,6 +296,15 @@ func (e *StreamEngine) handleRequestConfirmDecision(ctx context.Context, act Act
 			}
 			e.adapter.reducer.state = NewStateRunning
 			e.adapter.newState = NewStateRunning
+			if timer != nil && currentTimeout != nil && *currentTimeout > 0 {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(*currentTimeout)
+			}
 			if e.executor != nil {
 				_ = e.executor.flushDetailLog()
 			}
