@@ -1,577 +1,630 @@
 <template>
-  <div>
-    <Transition name="modal">
-    <div
-      v-if="modelValue"
-      class="fixed inset-0 z-50 flex items-center justify-center"
-    >
+  <Dialog
+    v-model:open="dialogOpen"
+    title="编辑任务"
+    size="2xl"
+    :padded="false"
+    class="h-[86vh]"
+    body-class="flex flex-1 flex-col overflow-hidden"
+  >
+    <template #title-extra>
+      <Badge v-if="task" size="sm" :variant="isTopologyTaskValue ? 'info' : isBackupTaskValue ? 'warning' : 'secondary'">
+        {{ taskTypeLabel }}
+      </Badge>
+      <Badge v-if="task" size="sm" variant="outline">
+        {{ modeLabel(task.mode) }}
+      </Badge>
+    </template>
+
+    <template #header-extra>
       <div
-        class="absolute inset-0 bg-black/45 dark:bg-black/65"
-        @click="closeModal"
-      ></div>
-      <div
-        class="animate-slide-in relative mx-4 flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xl"
+        v-if="task && !loading"
+        role="tablist"
+        aria-label="编辑任务分区"
+        class="inline-flex h-7 items-center gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5"
       >
-        <div
-          class="flex items-start justify-between gap-4 px-5 py-3.5 border-b border-border bg-card"
+        <button
+          v-for="tab in tabs"
+          :key="tab.key"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === tab.key"
+          class="inline-flex h-full items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          :class="activeTab === tab.key ? 'bg-card text-foreground shadow-xs' : 'text-text-secondary hover:text-foreground'"
+          @click="selectTab(tab.key)"
         >
-          <div>
-            <h3 class="text-base font-semibold text-text-primary">编辑任务</h3>
-            <p class="text-xs text-text-muted mt-1">
-              {{
-                isTopologyTaskValue
-                  ? "拓扑任务支持编辑基础配置、设备范围、命令覆盖与解析预览"
-                  : "任务执行中不可编辑，模式不可切换"
-              }}
-            </p>
-          </div>
-          <button
-            @click="closeModal"
-            class="p-2 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-secondary transition-colors"
+          <span>{{ tab.label }}</span>
+          <span
+            v-if="tab.badge !== undefined"
+            class="rounded bg-bg-hover px-1 py-0 font-mono text-[10px] leading-4 text-text-secondary tabular-nums"
           >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-5 h-5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
-
-        <div class="px-6 py-4 border-b border-border bg-bg-secondary/30 flex items-center gap-2 flex-wrap">
-          <button
-            v-for="tab in tabs"
-            :key="tab.key"
-            @click="activeTab = tab.key"
-            class="px-3 py-1.5 rounded-lg text-sm font-medium transition-all"
-            :class="activeTab === tab.key ? 'bg-accent text-white' : 'bg-bg-card border border-border text-text-muted hover:text-text-primary'"
-          >
-            {{ tab.label }}
-          </button>
-        </div>
-
-        <div class="flex-1 overflow-y-auto scrollbar-custom p-6">
-          <div v-if="loading" class="h-64 flex items-center justify-center">
-            <div
-              class="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin"
-            ></div>
-          </div>
-          <div
-            v-else-if="!task"
-            class="h-64 flex items-center justify-center text-sm text-text-muted"
-          >
-            暂无可编辑任务
-          </div>
-          <template v-else>
-            <section v-show="activeTab === 'basic'" class="space-y-5">
-              <div class="grid grid-cols-1 lg:grid-cols-[1fr,400px] gap-5">
-                <!-- 左侧主列：核心基本信息 -->
-                <div class="space-y-5">
-                  <div class="bg-bg-panel border border-border rounded-xl p-5 space-y-4">
-                    <h4 class="text-sm font-semibold text-text-primary flex items-center gap-2 mb-2">基本信息</h4>
-                    
-                    <div>
-                      <label class="block text-xs font-medium text-text-secondary mb-1.5">任务名称</label>
-                      <input
-                        v-model="form.name"
-                        type="text"
-                        class="w-full px-3 py-2 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50"
-                        placeholder="输入任务名称"
-                      />
-                    </div>
-
-                    <div>
-                      <label class="block text-xs font-medium text-text-secondary mb-1.5">任务描述</label>
-                      <textarea
-                        v-model="form.description"
-                        rows="2"
-                        class="w-full px-3 py-2 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50 resize-none"
-                        placeholder="输入任务描述"
-                      ></textarea>
-                    </div>
-
-                    <div>
-                      <label class="block text-xs font-medium text-text-secondary mb-1.5">标签</label>
-                      <div class="flex flex-wrap gap-2 mb-2">
-                        <span
-                          v-for="(tag, index) in form.tags"
-                          :key="`${tag}-${index}`"
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs bg-accent/10 border border-accent/20 text-accent"
-                        >
-                          {{ tag }}
-                          <button @click="removeTag(index)" class="hover:text-error transition-colors ml-1">
-                            <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
-                          </button>
-                        </span>
-                      </div>
-                      <div class="flex gap-2">
-                        <input
-                          v-model="newTag"
-                          type="text"
-                          class="flex-1 px-3 py-1.5 rounded-lg bg-bg-secondary border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50"
-                          placeholder="添加新标签后按回车"
-                          @keydown.enter.prevent="addTag"
-                        />
-                        <button
-                          @click="addTag"
-                          class="px-3 py-1.5 rounded-lg text-xs font-medium bg-bg-secondary border border-border text-text-primary hover:bg-bg-hover"
-                        >
-                          添加
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- 任务专属配置卡片 (拓扑) -->
-                  <div v-if="isTopologyTaskValue" class="bg-bg-panel border border-border rounded-xl p-5 space-y-4">
-                    <h4 class="text-sm font-semibold text-text-primary flex items-center gap-2 mb-2">拓扑采集设定</h4>
-                    <div class="grid grid-cols-2 gap-4">
-                      <label class="block">
-                        <span class="block text-xs font-medium text-text-secondary mb-1.5">目标厂商</span>
-                        <select
-                          v-model="topologyForm.vendor"
-                          class="w-full px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50"
-                        >
-                          <option value="">按设备资产（默认华为）</option>
-                          <option v-for="vendor in topologyVendorOptions" :key="vendor" :value="vendor">
-                            {{ vendor }}
-                          </option>
-                        </select>
-                      </label>
-                      <label class="flex flex-col justify-center gap-2 rounded-lg border border-border bg-bg-card px-3 py-2">
-                        <div class="flex items-center justify-between">
-                          <span class="text-xs font-medium text-text-primary">自动构图</span>
-                          <input v-model="topologyForm.autoBuildTopology" type="checkbox" class="h-3.5 w-3.5" />
-                        </div>
-                        <p class="text-[10px] text-text-muted">采集完成后自动执行解析与构图</p>
-                      </label>
-                    </div>
-                  </div>
-
-                  <!-- 任务专属配置卡片 (备份) -->
-                  <div v-if="isBackupTaskValue" class="bg-bg-panel border border-border rounded-xl p-5 space-y-4">
-                    <h4 class="text-sm font-semibold text-text-primary flex items-center gap-2 mb-2">备份路径与规则</h4>
-                    <div class="grid grid-cols-2 gap-4">
-                      <label class="block">
-                        <span class="block text-xs font-medium text-text-secondary mb-1.5">根保存路径 (相对于执行器)</span>
-                        <input v-model="backupForm.saveRootPath" type="text" class="w-full px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50" />
-                      </label>
-                      <label class="block">
-                        <span class="block text-xs font-medium text-text-secondary mb-1.5">SFTP下载超时 (秒)</span>
-                        <input v-model.number="backupForm.sftpTimeoutSec" type="number" min="0" placeholder="0 表示自动" class="w-full px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50" />
-                      </label>
-                      <label class="block">
-                        <span class="block text-xs font-medium text-text-secondary mb-1.5">目录名模板</span>
-                        <input v-model="backupForm.dirNamePattern" type="text" class="w-full px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50" />
-                      </label>
-                      <label class="block">
-                        <span class="block text-xs font-medium text-text-secondary mb-1.5">文件名模板</span>
-                        <input v-model="backupForm.fileNamePattern" type="text" class="w-full px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50" />
-                      </label>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- 右侧侧边栏：执行控制与概览 -->
-                <div class="space-y-5">
-                  <!-- 执行控制卡片 -->
-                  <div class="bg-bg-panel border border-border rounded-xl p-5 space-y-4">
-                    <h4 class="text-sm font-semibold text-text-primary flex items-center gap-2 mb-2">执行参数</h4>
-                    <div class="grid grid-cols-2 gap-4">
-                      <label class="block">
-                        <span class="block text-xs font-medium text-text-secondary mb-1.5">最大并发设备数</span>
-                        <input v-model.number="executionForm.maxWorkers" type="number" min="1" class="w-full px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50" />
-                      </label>
-                      <label class="block">
-                        <span class="block text-xs font-medium text-text-secondary mb-1.5">全局超时 (秒)</span>
-                        <input v-model.number="executionForm.timeout" type="number" min="1" class="w-full px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50" />
-                      </label>
-                    </div>
-                    
-                    <label class="flex items-start justify-between gap-3 p-3 rounded-lg border border-border bg-bg-card mt-2">
-                      <div>
-                        <div class="text-xs font-medium text-text-primary">保留原始日志 (Raw Log)</div>
-                        <p class="text-[10px] text-text-muted mt-0.5">额外保存完整 SSH 字节流用于排障</p>
-                      </div>
-                      <input v-model="form.enableRawLog" type="checkbox" class="mt-0.5 h-3.5 w-3.5" />
-                    </label>
-                  </div>
-
-                  <!-- 任务概览信息 -->
-                  <div class="bg-bg-card border border-border rounded-xl p-4 space-y-3">
-                    <h4 class="text-sm font-semibold text-text-primary mb-3">当前任务概况</h4>
-                    <div class="flex items-center justify-between">
-                      <span class="text-xs text-text-muted">运行模式</span>
-                      <span class="text-xs font-semibold text-text-primary bg-bg-panel px-2 py-0.5 rounded border border-border">{{ modeLabel(task.mode) }}</span>
-                    </div>
-                    <div class="flex items-center justify-between">
-                      <span class="text-xs text-text-muted">对象类型</span>
-                      <span class="text-xs font-semibold text-text-primary bg-bg-panel px-2 py-0.5 rounded border border-border">{{ isTopologyTaskValue ? "拓扑任务" : isBackupTaskValue ? "配置备份" : "普通执行" }}</span>
-                    </div>
-                    <div class="flex items-center justify-between">
-                      <span class="text-xs text-text-muted">设备库存总数</span>
-                      <span class="text-xs font-mono text-text-primary">{{ allDevices.length }}</span>
-                    </div>
-                    <div class="flex items-center justify-between">
-                      <span class="text-xs text-text-muted">可选命令组</span>
-                      <span class="text-xs font-mono text-text-primary">{{ commandGroups.length }}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section v-show="activeTab === 'config'" class="space-y-5 h-full">
-              <!-- 普通群组模式 -->
-              <div v-if="task.mode === 'group' && !isTopologyTaskValue && !isBackupTaskValue" class="grid grid-cols-1 lg:grid-cols-2 gap-5 h-full min-h-[400px]">
-                <!-- 左侧：命令组选择 -->
-                <div class="bg-bg-panel border border-border rounded-xl flex flex-col overflow-hidden">
-                  <div class="px-5 py-3.5 border-b border-border/60 bg-bg-secondary/40 flex items-center justify-between">
-                    <h4 class="text-sm font-semibold text-text-primary">选择执行指令</h4>
-                  </div>
-                  <div class="p-5 flex-1 flex flex-col gap-4">
-                    <select v-model="groupForm.commandGroupId" class="w-full px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50">
-                      <option value="">请选择命令组</option>
-                      <option v-for="group in commandGroups" :key="group.id" :value="group.id">{{ group.name }} ({{ group.commands.length }} 条命令)</option>
-                    </select>
-                    
-                    <div class="flex-1 rounded-lg border border-border bg-bg-card flex flex-col min-h-[200px] overflow-hidden">
-                      <div class="px-3 py-2 border-b border-border bg-bg-secondary/20 text-xs font-medium text-text-secondary">
-                        指令预览
-                      </div>
-                      <div class="flex-1 overflow-y-auto p-3 scrollbar-custom">
-                        <div v-for="(command, index) in selectedGroupCommands" :key="`${groupForm.commandGroupId}-${index}`" class="font-mono text-sm text-text-primary py-1.5 border-b border-border/40 last:border-0 hover:bg-bg-secondary/30 px-2 rounded-md transition-colors">
-                          <span class="text-text-muted mr-2 opacity-60">{{ index + 1 }}.</span>{{ command }}
-                        </div>
-                        <div v-if="selectedGroupCommands.length === 0" class="h-full flex items-center justify-center text-sm text-text-muted">
-                          当前命令组暂无命令
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- 右侧：设备选择 -->
-                <div class="bg-bg-panel border border-border rounded-xl flex flex-col overflow-hidden">
-                  <div class="px-5 py-3.5 border-b border-border/60 bg-bg-secondary/40 flex items-center justify-between">
-                    <h4 class="text-sm font-semibold text-text-primary">选择执行目标</h4>
-                    <span class="text-xs px-2.5 py-1 rounded-full bg-accent/10 text-accent font-medium">已选 {{ groupForm.deviceIDs.length }} 台</span>
-                  </div>
-                  <div class="p-5 flex-1 flex flex-col gap-4">
-                    <button @click="openDeviceSelector" class="w-full py-3 rounded-lg text-sm font-medium bg-accent/10 border border-accent/30 text-accent hover:bg-accent hover:text-white transition-colors flex items-center justify-center gap-2">
-                      <Search class="w-4 h-4 shrink-0" /> 点击选择设备
-                    </button>
-                    <div class="flex-1 rounded-lg border border-border bg-bg-card p-4 overflow-y-auto min-h-[200px] flex flex-col">
-                      <div class="text-xs font-medium text-text-secondary mb-2 shrink-0">已选设备预览:</div>
-                      <div v-if="groupForm.deviceIDs.length > 0" class="font-mono text-sm text-text-primary leading-relaxed break-all">
-                        {{ selectedDevicesPreview }}
-                      </div>
-                      <div v-else class="flex-1 flex items-center justify-center text-sm text-text-muted">
-                        尚未选择目标设备
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 拓扑群组模式 -->
-              <div v-else-if="isTopologyTaskValue" class="space-y-5">
-                <!-- 顶部警告与提示 -->
-                <div class="rounded-lg border border-accent/20 bg-accent/5 px-4 py-3 flex items-start gap-3">
-                  <Info class="w-4 h-4 shrink-0 text-accent mt-0.5" />
-                  <div class="text-sm text-text-secondary leading-relaxed">
-                    拓扑采集采用“固定字段 + 任务级覆盖”模式。您可以在下方预览各目标设备的默认解析厂商。<br/>
-                    如需针对此任务定制特定字段的采集命令，请点击右侧的覆盖配置按钮。
-                  </div>
-                </div>
-
-                <div class="grid grid-cols-1 lg:grid-cols-[1fr,400px] gap-5">
-                  <!-- 左侧：目标设备与解析预览 -->
-                  <div class="bg-bg-panel border border-border rounded-xl flex flex-col overflow-hidden h-[500px]">
-                    <div class="px-5 py-3.5 border-b border-border/60 bg-bg-secondary/40 flex items-center justify-between">
-                      <h4 class="text-sm font-semibold text-text-primary flex items-center gap-2">
-                        执行目标与解析预览
-                      </h4>
-                      <div class="flex items-center gap-3">
-                        <span class="text-xs font-medium text-text-muted">默认解析: {{ topologyPreview?.defaultResolution?.resolvedVendor || topologyForm.vendor || "huawei" }}</span>
-                        <span class="text-xs px-2.5 py-1 rounded-full bg-accent/10 text-accent font-medium">已选 {{ groupForm.deviceIDs.length }} 台</span>
-                      </div>
-                    </div>
-                    <div class="p-5 flex-1 flex flex-col gap-4 overflow-hidden">
-                      <button @click="openDeviceSelector" class="w-full shrink-0 py-2.5 rounded-lg text-sm font-medium bg-accent/10 border border-accent/30 text-accent hover:bg-accent hover:text-white transition-colors flex items-center justify-center gap-2">
-                        <Search class="w-4 h-4 shrink-0" /> 点击选择设备
-                      </button>
-                      
-                      <div class="flex-1 rounded-lg border border-border bg-bg-card flex flex-col overflow-hidden relative">
-                        <div class="absolute right-2 top-2 z-10">
-                          <button @click="loadTopologyPreview" type="button" class="px-3 py-1.5 rounded-md text-xs font-medium bg-bg-panel border border-border hover:bg-bg-secondary transition-colors flex items-center gap-1.5 disabled:opacity-50" :disabled="topologyPreviewLoading">
-                            <RotateCcw class="w-4 h-4 shrink-0" :class="{'animate-spin': topologyPreviewLoading}" /> 刷新预览
-                          </button>
-                        </div>
-                        <div class="px-4 py-3 border-b border-border bg-bg-secondary/20 flex items-center justify-between">
-                          <span class="text-xs font-medium text-text-secondary">设备解析策略一览</span>
-                        </div>
-                        <div v-if="selectedTopologyDevices.length === 0" class="flex-1 flex items-center justify-center text-sm text-text-muted">
-                          尚未选择目标设备
-                        </div>
-                        <div v-else class="flex-1 overflow-y-auto p-3 scrollbar-custom space-y-2">
-                          <div v-for="device in selectedTopologyDevices" :key="`preview-${device.id}`" class="rounded-lg border border-border/60 bg-bg-panel p-3 hover:border-accent/40 transition-colors">
-                            <div class="flex items-center justify-between mb-1.5">
-                              <span class="font-mono text-sm font-medium text-text-primary">{{ device.ip }}</span>
-                              <span class="text-[10px] px-1.5 py-0.5 rounded bg-bg-secondary text-text-muted border border-border">{{ device.vendor || "未知厂商" }}</span>
-                            </div>
-                            <div class="flex items-center justify-between text-xs">
-                              <span class="text-text-muted flex items-center gap-1">
-                                <span class="w-1.5 h-1.5 rounded-full" :class="findDevicePreview(device.id)?.resolution?.resolvedVendor ? 'bg-success' : 'bg-warning'"></span>
-                                最终解析: <span class="font-medium text-text-primary">{{ findDevicePreview(device.id)?.resolution?.resolvedVendor || topologyPreview?.defaultResolution?.resolvedVendor || topologyForm.vendor || "huawei" }}</span>
-                              </span>
-                              <span class="text-text-muted opacity-70">
-                                来源: {{ findDevicePreview(device.id)?.resolution?.vendorSource || topologyPreview?.defaultResolution?.vendorSource || "fallback_default" }}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- 右侧：任务级覆盖 -->
-                  <div class="space-y-4">
-                    <div class="bg-bg-panel border border-border rounded-xl overflow-hidden">
-                      <div class="px-5 py-3.5 border-b border-border/60 bg-bg-secondary/40">
-                        <h4 class="text-sm font-semibold text-text-primary flex items-center gap-2">
-                          <Cpu class="w-4 h-4 shrink-0 text-accent" /> 命令覆盖配置
-                        </h4>
-                      </div>
-                      <div class="p-5 space-y-4">
-                        <p class="text-xs text-text-muted leading-relaxed">
-                          对当前采集任务中特定的拓扑字段（如 ARP, MAC, LLDP 等）配置独立的采集命令或超时参数。
-                        </p>
-                        
-                        <div class="bg-bg-card border border-border rounded-lg p-4 flex flex-col items-center justify-center text-center space-y-3">
-                          <div class="w-12 h-12 rounded-full bg-accent/10 flex items-center justify-center text-accent mb-1">
-                            <span class="text-xl font-bold">{{ topologyOverrides.length }}</span>
-                          </div>
-                          <div class="text-sm text-text-primary font-medium">当前已配置定制项</div>
-                          
-                          <Button variant="default" class="w-full !rounded-lg mt-2" @click="openTopologyOverrideDialog">
-                            管理覆盖配置
-                          </Button>
-                        </div>
-                        
-                        <div v-if="topologyOverrides.length > 0" class="pt-2">
-                          <Button variant="ghost" size="sm" class="w-full text-error hover:text-error" @click="clearAllTopologyOverrides">
-                            清除全部覆盖项
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                    
-                    <div v-if="topologyPreviewDirty" class="rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 flex items-start gap-2">
-                      <Info class="w-4 h-4 shrink-0 text-warning mt-0.5" />
-                      <div class="text-xs text-warning">检测到覆盖配置有变更，请点击“刷新预览”更新解析策略。</div>
-                    </div>
-                    <div v-if="topologyInvalidCount > 0" class="rounded-lg border border-error/30 bg-error/10 px-4 py-3 text-xs text-error">
-                      存在 {{ topologyInvalidCount }} 条已启用但内容为空的定制命令，保存前必须修正。
-                    </div>
-                    <div v-if="topologyPreviewError" class="rounded-lg border border-error/30 bg-error/10 px-4 py-3 text-xs text-error">
-                      {{ topologyPreviewError }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 配置备份群组模式 -->
-              <div v-else-if="isBackupTaskValue" class="grid grid-cols-1 lg:grid-cols-2 gap-5 h-full min-h-[400px]">
-                <div class="bg-bg-panel border border-border rounded-xl flex flex-col overflow-hidden">
-                  <div class="px-5 py-3.5 border-b border-border/60 bg-bg-secondary/40 flex items-center justify-between">
-                    <h4 class="text-sm font-semibold text-text-primary">查询指令</h4>
-                  </div>
-                  <div class="p-5 flex-1 flex flex-col gap-4">
-                    <div class="rounded-lg border border-accent/20 bg-accent/5 px-4 py-3 flex items-start gap-3 mb-2">
-                      <Info class="w-4 h-4 shrink-0 text-accent mt-0.5" />
-                      <div class="text-sm text-text-secondary leading-relaxed">
-                        配置备份任务将执行下方命令并将结果保存。
-                      </div>
-                    </div>
-                    <div>
-                      <label class="block text-xs font-medium text-text-secondary mb-1.5">配置查询命令</label>
-                      <input v-model="backupForm.startupCommand" type="text" class="w-full px-4 py-3 rounded-lg bg-terminal-bg text-terminal-text border border-border font-mono text-sm focus:outline-none focus:border-accent/50" />
-                    </div>
-                  </div>
-                </div>
-
-                <div class="bg-bg-panel border border-border rounded-xl flex flex-col overflow-hidden">
-                  <div class="px-5 py-3.5 border-b border-border/60 bg-bg-secondary/40 flex items-center justify-between">
-                    <h4 class="text-sm font-semibold text-text-primary">选择执行目标</h4>
-                    <span class="text-xs px-2.5 py-1 rounded-full bg-accent/10 text-accent font-medium">已选 {{ groupForm.deviceIDs.length }} 台</span>
-                  </div>
-                  <div class="p-5 flex-1 flex flex-col gap-4">
-                    <button @click="openDeviceSelector" class="w-full py-3 rounded-lg text-sm font-medium bg-accent/10 border border-accent/30 text-accent hover:bg-accent hover:text-white transition-colors flex items-center justify-center gap-2">
-                      <Search class="w-4 h-4 shrink-0" /> 点击选择设备
-                    </button>
-                    <div class="flex-1 rounded-lg border border-border bg-bg-card p-4 overflow-y-auto min-h-[200px] flex flex-col">
-                      <div class="text-xs font-medium text-text-secondary mb-2 shrink-0">已选设备预览:</div>
-                      <div v-if="groupForm.deviceIDs.length > 0" class="font-mono text-sm text-text-primary leading-relaxed break-all">
-                        {{ selectedDevicesPreview }}
-                      </div>
-                      <div v-else class="flex-1 flex items-center justify-center text-sm text-text-muted">
-                        尚未选择目标设备
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 分别绑定模式 -->
-              <div v-else class="space-y-5">
-                <div class="flex items-center justify-between px-2">
-                  <div>
-                    <h4 class="text-sm font-semibold text-text-primary">任务项独立配置</h4>
-                    <p class="text-xs text-text-muted mt-1">分别绑定模式下，允许为不同设备组合配置独立的执行命令集。</p>
-                  </div>
-                  <button @click="addBindingItem" class="px-4 py-2 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover transition-colors flex items-center gap-1.5">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
-                    新增组合项
-                  </button>
-                </div>
-
-                <div v-for="(item, index) in bindingForm.items" :key="`binding-item-${index}`" class="rounded-xl border border-border bg-bg-panel shadow-sm overflow-hidden flex flex-col">
-                  <div class="px-5 py-3 border-b border-border/60 bg-bg-secondary/30 flex items-center justify-between">
-                    <div class="flex items-center gap-3">
-                      <span class="flex items-center justify-center w-6 h-6 rounded-full bg-accent/10 text-accent font-bold text-xs">{{ index + 1 }}</span>
-                      <h5 class="text-sm font-semibold text-text-primary">组合配置项</h5>
-                    </div>
-                    <button @click="removeBindingItem(index)" class="px-2.5 py-1.5 rounded-md text-xs font-medium text-error hover:bg-error/10 transition-colors">
-                      移除
-                    </button>
-                  </div>
-
-                  <div class="p-5 grid grid-cols-1 lg:grid-cols-[1fr,1.5fr] gap-6">
-                    <div class="flex flex-col gap-3">
-                      <div class="flex items-center justify-between">
-                        <label class="text-xs font-medium text-text-secondary">目标设备概览</label>
-                        <span class="text-[10px] px-2 py-0.5 rounded-full bg-bg-secondary text-text-primary border border-border">已选 {{ item.deviceIDs.length }} 台</span>
-                      </div>
-                      <div class="flex-1 rounded-lg border border-border bg-bg-card p-2 max-h-[300px] overflow-y-auto scrollbar-custom grid grid-cols-1 gap-1.5">
-                        <label v-for="device in allDevices" :key="`${index}-${device.id}`" class="flex items-start gap-3 rounded-md border border-border/50 bg-bg-panel px-3 py-2.5 hover:border-accent/40 hover:bg-accent/5 transition-colors cursor-pointer group">
-                          <input type="checkbox" :checked="item.deviceIDs.includes(device.id)" @change="toggleBindingDevice(index, device.id)" class="mt-0.5" />
-                          <div class="min-w-0 flex-1">
-                            <div class="font-mono text-sm text-text-primary group-hover:text-accent transition-colors">{{ device.ip }}</div>
-                            <div class="text-[10px] text-text-muted mt-0.5">分组: {{ device.group || "未分组" }}</div>
-                          </div>
-                        </label>
-                      </div>
-                    </div>
-
-                    <div class="flex flex-col gap-3">
-                      <label class="text-xs font-medium text-text-secondary">执行命令内容</label>
-                      <textarea v-model="item.commandsText" class="w-full flex-1 min-h-[300px] p-4 rounded-lg bg-terminal-bg text-terminal-text border border-border font-mono text-sm resize-none focus:outline-none focus:border-accent/50 leading-relaxed" placeholder="每行输入一条命令"></textarea>
-                    </div>
-                  </div>
-                </div>
-                
-                <div v-if="bindingForm.items.length === 0" class="rounded-xl border border-dashed border-border/80 bg-bg-panel p-10 flex flex-col items-center justify-center text-center gap-3">
-                  <div class="w-12 h-12 rounded-full bg-bg-secondary flex items-center justify-center text-text-muted">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><polyline points="3.27 6.96 12 12.01 20.73 6.96" /><line x1="12" y1="22.08" x2="12" y2="12" /></svg>
-                  </div>
-                  <div class="text-sm font-medium text-text-primary">暂无组合项</div>
-                  <p class="text-xs text-text-muted max-w-sm">您尚未创建任何设备-命令组合项，点击右上角新增组合项开始配置。</p>
-                </div>
-              </div>
-            </section>
-
-            <div
-              v-if="formError"
-              class="mt-5 rounded-lg border border-error/30 bg-error/10 px-4 py-3 text-sm text-error"
-            >
-              {{ formError }}
-            </div>
-          </template>
-        </div>
-
-        <div
-          class="flex justify-end gap-3 px-6 py-4 border-t border-border bg-bg-panel"
-        >
-          <button
-            @click="closeModal"
-            class="px-4 py-2 rounded-lg text-sm font-medium bg-bg-card border border-border text-text-secondary hover:text-text-primary"
-          >
-            取消
-          </button>
-          <button
-            @click="submit"
-            :disabled="loading || saving || !task"
-            class="px-5 py-2 rounded-lg text-sm font-semibold bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-60"
-          >
-            {{ saving ? "保存中..." : "保存任务" }}
-          </button>
-        </div>
+            {{ tab.badge }}
+          </span>
+        </button>
       </div>
-    </div>
-  </Transition>
+    </template>
 
-    <!-- 设备选择弹窗 -->
-    <DeviceSelectorModal
-      v-model:visible="showDeviceSelector"
-      :devices="allDevices"
-      :selected-i-ps="selectedTopologyDevices.map(d => d.ip)"
-      title="选择目标设备"
-      @confirm="handleDeviceConfirm"
+    <div v-if="loading" class="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+      <Loader2 class="size-4 animate-spin text-accent" aria-hidden="true" />
+      <span>正在加载任务配置...</span>
+    </div>
+
+    <EmptyState
+      v-else-if="!task"
+      title="暂无可编辑任务"
+      class="flex-1"
     />
 
-    <!-- 拓扑命令任务级覆盖配置弹窗 -->
-    <Dialog
-      v-model:open="showTopologyOverrideDialog"
-      title="定制任务级拓扑命令与字段覆盖"
-      size="xl"
-      class="topology-override-dialog"
-    >
-      <div class="h-[600px] flex flex-col gap-4 -mt-2">
-        <div class="flex items-center justify-between gap-3 bg-accent/5 border border-accent/15 rounded-xl px-4 py-3 text-xs text-text-secondary flex-shrink-0">
-          <span class="flex items-center gap-1.5">
-            <Info class="w-4 h-4 shrink-0 text-accent" />
-            任务级覆盖的命令优先级高于全局。如果您需要退回使用厂商默认配置，请点击右侧的“恢复继承”按钮。
+    <template v-else>
+      <!-- Tab 1: 基础参数 -->
+      <section
+        v-show="activeTab === 'basic'"
+        class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-[1fr_300px] lg:divide-x lg:divide-y-0"
+      >
+        <!-- 左栏：核心信息与专属参数 -->
+        <div class="scrollbar-custom min-h-0 space-y-4 overflow-y-auto p-5">
+          <div class="space-y-3">
+            <div class="space-y-1">
+              <label class="block text-xs font-medium text-text-secondary">
+                任务名称 <span class="text-destructive">*</span>
+              </label>
+              <Input v-model="form.name" placeholder="输入任务名称" />
+            </div>
+
+            <div class="space-y-1">
+              <label class="block text-xs font-medium text-text-secondary">任务描述</label>
+              <Textarea v-model="form.description" :rows="2" placeholder="输入任务描述（可选）" class="min-h-16" />
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="block text-xs font-medium text-text-secondary">标签</label>
+              <div v-if="form.tags.length > 0" class="flex flex-wrap gap-1.5">
+                <Badge v-for="(tag, index) in form.tags" :key="`${tag}-${index}`" variant="secondary" size="sm" class="gap-1 pr-1">
+                  <span>{{ tag }}</span>
+                  <button
+                    type="button"
+                    :aria-label="`移除标签 ${tag}`"
+                    class="rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
+                    @click="removeTag(index)"
+                  >
+                    <X class="size-3" aria-hidden="true" />
+                  </button>
+                </Badge>
+              </div>
+              <div class="flex gap-2">
+                <Input
+                  v-model="newTag"
+                  placeholder="添加新标签后按回车"
+                  class="flex-1"
+                  @keydown.enter.prevent="addTag"
+                />
+                <Button variant="outline" @click="addTag">添加</Button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 拓扑任务专属配置 -->
+          <div v-if="isTopologyTaskValue" class="space-y-3 border-t border-border/70 pt-4">
+            <h4 class="text-xs font-semibold text-foreground">拓扑采集设定</h4>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-text-secondary">目标厂商</label>
+                <Select
+                  v-model="topologyForm.vendor"
+                  :options="topologyVendorSelectOptions"
+                  placeholder="按设备资产（默认华为）"
+                />
+              </div>
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-text-secondary">自动构图</label>
+                <div class="flex h-8 items-center justify-between rounded-lg border border-border bg-muted/20 px-3">
+                  <span class="text-xs text-muted-foreground">采集完成后自动构图</span>
+                  <Switch v-model="topologyForm.autoBuildTopology" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 备份任务专属配置 -->
+          <div v-if="isBackupTaskValue" class="space-y-3 border-t border-border/70 pt-4">
+            <h4 class="text-xs font-semibold text-foreground">备份路径与规则</h4>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-text-secondary">根保存路径（相对执行器）</label>
+                <Input v-model="backupForm.saveRootPath" />
+              </div>
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-text-secondary">SFTP 下载超时（秒）</label>
+                <Input v-model.number="backupForm.sftpTimeoutSec" type="number" min="0" placeholder="0 表示自动" />
+              </div>
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-text-secondary">目录名模板</label>
+                <Input v-model="backupForm.dirNamePattern" />
+              </div>
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-text-secondary">文件名模板</label>
+                <Input v-model="backupForm.fileNamePattern" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右栏：执行参数与概览 -->
+        <aside class="scrollbar-custom min-h-0 space-y-5 overflow-y-auto bg-muted/20 p-5">
+          <div class="space-y-3">
+            <h4 class="text-xs font-semibold text-foreground">执行参数</h4>
+            <div class="grid grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-text-secondary">最大并发</label>
+                <Input v-model.number="executionForm.maxWorkers" type="number" min="1" />
+              </div>
+              <div class="space-y-1">
+                <label class="block text-xs font-medium text-text-secondary">全局超时(秒)</label>
+                <Input v-model.number="executionForm.timeout" type="number" min="1" />
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-border/80 bg-card px-3 py-2.5">
+              <div class="min-w-0">
+                <div class="text-xs font-medium text-foreground">保留原始日志</div>
+                <p class="mt-0.5 text-[11px] text-muted-foreground">额外保存 SSH 字节流用于排障</p>
+              </div>
+              <Switch v-model="form.enableRawLog" />
+            </div>
+          </div>
+
+          <div class="space-y-2 border-t border-border/70 pt-4">
+            <h4 class="text-xs font-semibold text-foreground">任务概况</h4>
+            <dl class="divide-y divide-border/60 text-xs">
+              <div class="flex items-center justify-between py-2">
+                <dt class="text-muted-foreground">运行模式</dt>
+                <dd class="font-medium text-foreground">{{ modeLabel(task.mode) }}</dd>
+              </div>
+              <div class="flex items-center justify-between py-2">
+                <dt class="text-muted-foreground">对象类型</dt>
+                <dd class="font-medium text-foreground">{{ taskTypeLabel }}</dd>
+              </div>
+              <div class="flex items-center justify-between py-2">
+                <dt class="text-muted-foreground">设备库存总数</dt>
+                <dd class="font-mono text-foreground tabular-nums">{{ allDevices.length }}</dd>
+              </div>
+              <div class="flex items-center justify-between py-2">
+                <dt class="text-muted-foreground">可选命令组</dt>
+                <dd class="font-mono text-foreground tabular-nums">{{ commandGroups.length }}</dd>
+              </div>
+            </dl>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Tab 2: 目标与指令 / 目标与预览 -->
+      <section
+        v-show="activeTab === 'config'"
+        class="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        <!-- 普通群组模式 -->
+        <div
+          v-if="task.mode === 'group' && !isTopologyTaskValue && !isBackupTaskValue"
+          class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-2 lg:divide-x lg:divide-y-0"
+        >
+          <!-- 左栏：执行指令 -->
+          <div class="flex min-h-0 flex-col overflow-hidden">
+            <div class="flex shrink-0 items-center gap-2.5 border-b border-border/80 bg-muted/20 px-4 py-2.5">
+              <span class="shrink-0 text-xs font-semibold text-foreground">执行指令</span>
+              <Select
+                :model-value="groupForm.commandGroupId"
+                :options="commandGroupOptions"
+                placeholder="请选择命令组"
+                size="sm"
+                class="min-w-0 flex-1"
+                @update:model-value="groupForm.commandGroupId = Number($event)"
+              />
+              <span class="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                {{ selectedGroupCommands.length }} 条
+              </span>
+            </div>
+            <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto bg-terminal-bg/40 p-2 font-mono text-xs">
+              <div
+                v-for="(command, index) in selectedGroupCommands"
+                :key="`${groupForm.commandGroupId}-${index}`"
+                class="flex items-start gap-2.5 rounded px-2 py-1.5 text-foreground transition-colors hover:bg-bg-hover/50"
+              >
+                <span class="w-5 shrink-0 text-right text-muted-foreground select-none tabular-nums">{{ index + 1 }}.</span>
+                <span class="min-w-0 flex-1 break-all">{{ command }}</span>
+              </div>
+              <EmptyState
+                v-if="selectedGroupCommands.length === 0"
+                title="当前命令组暂无命令"
+                class="h-full"
+              />
+            </div>
+          </div>
+
+          <!-- 右栏：执行目标 -->
+          <div class="flex min-h-0 flex-col overflow-hidden">
+            <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-muted/20 px-4 py-2.5">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="shrink-0 text-xs font-semibold text-foreground">执行目标</span>
+                <Badge size="sm" variant="info" class="font-mono tabular-nums">
+                  已选 {{ groupForm.deviceIDs.length }} 台
+                </Badge>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <Button variant="outline" size="sm" @click="openDeviceSelector">
+                  <Search class="size-3.5" aria-hidden="true" />
+                  选择设备
+                </Button>
+                <Button
+                  v-if="groupForm.deviceIDs.length > 0"
+                  variant="ghost"
+                  size="sm"
+                  class="text-muted-foreground hover:text-destructive"
+                  @click="clearGroupDevices"
+                >
+                  清空
+                </Button>
+              </div>
+            </div>
+            <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto p-2">
+              <div v-if="selectedTopologyDevices.length > 0" class="space-y-1">
+                <div
+                  v-for="device in selectedTopologyDevices"
+                  :key="device.id"
+                  class="group flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs transition-colors hover:bg-bg-hover/60"
+                >
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span class="whitespace-nowrap font-mono font-medium text-foreground">{{ device.ip }}</span>
+                    <Badge size="sm" variant="secondary" class="shrink-0">{{ device.protocol }}</Badge>
+                    <span class="truncate text-[11px] text-muted-foreground">{{ device.group || '默认分组' }}</span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-6 shrink-0 text-muted-foreground opacity-60 hover:text-destructive group-hover:opacity-100"
+                    :aria-label="`移除设备 ${device.ip}`"
+                    @click="removeGroupDevice(device.id)"
+                  >
+                    <X class="size-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+              <EmptyState
+                v-else
+                title="尚未选择目标设备"
+                description="点击右上角「选择设备」添加执行目标"
+                class="h-full"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- 拓扑群组模式 -->
+        <div
+          v-else-if="isTopologyTaskValue"
+          class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-[1fr_300px] lg:divide-x lg:divide-y-0"
+        >
+          <!-- 左栏：目标设备与解析预览 -->
+          <div class="flex min-h-0 flex-col overflow-hidden">
+            <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/20 px-4 py-2.5">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="shrink-0 text-xs font-semibold text-foreground">执行目标与解析预览</span>
+                <Badge size="sm" variant="info" class="font-mono tabular-nums">
+                  已选 {{ groupForm.deviceIDs.length }} 台
+                </Badge>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <Button variant="outline" size="sm" @click="openDeviceSelector">
+                  <Search class="size-3.5" aria-hidden="true" />
+                  选择设备
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  :loading="topologyPreviewLoading"
+                  @click="loadTopologyPreview"
+                >
+                  <RotateCcw v-if="!topologyPreviewLoading" class="size-3.5" aria-hidden="true" />
+                  刷新预览
+                </Button>
+              </div>
+            </div>
+            <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto p-2">
+              <div v-if="selectedTopologyDevices.length > 0" class="divide-y divide-border/60">
+                <div
+                  v-for="device in selectedTopologyDevices"
+                  :key="`preview-${device.id}`"
+                  class="group flex items-center justify-between gap-3 px-2.5 py-2 text-xs transition-colors hover:bg-bg-hover/50"
+                >
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span class="whitespace-nowrap font-mono font-medium text-foreground">{{ device.ip }}</span>
+                    <Badge size="sm" variant="outline" class="shrink-0">{{ device.vendor || '未知厂商' }}</Badge>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-3">
+                    <span class="flex items-center gap-1.5 text-muted-foreground">
+                      <span
+                        class="size-1.5 rounded-full"
+                        :class="findDevicePreview(device.id)?.resolution?.resolvedVendor ? 'bg-success' : 'bg-warning'"
+                      />
+                      <span class="font-medium text-foreground">
+                        {{ findDevicePreview(device.id)?.resolution?.resolvedVendor || topologyPreview?.defaultResolution?.resolvedVendor || topologyForm.vendor || 'huawei' }}
+                      </span>
+                      <span class="text-[11px] opacity-70">
+                        ({{ findDevicePreview(device.id)?.resolution?.vendorSource || topologyPreview?.defaultResolution?.vendorSource || 'fallback_default' }})
+                      </span>
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="size-6 text-muted-foreground opacity-60 hover:text-destructive group-hover:opacity-100"
+                      :aria-label="`移除设备 ${device.ip}`"
+                      @click="removeGroupDevice(device.id)"
+                    >
+                      <X class="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+              <EmptyState
+                v-else
+                title="尚未选择目标设备"
+                description="点击右上角「选择设备」添加拓扑采集目标"
+                class="h-full"
+              />
+            </div>
+          </div>
+
+          <!-- 右栏：覆盖摘要与提示 -->
+          <aside class="scrollbar-custom min-h-0 space-y-4 overflow-y-auto bg-muted/20 p-4">
+            <Alert variant="info" class="text-xs">
+              拓扑采集采用「固定字段 + 任务级覆盖」模式，点击下方按钮可直接在当前窗口内切换到「命令覆盖」标签进行定制。
+            </Alert>
+
+            <dl class="divide-y divide-border/60 text-xs">
+              <div class="flex items-center justify-between py-2">
+                <dt class="text-muted-foreground">默认解析厂商</dt>
+                <dd class="font-mono font-medium text-foreground">
+                  {{ topologyPreview?.defaultResolution?.resolvedVendor || topologyForm.vendor || 'huawei' }}
+                </dd>
+              </div>
+              <div class="flex items-center justify-between py-2">
+                <dt class="text-muted-foreground">已配置覆盖项</dt>
+                <dd class="font-mono font-semibold text-accent tabular-nums">
+                  {{ topologyOverrides.length }} 项
+                </dd>
+              </div>
+            </dl>
+
+            <div class="flex flex-col gap-2">
+              <Button variant="outline" size="sm" class="w-full" @click="selectTab('overrides')">
+                <Cpu class="size-3.5" aria-hidden="true" />
+                配置命令覆盖 ({{ topologyOverrides.length }})
+              </Button>
+              <Button
+                v-if="topologyOverrides.length > 0"
+                variant="ghost"
+                size="sm"
+                class="w-full text-destructive hover:text-destructive"
+                @click="clearAllTopologyOverrides"
+              >
+                清除全部覆盖项
+              </Button>
+            </div>
+
+            <Alert v-if="topologyPreviewDirty" variant="warning" class="text-xs">
+              检测到覆盖配置有变更，请点击「刷新预览」更新解析策略。
+            </Alert>
+            <Alert v-if="topologyInvalidCount > 0" variant="destructive" class="text-xs">
+              存在 {{ topologyInvalidCount }} 条已启用但内容为空的定制命令，保存前必须修正。
+            </Alert>
+            <Alert v-if="topologyPreviewError" variant="destructive" class="text-xs">
+              {{ topologyPreviewError }}
+            </Alert>
+          </aside>
+        </div>
+
+        <!-- 配置备份群组模式 -->
+        <div
+          v-else-if="isBackupTaskValue"
+          class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-2 lg:divide-x lg:divide-y-0"
+        >
+          <div class="flex min-h-0 flex-col gap-4 overflow-y-auto p-5">
+            <Alert variant="info" class="text-xs">
+              配置备份任务将执行下方查询命令，解析启动配置路径后通过 SFTP 下载保存。
+            </Alert>
+            <div class="space-y-1.5">
+              <label class="block text-xs font-medium text-text-secondary">配置查询命令</label>
+              <Input v-model="backupForm.startupCommand" class="font-mono" placeholder="例如: display startup" />
+            </div>
+          </div>
+
+          <div class="flex min-h-0 flex-col overflow-hidden">
+            <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-muted/20 px-4 py-2.5">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="shrink-0 text-xs font-semibold text-foreground">执行目标</span>
+                <Badge size="sm" variant="info" class="font-mono tabular-nums">
+                  已选 {{ groupForm.deviceIDs.length }} 台
+                </Badge>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <Button variant="outline" size="sm" @click="openDeviceSelector">
+                  <Search class="size-3.5" aria-hidden="true" />
+                  选择设备
+                </Button>
+                <Button
+                  v-if="groupForm.deviceIDs.length > 0"
+                  variant="ghost"
+                  size="sm"
+                  class="text-muted-foreground hover:text-destructive"
+                  @click="clearGroupDevices"
+                >
+                  清空
+                </Button>
+              </div>
+            </div>
+            <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto p-2">
+              <div v-if="selectedTopologyDevices.length > 0" class="space-y-1">
+                <div
+                  v-for="device in selectedTopologyDevices"
+                  :key="device.id"
+                  class="group flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs transition-colors hover:bg-bg-hover/60"
+                >
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span class="whitespace-nowrap font-mono font-medium text-foreground">{{ device.ip }}</span>
+                    <Badge size="sm" variant="secondary" class="shrink-0">{{ device.protocol }}</Badge>
+                    <span class="truncate text-[11px] text-muted-foreground">{{ device.group || '默认分组' }}</span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="size-6 shrink-0 text-muted-foreground opacity-60 hover:text-destructive group-hover:opacity-100"
+                    :aria-label="`移除设备 ${device.ip}`"
+                    @click="removeGroupDevice(device.id)"
+                  >
+                    <X class="size-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+              <EmptyState
+                v-else
+                title="尚未选择目标设备"
+                description="点击右上角「选择设备」添加备份目标"
+                class="h-full"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- 分别绑定模式 (模式B) -->
+        <div v-else class="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div class="flex shrink-0 items-center justify-between gap-3 border-b border-border/80 bg-muted/20 px-4 py-2.5">
+            <span class="text-xs text-muted-foreground">
+              分别绑定模式下，可为不同设备组合配置独立执行命令集
+            </span>
+            <Button size="sm" @click="addBindingItem">
+              <Plus class="size-3.5" aria-hidden="true" />
+              新增组合项
+            </Button>
+          </div>
+          <div class="scrollbar-custom min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+            <div
+              v-for="(item, index) in bindingForm.items"
+              :key="`binding-item-${index}`"
+              class="overflow-hidden rounded-xl border border-border bg-card"
+            >
+              <div class="flex items-center justify-between border-b border-border/70 bg-muted/20 px-3.5 py-2">
+                <div class="flex items-center gap-2">
+                  <span class="inline-flex size-5 items-center justify-center rounded-full bg-accent-bg font-mono text-[11px] font-semibold text-accent">
+                    {{ index + 1 }}
+                  </span>
+                  <span class="text-xs font-semibold text-foreground">组合配置项</span>
+                  <Badge size="sm" variant="secondary" class="font-mono tabular-nums">
+                    已选 {{ item.deviceIDs.length }} 台
+                  </Badge>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="text-destructive hover:bg-error-bg hover:text-destructive"
+                  @click="removeBindingItem(index)"
+                >
+                  移除
+                </Button>
+              </div>
+              <div class="grid grid-cols-1 divide-y divide-border/70 lg:grid-cols-[280px_1fr] lg:divide-x lg:divide-y-0">
+                <div class="flex flex-col gap-2 p-3">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-medium text-text-secondary">目标设备</span>
+                    <Button variant="outline" size="sm" @click="openBindingDeviceSelector(index)">
+                      <Search class="size-3.5" aria-hidden="true" />
+                      选择设备
+                    </Button>
+                  </div>
+                  <div v-if="item.deviceIDs.length > 0" class="scrollbar-custom flex max-h-[24vh] flex-wrap gap-1.5 overflow-y-auto pt-1">
+                    <Badge
+                      v-for="device in devicesByIds(item.deviceIDs)"
+                      :key="`${index}-${device.id}`"
+                      variant="secondary"
+                      size="sm"
+                      class="gap-1 pr-1 font-mono"
+                    >
+                      <span>{{ device.ip }}</span>
+                      <button
+                        type="button"
+                        :aria-label="`移除设备 ${device.ip}`"
+                        class="rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
+                        @click="toggleBindingDevice(index, device.id)"
+                      >
+                        <X class="size-3" aria-hidden="true" />
+                      </button>
+                    </Badge>
+                  </div>
+                  <p v-else class="py-4 text-center text-xs text-muted-foreground">
+                    尚未选择设备
+                  </p>
+                </div>
+                <div class="flex flex-col gap-1.5 p-3">
+                  <label class="text-xs font-medium text-text-secondary">执行命令内容</label>
+                  <Textarea
+                    v-model="item.commandsText"
+                    :rows="6"
+                    placeholder="每行输入一条命令"
+                    class="min-h-44 flex-1 bg-terminal-bg/60 font-mono text-xs text-terminal-text"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <EmptyState
+              v-if="bindingForm.items.length === 0"
+              title="暂无组合项"
+              description="点击右上角「新增组合项」开始配置设备与命令"
+            />
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: 命令覆盖（仅拓扑任务，内联消除弹窗套弹窗） -->
+      <section
+        v-show="activeTab === 'overrides' && isTopologyTaskValue"
+        class="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/20 px-4 py-2">
+          <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Info class="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+            任务级覆盖优先级高于全局默认；如需退回厂商默认，点击右侧「恢复继承」。
           </span>
-          <div class="flex items-center gap-2">
+          <div class="flex shrink-0 items-center gap-2">
+            <span v-if="topologyPreviewDirty" class="text-[11px] font-medium text-warning">
+              存在未刷新的覆盖变更
+            </span>
             <Button
-              variant="default"
+              v-if="topologyOverrides.length > 0"
+              variant="ghost"
+              size="sm"
+              class="text-destructive hover:text-destructive"
+              @click="clearAllTopologyOverrides"
+            >
+              清空覆盖
+            </Button>
+            <Button
+              variant="outline"
               size="sm"
               :loading="topologyPreviewLoading"
               @click="loadTopologyPreview"
-              class="!rounded-md"
             >
+              <RotateCcw v-if="!topologyPreviewLoading" class="size-3.5" aria-hidden="true" />
               刷新解析预览
             </Button>
-            <span v-if="topologyPreviewDirty" class="text-warning font-semibold animate-pulse">
-              (检测到未刷新的覆盖项)
-            </span>
           </div>
         </div>
 
-        <!-- 两栏配置主体 -->
-        <div class="flex-1 flex gap-4 min-h-0">
-          <!-- 左栏: 字段导航 -->
-          <div class="w-72 flex-shrink-0 flex flex-col border border-border bg-bg-panel rounded-xl overflow-hidden">
-            <!-- 指标小看板 -->
-            <div class="p-3 border-b border-border grid grid-cols-2 gap-2 bg-bg-secondary/40">
-              <div class="bg-bg-card border border-border/80 rounded-lg p-2 text-center">
-                <span class="block text-sm font-bold text-text-primary">{{ topologyPreviewCommands.length }}</span>
-                <span class="text-[9px] text-text-muted uppercase tracking-wider">总字段数</span>
+        <div class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden md:grid-cols-[260px_1fr] md:divide-x md:divide-y-0">
+          <!-- 左栏：字段列表 -->
+          <div class="flex min-h-0 flex-col overflow-hidden bg-muted/10">
+            <div class="shrink-0 space-y-2 border-b border-border/70 p-2.5">
+              <div class="flex items-center justify-between px-0.5 text-[11px] text-muted-foreground tabular-nums">
+                <span>总字段 <strong class="font-semibold text-foreground">{{ topologyPreviewCommands.length }}</strong></span>
+                <span>已覆盖 <strong class="font-semibold text-accent">{{ topologyOverrides.length }}</strong></span>
               </div>
-              <div class="bg-bg-card border border-border/80 rounded-lg p-2 text-center">
-                <span class="block text-sm font-bold text-accent">{{ topologyOverrides.length }}</span>
-                <span class="text-[9px] text-text-muted uppercase tracking-wider">已覆盖项</span>
-              </div>
-            </div>
-
-            <!-- 过滤搜索 -->
-            <div class="p-3 border-b border-border bg-bg-secondary/20">
               <Input
                 v-model="overrideSearchQuery"
                 placeholder="搜索字段或 Key..."
@@ -579,183 +632,180 @@
                 size="sm"
               >
                 <template #prefix>
-                  <Search class="w-4 h-4 text-text-muted" />
+                  <Search class="size-3.5" aria-hidden="true" />
                 </template>
               </Input>
             </div>
-
-            <!-- 列表 -->
-            <div class="flex-1 overflow-y-auto p-2 space-y-1.5 bg-bg-secondary/5">
-              <div
+            <div class="scrollbar-custom min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+              <button
                 v-for="command in filteredPreviewCommands"
                 :key="command.fieldKey"
-                @click="selectedOverrideFieldKey = command.fieldKey"
-                class="p-2.5 border rounded-lg cursor-pointer transition-all duration-150 select-none flex flex-col gap-1"
-                :class="[
+                type="button"
+                class="flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors"
+                :class="
                   selectedOverrideFieldKey === command.fieldKey
-                    ? 'bg-accent/10 border-accent shadow-sm'
-                    : 'bg-bg-card border-border/60 hover:bg-bg-hover hover:border-border'
-                ]"
+                    ? 'border-accent/50 bg-accent-bg'
+                    : 'border-transparent hover:bg-bg-hover/60'
+                "
+                @click="selectedOverrideFieldKey = command.fieldKey"
               >
                 <div class="flex items-center justify-between gap-2">
-                  <span 
-                    class="font-bold text-xs text-text-primary line-clamp-1 transition-colors"
-                    :class="{'text-accent': selectedOverrideFieldKey === command.fieldKey}"
+                  <span
+                    class="truncate text-xs font-medium"
+                    :class="selectedOverrideFieldKey === command.fieldKey ? 'text-accent' : 'text-foreground'"
                   >
                     {{ command.displayName || command.fieldKey }}
                   </span>
-                  <span 
-                    class="w-1.5 h-1.5 rounded-full flex-shrink-0"
-                    :class="[topologyEnabledValue(command.fieldKey, command.enabled) ? 'bg-success shadow-[0_0_4px_var(--color-success)]' : 'bg-text-muted/30']"
-                  ></span>
+                  <span
+                    class="size-1.5 shrink-0 rounded-full"
+                    :class="topologyEnabledValue(command.fieldKey, command.enabled) ? 'bg-success' : 'bg-text-muted/30'"
+                  />
                 </div>
-                <span class="text-[10px] text-text-muted font-mono truncate">{{ command.fieldKey }}</span>
-                
-                <div class="flex items-center gap-1.5 mt-0.5">
-                  <Badge v-if="command.required" variant="warning" class="!px-1 !h-4 !line-height-4 !rounded">
-                    必填
-                  </Badge>
-                  <Badge v-if="findTopologyOverride(command.fieldKey)" variant="destructive" class="!px-1 !h-4 !line-height-4 !rounded">
-                    已覆盖
-                  </Badge>
+                <div class="flex items-center justify-between gap-1.5">
+                  <span class="truncate font-mono text-[10px] text-muted-foreground">{{ command.fieldKey }}</span>
+                  <div class="flex shrink-0 items-center gap-1">
+                    <Badge v-if="command.required" size="sm" variant="warning" class="px-1 text-[10px] leading-4">必填</Badge>
+                    <Badge v-if="findTopologyOverride(command.fieldKey)" size="sm" variant="destructive" class="px-1 text-[10px] leading-4">已覆盖</Badge>
+                  </div>
                 </div>
-              </div>
-              <div v-if="filteredPreviewCommands.length === 0" class="text-center py-6 text-xs text-text-muted">
-                未找到匹配字段
+              </button>
+              <div v-if="filteredPreviewCommands.length === 0" class="py-8 text-center text-xs text-muted-foreground">
+                {{ topologyPreviewCommands.length === 0 ? '请先在「目标与预览」中选择设备' : '未找到匹配字段' }}
               </div>
             </div>
           </div>
 
-          <!-- 右栏: 详细编辑区 -->
-          <div class="flex-1 flex flex-col border border-border bg-bg-card rounded-xl overflow-hidden">
-            <div v-if="currentOverrideField" class="flex-1 flex flex-col min-h-0">
-              
-              <!-- 头部信息 -->
-              <div class="p-4 border-b border-border bg-bg-secondary/40 flex items-start justify-between gap-4 flex-shrink-0">
-                <div class="space-y-1 min-w-0">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <h4 class="text-sm font-bold text-text-primary">{{ currentOverrideField.displayName || currentOverrideField.fieldKey }}</h4>
-                    <span class="text-[10px] font-mono px-1.5 py-0.2 rounded bg-bg-panel border border-border text-text-secondary truncate max-w-[150px]">{{ currentOverrideField.fieldKey }}</span>
+          <!-- 右栏：字段详情编辑 -->
+          <div class="flex min-h-0 flex-col overflow-hidden">
+            <template v-if="currentOverrideField">
+              <div class="flex shrink-0 items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h4 class="text-sm font-semibold text-foreground">
+                      {{ currentOverrideField.displayName || currentOverrideField.fieldKey }}
+                    </h4>
+                    <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-text-secondary">
+                      {{ currentOverrideField.fieldKey }}
+                    </span>
+                    <Badge v-if="currentOverrideField.required" size="sm" variant="warning">必填</Badge>
+                    <Badge size="sm" :variant="sourceType(currentOverrideField.commandSource)">
+                      {{ sourceLabel(currentOverrideField.commandSource) }}
+                    </Badge>
                   </div>
-                  <p class="text-[11px] text-text-muted leading-relaxed max-w-xl truncate">
-                    {{ currentOverrideField.description || "暂无描述说明。" }}
+                  <p class="mt-1 text-xs text-muted-foreground">
+                    {{ currentOverrideField.description || '暂无描述说明。' }}
                   </p>
                 </div>
-                <div class="flex items-center gap-1.5 flex-shrink-0">
-                  <Badge v-if="currentOverrideField.required" variant="warning" class="!rounded-md">
-                    必填
-                  </Badge>
-                  <Button
-                    v-if="findTopologyOverride(currentOverrideField.fieldKey)"
-                    variant="secondary"
-                    size="sm"
-                    @click="resetTopologyOverride(currentOverrideField.fieldKey)"
-                    class="!rounded-md"
-                  >
-                    <RotateCcw class="w-4 h-4 shrink-0" />
-                    恢复继承
-                  </Button>
-                </div>
+                <Button
+                  v-if="findTopologyOverride(currentOverrideField.fieldKey)"
+                  variant="outline"
+                  size="sm"
+                  @click="resetTopologyOverride(currentOverrideField.fieldKey)"
+                >
+                  <RotateCcw class="size-3.5" aria-hidden="true" />
+                  恢复继承
+                </Button>
               </div>
 
-              <!-- 主编辑体 -->
-              <div class="flex-1 overflow-y-auto p-4 flex flex-col gap-4">
-                <!-- 命令输入 -->
-                <div class="flex-1 flex flex-col gap-1.5 min-h-[10rem]">
-                  <div class="flex items-center justify-between shrink-0">
-                    <label class="text-xs font-semibold text-text-muted uppercase tracking-wider flex items-center gap-1">
-                      <Cpu class="w-4 h-4 shrink-0" />
+              <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4">
+                <div class="flex min-h-0 flex-1 flex-col gap-1.5">
+                  <div class="flex shrink-0 items-center justify-between">
+                    <label class="flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+                      <Cpu class="size-3.5" aria-hidden="true" />
                       定制采集命令
                     </label>
-                    <span class="text-[10px] text-text-muted font-mono bg-bg-panel px-1.5 py-0.2 rounded border border-border/60">
-                      绑定: {{ currentOverrideField.parserBinding || "无" }}
+                    <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      绑定: {{ currentOverrideField.parserBinding || '无' }}
                     </span>
                   </div>
-                  <div class="border border-border/80 focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--color-accent-bg)] rounded-lg bg-bg-panel overflow-hidden transition-all flex flex-col flex-1">
-                    <textarea
-                      :value="topologyCommandValue(currentOverrideField.fieldKey, currentOverrideField.command)"
-                      @input="onTopologyCommandInput(currentOverrideField.fieldKey, $event)"
-                      placeholder="输入该任务专属的采集命令。留空表示继续继承厂商默认配置"
-                      class="premium-textarea h-full"
-                    ></textarea>
-                  </div>
+                  <Textarea
+                    :model-value="topologyCommandValue(currentOverrideField.fieldKey, currentOverrideField.command)"
+                    placeholder="输入该任务专属的采集命令；留空表示继承厂商默认配置"
+                    class="min-h-0 flex-1 resize-none bg-terminal-bg/60 font-mono text-xs leading-relaxed text-terminal-text"
+                    @update:model-value="onTopologyCommandUpdate(currentOverrideField.fieldKey, $event)"
+                  />
                 </div>
 
-                <!-- 超时与开关 Grid -->
-                <div class="bg-bg-secondary/20 border border-border/60 rounded-lg p-4 space-y-4 shrink-0">
-                  <div class="grid grid-cols-2 gap-4">
-                    <!-- 超时秒数 -->
-                    <div class="space-y-1">
-                      <label class="text-xs font-medium text-text-primary block">采集超时 (秒)</label>
-                      <Input
-                        type="number"
-                        :model-value="topologyTimeoutValue(currentOverrideField.fieldKey, currentOverrideField.timeoutSec)"
-                        @update:model-value="(val: string | number) => onTopologyTimeoutChange(currentOverrideField!.fieldKey, val === '' ? null : Math.min(3600, Math.max(1, Number(val) || 1)))"
-                        :min="1"
-                        :max="3600"
-                        class="w-full"
-                        size="sm"
+                <div class="grid shrink-0 grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div class="space-y-1">
+                    <label class="block text-xs font-medium text-text-secondary">采集超时（秒）</label>
+                    <Input
+                      type="number"
+                      size="sm"
+                      :min="1"
+                      :max="3600"
+                      :model-value="topologyTimeoutValue(currentOverrideField.fieldKey, currentOverrideField.timeoutSec)"
+                      @update:model-value="(val: string | number) => onTopologyTimeoutChange(currentOverrideField!.fieldKey, val === '' ? null : Math.min(3600, Math.max(1, Number(val) || 1)))"
+                    />
+                  </div>
+                  <div class="space-y-1">
+                    <label class="block text-xs font-medium text-text-secondary">启用状态</label>
+                    <div class="flex h-7 items-center gap-2 rounded-lg border border-border bg-muted/20 px-2.5">
+                      <Switch
+                        :model-value="topologyEnabledValue(currentOverrideField.fieldKey, currentOverrideField.enabled)"
+                        @update:model-value="(val: boolean) => onTopologyEnabledChangeDirect(currentOverrideField!.fieldKey, val)"
                       />
+                      <span class="truncate text-xs text-muted-foreground">
+                        {{ topologyEnabledValue(currentOverrideField.fieldKey, currentOverrideField.enabled) ? '任务中执行此字段采集' : '跳过此字段' }}
+                      </span>
                     </div>
-
-                    <!-- 启用开关 -->
-                    <div class="space-y-1">
-                      <label class="text-xs font-medium text-text-primary block">启用状态</label>
-                      <div class="flex items-center gap-2.5 py-0.5 px-2 bg-bg-panel border border-border/60 rounded h-[30px]">
-                        <Switch
-                          :model-value="topologyEnabledValue(currentOverrideField.fieldKey, currentOverrideField.enabled)"
-                          @update:model-value="(val: boolean) => onTopologyEnabledChangeDirect(currentOverrideField!.fieldKey, val)"
-                        />
-                        <span class="text-[11px] text-text-muted truncate">
-                          {{ topologyEnabledValue(currentOverrideField.fieldKey, currentOverrideField.enabled) ? '任务中执行此字段采集' : '跳过此字段' }}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- 只读基础继承属性 -->
-                <div class="bg-bg-panel/40 border border-border/50 rounded-lg p-3 space-y-2 text-[11px] shrink-0">
-                  <div class="flex justify-between">
-                    <span class="text-text-muted">本任务解析厂商：</span>
-                    <span class="font-medium text-text-primary">{{ currentOverrideField.resolvedVendor || "-" }}</span>
-                  </div>
-                  <div class="flex justify-between">
-                    <span class="text-text-muted">指令当前继承来源：</span>
-                    <span class="font-medium text-text-primary">
-                      <Badge :variant="sourceType(currentOverrideField.commandSource)" class="!rounded !px-1.5">
-                        {{ sourceLabel(currentOverrideField.commandSource) }}
-                      </Badge>
-                    </span>
                   </div>
                 </div>
               </div>
-            </div>
-
-            <!-- 缺省空白 -->
-            <div v-else class="flex-1 flex flex-col items-center justify-center p-6 text-center bg-bg-secondary/10">
-              <EmptyState title="请在左侧选择需要覆盖配置字段" />
-            </div>
+            </template>
+            <EmptyState
+              v-else
+              title="请在左侧选择字段"
+              description="选择字段后可在此处定制采集命令、超时与启用状态"
+              class="h-full"
+            />
           </div>
         </div>
-      </div>
-      
-      <template #footer>
-        <div class="flex justify-end gap-2 border-t border-border/60 pt-3">
-          <Button @click="showTopologyOverrideDialog = false" variant="default" class="!rounded-md">
-            确定并关闭
-          </Button>
-        </div>
-      </template>
-    </Dialog>
-  </div>
+      </section>
+    </template>
+
+    <template #footer-left>
+      <span v-if="formError" class="font-medium text-destructive" role="alert">{{ formError }}</span>
+      <span v-else>{{ footerHint }}</span>
+    </template>
+    <template #footer>
+      <Button variant="outline" @click="closeModal">取消</Button>
+      <Button
+        variant="default"
+        :loading="saving"
+        :disabled="loading || !task"
+        @click="submit"
+      >
+        {{ saving ? '保存中...' : '保存任务' }}
+      </Button>
+    </template>
+  </Dialog>
+
+  <!-- 设备选择弹窗 -->
+  <DeviceSelectorModal
+    v-model:visible="showDeviceSelector"
+    :devices="allDevices"
+    :selected-i-ps="selectorInitialIPs"
+    title="选择目标设备"
+    @confirm="handleDeviceConfirm"
+  />
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
-import { Cpu, Info, RotateCcw, Search } from "@lucide/vue";
-import { Badge, Button, Dialog, EmptyState, Input, Switch } from "@/shared/components/ui";
-import { TopologyCommandAPI } from "../../services/api";
+import { computed, reactive, ref, watch } from 'vue'
+import { Cpu, Info, Loader2, Plus, RotateCcw, Search, X } from '@lucide/vue'
+import {
+  Alert,
+  Badge,
+  Button,
+  Dialog,
+  EmptyState,
+  Input,
+  Select,
+  Switch,
+  Textarea,
+} from '@/shared/components/ui'
+import { TopologyCommandAPI } from '../../services/api'
 import type {
   CommandGroup,
   DeviceAsset,
@@ -763,583 +813,631 @@ import type {
   TaskItem,
   TopologyCommandPreviewView,
   TopologyTaskFieldOverride,
-} from "../../services/api";
-import DeviceSelectorModal from "./DeviceSelectorModal.vue";
+} from '../../services/api'
+import DeviceSelectorModal from './DeviceSelectorModal.vue'
 
 type TaskGroupWithTopologyOverrides = TaskGroup & {
-  topologyFieldOverrides?: TopologyTaskFieldOverride[];
-};
+  topologyFieldOverrides?: TopologyTaskFieldOverride[]
+}
 
 type BindingItemForm = {
-  deviceIDs: number[];
-  commandsText: string;
-};
+  deviceIDs: number[]
+  commandsText: string
+}
+
+type TabKey = 'basic' | 'config' | 'overrides'
 
 const props = defineProps<{
-  modelValue: boolean;
-  task: TaskGroup | null;
-  allDevices: DeviceAsset[];
-  commandGroups: CommandGroup[];
-  loading: boolean;
-  saving: boolean;
-}>();
+  modelValue: boolean
+  task: TaskGroup | null
+  allDevices: DeviceAsset[]
+  commandGroups: CommandGroup[]
+  loading: boolean
+  saving: boolean
+}>()
 
 const emit = defineEmits<{
-  (e: "update:modelValue", value: boolean): void;
-  (e: "save", payload: TaskGroup): void;
-}>();
+  (e: 'update:modelValue', value: boolean): void
+  (e: 'save', payload: TaskGroup): void
+}>()
 
-const tabs = [
-  { key: 'basic', label: '基础与执行参数' },
-  { key: 'config', label: '目标与指令配置' }
-] as const;
+const dialogOpen = computed({
+  get: () => props.modelValue,
+  set: (value: boolean) => emit('update:modelValue', value),
+})
 
-const activeTab = ref<typeof tabs[number]['key']>('basic');
+const activeTab = ref<TabKey>('basic')
+
+const form = reactive({
+  name: '',
+  description: '',
+  tags: [] as string[],
+  enableRawLog: false,
+})
+
+const executionForm = reactive({
+  maxWorkers: 10,
+  timeout: 60,
+})
+
+const topologyForm = reactive({
+  vendor: '',
+  autoBuildTopology: true,
+})
+
+const groupForm = reactive({
+  commandGroupId: 0,
+  deviceIDs: [] as number[],
+})
+
+const backupForm = reactive({
+  startupCommand: 'display startup',
+  saveRootPath: '',
+  dirNamePattern: '%Y-%M-%D',
+  fileNamePattern: '%H_startup_%h%m%s.cfg',
+  sftpTimeoutSec: 0,
+})
+
+const bindingForm = reactive({
+  items: [] as BindingItemForm[],
+})
+
+const newTag = ref('')
+const formError = ref('')
+const topologyOverrides = ref<TopologyTaskFieldOverride[]>([])
+const topologyPreview = ref<TopologyCommandPreviewView | null>(null)
+const topologyPreviewLoading = ref(false)
+const topologyPreviewError = ref('')
+const topologyPreviewDirty = ref(false)
+
+const selectedOverrideFieldKey = ref('')
+const overrideSearchQuery = ref('')
+
+const showDeviceSelector = ref(false)
+const activeBindingIndex = ref<number | null>(null)
+
+const isTopologyTaskValue = computed(() => props.task?.taskType === 'topology')
+const isBackupTaskValue = computed(() => props.task?.taskType === 'backup')
+
+const taskTypeLabel = computed(() =>
+  isTopologyTaskValue.value ? '拓扑任务' : isBackupTaskValue.value ? '配置备份' : '普通执行',
+)
+
+const footerHint = computed(() =>
+  isTopologyTaskValue.value
+    ? '拓扑任务支持编辑基础配置、设备范围与内联命令覆盖'
+    : '任务执行中不可编辑 · 模式不可切换',
+)
+
+const tabs = computed<Array<{ key: TabKey; label: string; badge?: number }>>(() => {
+  if (isTopologyTaskValue.value) {
+    return [
+      { key: 'basic', label: '基础参数' },
+      { key: 'config', label: '目标与预览' },
+      {
+        key: 'overrides',
+        label: '命令覆盖',
+        badge: topologyOverrides.value.length > 0 ? topologyOverrides.value.length : undefined,
+      },
+    ]
+  }
+  return [
+    { key: 'basic', label: '基础参数' },
+    { key: 'config', label: '目标与指令' },
+  ]
+})
+
+const commandGroupOptions = computed(() => [
+  { label: '请选择命令组', value: 0 },
+  ...props.commandGroups.map((group) => ({
+    label: `${group.name} (${group.commands.length} 条命令)`,
+    value: group.id,
+  })),
+])
+
+const selectedGroupCommands = computed(() => {
+  const current = props.commandGroups.find(
+    (group) => group.id === groupForm.commandGroupId,
+  )
+  return current?.commands ?? []
+})
+
+const topologyVendorOptions = computed(() => {
+  const values = new Set<string>(['huawei', 'h3c', 'cisco'])
+  for (const device of props.allDevices as Array<{ vendor?: string }>) {
+    const vendor = String(device?.vendor || '').trim().toLowerCase()
+    if (vendor) values.add(vendor)
+  }
+  if (topologyForm.vendor) {
+    values.add(topologyForm.vendor.trim().toLowerCase())
+  }
+  return Array.from(values).filter(Boolean).sort()
+})
+
+const topologyVendorSelectOptions = computed(() => [
+  { label: '按设备资产（默认华为）', value: '' },
+  ...topologyVendorOptions.value.map((vendor) => ({ label: vendor, value: vendor })),
+])
+
+const selectedTopologyDevices = computed(() =>
+  props.allDevices.filter((device) => groupForm.deviceIDs.includes(device.id)),
+)
+
+const selectorInitialIPs = computed(() => {
+  if (activeBindingIndex.value !== null) {
+    const item = bindingForm.items[activeBindingIndex.value]
+    if (!item) return []
+    return devicesByIds(item.deviceIDs).map((d) => d.ip)
+  }
+  return selectedTopologyDevices.value.map((d) => d.ip)
+})
+
+const topologyPreviewCommands = computed(
+  () => topologyPreview.value?.defaultResolution?.commands || [],
+)
+
+const currentOverrideField = computed(() =>
+  topologyPreviewCommands.value.find((item) => item.fieldKey === selectedOverrideFieldKey.value),
+)
+
+const filteredPreviewCommands = computed(() => {
+  const query = overrideSearchQuery.value.trim().toLowerCase()
+  if (!query) return topologyPreviewCommands.value
+  return topologyPreviewCommands.value.filter((item) => {
+    const keyMatch = String(item.fieldKey || '').toLowerCase().includes(query)
+    const nameMatch = String(item.displayName || '').toLowerCase().includes(query)
+    const descMatch = String(item.description || '').toLowerCase().includes(query)
+    return keyMatch || nameMatch || descMatch
+  })
+})
+
+const topologyInvalidCount = computed(
+  () =>
+    topologyPreviewCommands.value.filter((cmd) => {
+      const isEnabled = topologyEnabledValue(cmd.fieldKey, cmd.enabled)
+      const commandStr = topologyCommandValue(cmd.fieldKey, cmd.command)
+      return isEnabled && String(commandStr).trim() === ''
+    }).length,
+)
+
+function selectTab(key: TabKey) {
+  activeTab.value = key
+  if (key === 'overrides') {
+    ensureOverrideFieldSelected()
+  }
+}
+
+function ensureOverrideFieldSelected() {
+  if (topologyPreviewCommands.value.length > 0) {
+    if (!topologyPreviewCommands.value.some((item) => item.fieldKey === selectedOverrideFieldKey.value)) {
+      selectedOverrideFieldKey.value = topologyPreviewCommands.value[0]?.fieldKey || ''
+    }
+  } else {
+    selectedOverrideFieldKey.value = ''
+  }
+}
+
+function devicesByIds(ids: number[]): DeviceAsset[] {
+  return props.allDevices.filter((device) => ids.includes(device.id))
+}
+
+function openDeviceSelector() {
+  activeBindingIndex.value = null
+  showDeviceSelector.value = true
+}
+
+function openBindingDeviceSelector(index: number) {
+  activeBindingIndex.value = index
+  showDeviceSelector.value = true
+}
+
+function handleDeviceConfirm(devices: DeviceAsset[]) {
+  const ids = devices.map((d) => d.id)
+  if (activeBindingIndex.value !== null) {
+    const item = bindingForm.items[activeBindingIndex.value]
+    if (item) item.deviceIDs = ids
+    activeBindingIndex.value = null
+    return
+  }
+  groupForm.deviceIDs = ids
+}
+
+function removeGroupDevice(deviceId: number) {
+  groupForm.deviceIDs = groupForm.deviceIDs.filter((id) => id !== deviceId)
+}
+
+function clearGroupDevices() {
+  groupForm.deviceIDs = []
+}
+
+function clearAllTopologyOverrides() {
+  topologyOverrides.value = []
+  markTopologyPreviewDirty()
+  void loadTopologyPreview()
+}
+
+function onTopologyTimeoutChange(fieldKey: string, val: number | null) {
+  const value = val || 0
+  const override = ensureTopologyOverride(fieldKey)
+  override.timeoutSec = value > 0 ? value : 0
+  compactTopologyOverride(fieldKey)
+  markTopologyPreviewDirty()
+}
+
+function onTopologyEnabledChangeDirect(fieldKey: string, val: boolean) {
+  const override = ensureTopologyOverride(fieldKey)
+  override.enabled = val
+  compactTopologyOverride(fieldKey)
+  markTopologyPreviewDirty()
+}
 
 watch(
   () => props.modelValue,
   (value) => {
     if (value) {
-      activeTab.value = 'basic';
+      activeTab.value = 'basic'
     } else {
-      showTopologyOverrideDialog.value = false;
-      showDeviceSelector.value = false;
+      showDeviceSelector.value = false
+      activeBindingIndex.value = null
     }
-  }
-);
-
-const form = reactive({
-  name: "",
-  description: "",
-  tags: [] as string[],
-  enableRawLog: false,
-});
-
-const executionForm = reactive({
-  maxWorkers: 10,
-  timeout: 60,
-});
-
-const topologyForm = reactive({
-  vendor: "",
-  autoBuildTopology: true,
-});
-
-const groupForm = reactive({
-  commandGroupId: 0,
-  deviceIDs: [] as number[],
-});
-
-const backupForm = reactive({
-  startupCommand: "display startup",
-  saveRootPath: "",
-  dirNamePattern: "%Y-%M-%D",
-  fileNamePattern: "%H_startup_%h%m%s.cfg",
-  sftpTimeoutSec: 0,
-});
-
-const bindingForm = reactive({
-  items: [] as BindingItemForm[],
-});
-
-const newTag = ref("");
-const formError = ref("");
-const topologyOverrides = ref<TopologyTaskFieldOverride[]>([]);
-const topologyPreview = ref<TopologyCommandPreviewView | null>(null);
-const topologyPreviewLoading = ref(false);
-const topologyPreviewError = ref("");
-const topologyPreviewDirty = ref(false);
-
-// 新增：任务级覆盖 Dialog 相关响应式状态
-const showTopologyOverrideDialog = ref(false);
-const selectedOverrideFieldKey = ref("");
-const overrideSearchQuery = ref("");
-
-// 计算属性：当前在弹窗中选中的预览字段对象
-const currentOverrideField = computed(() => {
-  return topologyPreviewCommands.value.find(item => item.fieldKey === selectedOverrideFieldKey.value);
-});
-
-// 计算属性：弹窗内模糊过滤后的预览字段列表
-const filteredPreviewCommands = computed(() => {
-  const query = overrideSearchQuery.value.trim().toLowerCase();
-  if (!query) return topologyPreviewCommands.value;
-  return topologyPreviewCommands.value.filter((item) => {
-    const keyMatch = String(item.fieldKey || "").toLowerCase().includes(query);
-    const nameMatch = String(item.displayName || "").toLowerCase().includes(query);
-    const descMatch = String(item.description || "").toLowerCase().includes(query);
-    return keyMatch || nameMatch || descMatch;
-  });
-});
-
-// 打开覆盖弹窗，默认选中第一个有效字段
-function openTopologyOverrideDialog() {
-  showTopologyOverrideDialog.value = true;
-  if (topologyPreviewCommands.value.length > 0) {
-    if (!topologyPreviewCommands.value.some(item => item.fieldKey === selectedOverrideFieldKey.value)) {
-      selectedOverrideFieldKey.value = topologyPreviewCommands.value[0]?.fieldKey || "";
-    }
-  } else {
-    selectedOverrideFieldKey.value = "";
-  }
-}
-
-// 一键清除全部任务级覆盖
-function clearAllTopologyOverrides() {
-  topologyOverrides.value = [];
-  markTopologyPreviewDirty();
-  void loadTopologyPreview();
-}
-
-// 数值输入适配：修改超时时间
-function onTopologyTimeoutChange(fieldKey: string, val: number | null) {
-  const value = val || 0;
-  const override = ensureTopologyOverride(fieldKey);
-  override.timeoutSec = value > 0 ? value : 0;
-  compactTopologyOverride(fieldKey);
-  markTopologyPreviewDirty();
-}
-
-// 开关输入适配：修改启用状态
-function onTopologyEnabledChangeDirect(fieldKey: string, val: boolean) {
-  const override = ensureTopologyOverride(fieldKey);
-  override.enabled = val;
-  compactTopologyOverride(fieldKey);
-  markTopologyPreviewDirty();
-}
-
-// 设备选择弹窗状态
-const showDeviceSelector = ref(false);
-
-// 打开设备选择弹窗
-const openDeviceSelector = () => {
-  showDeviceSelector.value = true;
-};
-
-// 确认设备选择
-const handleDeviceConfirm = (devices: DeviceAsset[]) => {
-  groupForm.deviceIDs = devices.map(d => d.id);
-};
+  },
+)
 
 watch(
   () => [props.task, props.modelValue] as const,
   ([task, visible]) => {
-    if (!visible || !task) {
-      return;
-    }
-    hydrateForm(task);
-    if (task.taskType === "topology") {
-      void loadTopologyPreview();
+    if (!visible || !task) return
+    hydrateForm(task)
+    if (task.taskType === 'topology') {
+      void loadTopologyPreview()
     }
   },
   { immediate: true },
-);
-
-const selectedGroupCommands = computed(() => {
-  const current = props.commandGroups.find(
-    (group) => group.id === groupForm.commandGroupId,
-  );
-  return current?.commands ?? [];
-});
-
-const isTopologyTaskValue = computed(() => props.task?.taskType === "topology");
-const isBackupTaskValue = computed(() => props.task?.taskType === "backup");
-
-const topologyVendorOptions = computed(() => {
-  const values = new Set<string>(["huawei", "h3c", "cisco"]);
-  for (const device of props.allDevices as Array<any>) {
-    const vendor = String(device?.vendor || "")
-      .trim()
-      .toLowerCase();
-    if (vendor) {
-      values.add(vendor);
-    }
-  }
-  if (topologyForm.vendor) {
-    values.add(topologyForm.vendor.trim().toLowerCase());
-  }
-  return Array.from(values).filter(Boolean).sort();
-});
-
-const selectedTopologyDevices = computed(() =>
-  props.allDevices.filter((device) => groupForm.deviceIDs.includes(device.id)),
-);
-
-// 已选设备预览文本
-const selectedDevicesPreview = computed(() =>
-  selectedTopologyDevices.value.map(d => d.ip).join(', '),
-);
-
-const topologyPreviewCommands = computed(
-  () => topologyPreview.value?.defaultResolution?.commands || [],
-);
-
-const topologyInvalidCount = computed(
-  () =>
-    topologyPreviewCommands.value.filter((cmd: any) => {
-      const isEnabled = topologyEnabledValue(cmd.fieldKey, cmd.enabled);
-      const commandStr = topologyCommandValue(cmd.fieldKey, cmd.command);
-      return isEnabled && String(commandStr).trim() === "";
-    }).length,
-
-
-
-);
+)
 
 watch(
   () => [
     props.modelValue,
     props.task?.taskType,
     topologyForm.vendor,
-    [...groupForm.deviceIDs].sort((a, b) => a - b).join(","),
+    [...groupForm.deviceIDs].sort((a, b) => a - b).join(','),
   ],
   ([visible, taskType]) => {
-    if (!visible || taskType !== "topology") {
-      return;
-    }
-    void loadTopologyPreview();
+    if (!visible || taskType !== 'topology') return
+    void loadTopologyPreview()
   },
-);
+)
 
 function hydrateForm(task: TaskGroup) {
-  const topologyTask = task as TaskGroupWithTopologyOverrides;
-  form.name = task.name;
-  form.description = task.description;
-  form.tags = [...task.tags];
-  form.enableRawLog = Boolean(task.enableRawLog);
-  executionForm.maxWorkers = Number(task.maxWorkers || 10);
-  executionForm.timeout = Number(task.timeout || 60);
-  topologyForm.vendor = task.topologyVendor || "";
-  topologyForm.autoBuildTopology = Boolean(task.autoBuildTopology);
-  topologyOverrides.value = cloneTopologyOverrides(
-    topologyTask.topologyFieldOverrides,
-  );
-  topologyPreview.value = null;
-  topologyPreviewError.value = "";
-  topologyPreviewDirty.value = false;
-  newTag.value = "";
-  formError.value = "";
+  const topologyTask = task as TaskGroupWithTopologyOverrides
+  form.name = task.name
+  form.description = task.description
+  form.tags = [...task.tags]
+  form.enableRawLog = Boolean(task.enableRawLog)
+  executionForm.maxWorkers = Number(task.maxWorkers || 10)
+  executionForm.timeout = Number(task.timeout || 60)
+  topologyForm.vendor = task.topologyVendor || ''
+  topologyForm.autoBuildTopology = Boolean(task.autoBuildTopology)
+  topologyOverrides.value = cloneTopologyOverrides(topologyTask.topologyFieldOverrides)
+  topologyPreview.value = null
+  topologyPreviewError.value = ''
+  topologyPreviewDirty.value = false
+  overrideSearchQuery.value = ''
+  selectedOverrideFieldKey.value = ''
+  newTag.value = ''
+  formError.value = ''
 
-  backupForm.startupCommand = task.backupStartupCommand || "display startup";
-  backupForm.saveRootPath = task.backupSaveRootPath || "";
-  backupForm.dirNamePattern = task.backupDirNamePattern || "%Y-%M-%D";
-  backupForm.fileNamePattern = task.backupFileNamePattern || "%H_startup_%h%m%s.cfg";
-  backupForm.sftpTimeoutSec = task.backupSftpTimeoutSec || 0;
+  backupForm.startupCommand = task.backupStartupCommand || 'display startup'
+  backupForm.saveRootPath = task.backupSaveRootPath || ''
+  backupForm.dirNamePattern = task.backupDirNamePattern || '%Y-%M-%D'
+  backupForm.fileNamePattern = task.backupFileNamePattern || '%H_startup_%h%m%s.cfg'
+  backupForm.sftpTimeoutSec = task.backupSftpTimeoutSec || 0
 
-  if (task.mode === "group") {
-    const normalized = normalizeGroupTask(task.items);
-    groupForm.commandGroupId = normalized.commandGroupId;
-    groupForm.deviceIDs = normalized.deviceIDs;
-    bindingForm.items = [];
-    return;
+  if (task.mode === 'group') {
+    const normalized = normalizeGroupTask(task.items)
+    groupForm.commandGroupId = normalized.commandGroupId
+    groupForm.deviceIDs = normalized.deviceIDs
+    bindingForm.items = []
+    return
   }
 
-  groupForm.commandGroupId = 0;
-  groupForm.deviceIDs = [];
+  groupForm.commandGroupId = 0
+  groupForm.deviceIDs = []
   bindingForm.items = task.items.map((item) => ({
     deviceIDs: [...item.deviceIDs],
-    commandsText: item.commands.join("\n"),
-  }));
+    commandsText: item.commands.join('\n'),
+  }))
 
   if (bindingForm.items.length === 0) {
-    bindingForm.items = [{ deviceIDs: [], commandsText: "" }];
+    bindingForm.items = [{ deviceIDs: [], commandsText: '' }]
   }
 }
 
 function normalizeGroupTask(items: TaskItem[]) {
-  const deviceSet = new Set<number>();
-  let commandGroupId = 0;
+  const deviceSet = new Set<number>()
+  let commandGroupId = 0
 
   items.forEach((item) => {
     if (!commandGroupId && item.commandGroupId) {
-      commandGroupId = parseInt(item.commandGroupId, 10) || 0;
+      commandGroupId = parseInt(item.commandGroupId, 10) || 0
     }
-    item.deviceIDs.forEach((id) => deviceSet.add(id));
-  });
+    item.deviceIDs.forEach((id) => deviceSet.add(id))
+  })
 
   return {
     commandGroupId,
     deviceIDs: Array.from(deviceSet),
-  };
+  }
 }
 
 function closeModal() {
-  emit("update:modelValue", false);
+  emit('update:modelValue', false)
 }
 
 function addTag() {
-  const tag = newTag.value.trim();
+  const tag = newTag.value.trim()
   if (tag && !form.tags.includes(tag)) {
-    form.tags.push(tag);
+    form.tags.push(tag)
   }
-  newTag.value = "";
+  newTag.value = ''
 }
 
 function removeTag(index: number) {
-  form.tags.splice(index, 1);
+  form.tags.splice(index, 1)
 }
 
 function addBindingItem() {
-  bindingForm.items.push({ deviceIDs: [], commandsText: "" });
+  bindingForm.items.push({ deviceIDs: [], commandsText: '' })
 }
 
 function removeBindingItem(index: number) {
   if (bindingForm.items.length === 1) {
-    bindingForm.items[0] = { deviceIDs: [], commandsText: "" };
-    return;
+    bindingForm.items[0] = { deviceIDs: [], commandsText: '' }
+    return
   }
-  bindingForm.items.splice(index, 1);
+  bindingForm.items.splice(index, 1)
 }
 
 function toggleBindingDevice(index: number, deviceID: number) {
-  const item = bindingForm.items[index];
-  if (!item) return;
-
+  const item = bindingForm.items[index]
+  if (!item) return
   if (item.deviceIDs.includes(deviceID)) {
-    item.deviceIDs.splice(item.deviceIDs.indexOf(deviceID), 1);
-    return;
+    item.deviceIDs.splice(item.deviceIDs.indexOf(deviceID), 1)
+    return
   }
-
-  item.deviceIDs.push(deviceID);
+  item.deviceIDs.push(deviceID)
 }
 
 function cloneTopologyOverrides(
   overrides?: TopologyTaskFieldOverride[],
 ): TopologyTaskFieldOverride[] {
   return (overrides || []).map((item) => ({
-    fieldKey: String(item.fieldKey || "").trim(),
-    command: String(item.command || ""),
+    fieldKey: String(item.fieldKey || '').trim(),
+    command: String(item.command || ''),
     timeoutSec: Number(item.timeoutSec || 0),
-    enabled: typeof item.enabled === "boolean" ? item.enabled : undefined,
-  }));
+    enabled: typeof item.enabled === 'boolean' ? item.enabled : undefined,
+  }))
 }
 
 function findTopologyOverride(fieldKey: string) {
-  return topologyOverrides.value.find(
-    (item: TopologyTaskFieldOverride) => item.fieldKey === fieldKey,
-  );
+  return topologyOverrides.value.find((item) => item.fieldKey === fieldKey)
 }
 
 function findTopologyOverrideIndex(fieldKey: string) {
-  return topologyOverrides.value.findIndex(
-    (item: TopologyTaskFieldOverride) => item.fieldKey === fieldKey,
-  );
+  return topologyOverrides.value.findIndex((item) => item.fieldKey === fieldKey)
 }
 
 function ensureTopologyOverride(fieldKey: string) {
-  const normalizedFieldKey = fieldKey.trim();
-  let item = findTopologyOverride(normalizedFieldKey);
-  if (item) {
-    return item;
-  }
+  const normalizedFieldKey = fieldKey.trim()
+  let item = findTopologyOverride(normalizedFieldKey)
+  if (item) return item
   item = {
     fieldKey: normalizedFieldKey,
-    command: "",
+    command: '',
     timeoutSec: 0,
-  };
-  topologyOverrides.value = [...topologyOverrides.value, item];
-  return item;
+  }
+  topologyOverrides.value = [...topologyOverrides.value, item]
+  return item
 }
 
 function compactTopologyOverride(fieldKey: string) {
-  const index = findTopologyOverrideIndex(fieldKey);
-  if (index < 0) {
-    return;
-  }
-  const current = topologyOverrides.value[index];
-  if (!current) {
-    return;
-  }
-  const hasCommand = String(current.command || "").trim() !== "";
-  const hasTimeout = Number(current.timeoutSec || 0) > 0;
-  const hasEnabled = typeof current.enabled === "boolean";
-  if (hasCommand || hasTimeout || hasEnabled) {
-    return;
-  }
+  const index = findTopologyOverrideIndex(fieldKey)
+  if (index < 0) return
+  const current = topologyOverrides.value[index]
+  if (!current) return
+  const hasCommand = String(current.command || '').trim() !== ''
+  const hasTimeout = Number(current.timeoutSec || 0) > 0
+  const hasEnabled = typeof current.enabled === 'boolean'
+  if (hasCommand || hasTimeout || hasEnabled) return
   topologyOverrides.value = topologyOverrides.value.filter(
-    (item: TopologyTaskFieldOverride) => item.fieldKey !== fieldKey,
-  );
+    (item) => item.fieldKey !== fieldKey,
+  )
 }
 
 function markTopologyPreviewDirty() {
-  topologyPreviewDirty.value = true;
+  topologyPreviewDirty.value = true
 }
 
 function topologyCommandValue(fieldKey: string, fallback: string) {
-  const override = findTopologyOverride(fieldKey);
-  if (override && String(override.command || "").trim() !== "") {
-    return override.command;
+  const override = findTopologyOverride(fieldKey)
+  if (override && String(override.command || '').trim() !== '') {
+    return override.command
   }
-  return fallback || "";
+  return fallback || ''
 }
 
 function topologyTimeoutValue(fieldKey: string, fallback: number) {
-  const override = findTopologyOverride(fieldKey);
+  const override = findTopologyOverride(fieldKey)
   if (override && Number(override.timeoutSec || 0) > 0) {
-    return Number(override.timeoutSec);
+    return Number(override.timeoutSec)
   }
-  return Number(fallback || 0);
+  return Number(fallback || 0)
 }
 
 function topologyEnabledValue(fieldKey: string, fallback: boolean) {
-  const override = findTopologyOverride(fieldKey);
-  if (override && typeof override.enabled === "boolean") {
-    return override.enabled;
+  const override = findTopologyOverride(fieldKey)
+  if (override && typeof override.enabled === 'boolean') {
+    return override.enabled
   }
-  return Boolean(fallback);
+  return Boolean(fallback)
 }
 
-function onTopologyCommandInput(fieldKey: string, event: Event) {
-  const target = event.target as HTMLTextAreaElement | null;
-  const override = ensureTopologyOverride(fieldKey);
-  override.command = target?.value || "";
-  compactTopologyOverride(fieldKey);
-  markTopologyPreviewDirty();
+function onTopologyCommandUpdate(fieldKey: string, value: string) {
+  const override = ensureTopologyOverride(fieldKey)
+  override.command = value
+  compactTopologyOverride(fieldKey)
+  markTopologyPreviewDirty()
 }
-
-
 
 function resetTopologyOverride(fieldKey: string) {
   topologyOverrides.value = topologyOverrides.value.filter(
-    (item: TopologyTaskFieldOverride) => item.fieldKey !== fieldKey,
-  );
-  markTopologyPreviewDirty();
-  void loadTopologyPreview();
+    (item) => item.fieldKey !== fieldKey,
+  )
+  markTopologyPreviewDirty()
+  void loadTopologyPreview()
 }
 
 function findDevicePreview(deviceID: number) {
   return topologyPreview.value?.devices?.find(
     (item: { deviceId: number }) => item.deviceId === deviceID,
-  );
+  )
 }
 
 async function loadTopologyPreview() {
-  if (!props.modelValue || !isTopologyTaskValue.value) {
-    return;
-  }
+  if (!props.modelValue || !isTopologyTaskValue.value) return
   if (groupForm.deviceIDs.length === 0) {
-    topologyPreview.value = null;
-    topologyPreviewError.value = "";
-    topologyPreviewDirty.value = false;
-    return;
+    topologyPreview.value = null
+    topologyPreviewError.value = ''
+    topologyPreviewDirty.value = false
+    selectedOverrideFieldKey.value = ''
+    return
   }
-  topologyPreviewLoading.value = true;
-  topologyPreviewError.value = "";
+  topologyPreviewLoading.value = true
+  topologyPreviewError.value = ''
   try {
     const nextPreview = await TopologyCommandAPI.previewTopologyCommands(
       topologyForm.vendor,
       [...groupForm.deviceIDs],
       cloneTopologyOverrides(topologyOverrides.value),
-    );
-    topologyPreview.value = nextPreview;
-    topologyOverrides.value = cloneTopologyOverrides(
-      nextPreview?.taskOverrides || [],
-    );
-    topologyPreviewDirty.value = false;
-  } catch (err: any) {
-    topologyPreviewError.value = `命令预览加载失败: ${err?.message || err}`;
+    )
+    topologyPreview.value = nextPreview
+    topologyOverrides.value = cloneTopologyOverrides(nextPreview?.taskOverrides || [])
+    topologyPreviewDirty.value = false
+    ensureOverrideFieldSelected()
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    topologyPreviewError.value = `命令预览加载失败: ${message}`
   } finally {
-    topologyPreviewLoading.value = false;
+    topologyPreviewLoading.value = false
   }
 }
 
 function submit() {
-  if (!props.task) return;
+  if (!props.task) return
 
-  const name = form.name.trim();
+  const name = form.name.trim()
   if (!name) {
-    formError.value = "任务名称不能为空";
-    return;
+    formError.value = '任务名称不能为空'
+    activeTab.value = 'basic'
+    return
   }
 
   const tags = form.tags
     .map((tag) => tag.trim())
-    .filter((tag, index, array) => tag !== "" && array.indexOf(tag) === index);
+    .filter((tag, index, array) => tag !== '' && array.indexOf(tag) === index)
 
-  let items: TaskItem[];
+  let items: TaskItem[]
   if (executionForm.maxWorkers <= 0) {
-    formError.value = "最大并发必须大于 0";
-    return;
+    formError.value = '最大并发必须大于 0'
+    activeTab.value = 'basic'
+    return
   }
   if (executionForm.timeout <= 0) {
-    formError.value = "超时时间必须大于 0";
-    return;
+    formError.value = '超时时间必须大于 0'
+    activeTab.value = 'basic'
+    return
   }
 
-  if (props.task.mode === "group") {
+  if (props.task.mode === 'group') {
     if (groupForm.deviceIDs.length === 0) {
-      formError.value = "请至少选择一台设备";
-      return;
+      formError.value = '请至少选择一台设备'
+      activeTab.value = 'config'
+      return
     }
 
     if (isTopologyTaskValue.value) {
       if (topologyInvalidCount.value > 0) {
-        formError.value = "存在已启用但命令为空的拓扑覆盖项，请先修正";
-        return;
+        formError.value = '存在已启用但命令为空的拓扑覆盖项，请先修正'
+        activeTab.value = 'overrides'
+        return
       }
       if (topologyPreviewDirty.value) {
-        formError.value = "拓扑命令存在未刷新的变更，请先刷新命令预览";
-        return;
+        formError.value = '拓扑命令存在未刷新的变更，请先刷新命令预览'
+        activeTab.value = 'overrides'
+        return
       }
       items = [
         {
-          commandGroupId: props.task.items?.[0]?.commandGroupId || "",
+          commandGroupId: props.task.items?.[0]?.commandGroupId || '',
           commands: props.task.items?.[0]?.commands
             ? [...props.task.items[0].commands]
             : [],
           deviceIDs: [...groupForm.deviceIDs],
         },
-      ];
+      ]
     } else if (isBackupTaskValue.value) {
       if (!backupForm.startupCommand.trim()) {
-        formError.value = "配置查询命令不能为空";
-        return;
+        formError.value = '配置查询命令不能为空'
+        activeTab.value = 'config'
+        return
       }
       if (!backupForm.saveRootPath.trim()) {
-        formError.value = "根保存路径不能为空";
-        return;
+        formError.value = '根保存路径不能为空'
+        activeTab.value = 'basic'
+        return
       }
       items = [
         {
-          commandGroupId: "",
+          commandGroupId: '',
           commands: [],
           deviceIDs: [...groupForm.deviceIDs],
         },
-      ];
+      ]
     } else {
       if (!groupForm.commandGroupId) {
-        formError.value = "请选择命令组";
-        return;
+        formError.value = '请选择命令组'
+        activeTab.value = 'config'
+        return
       }
-
       items = [
         {
           commandGroupId: String(groupForm.commandGroupId),
           commands: [],
           deviceIDs: [...groupForm.deviceIDs],
         },
-      ];
+      ]
     }
   } else {
     items = bindingForm.items
       .map((item) => ({
-        commandGroupId: "",
+        commandGroupId: '',
         commands: item.commandsText
-          .split("\n")
+          .split('\n')
           .map((line) => line.trim())
-          .filter((line) => line !== ""),
+          .filter((line) => line !== ''),
         deviceIDs: [...item.deviceIDs],
       }))
-      .filter((item) => item.deviceIDs.length > 0 && item.commands.length > 0);
+      .filter((item) => item.deviceIDs.length > 0 && item.commands.length > 0)
 
     if (items.length === 0) {
-      formError.value = "请至少保留一个包含设备和命令的任务项";
-      return;
+      formError.value = '请至少保留一个包含设备和命令的任务项'
+      activeTab.value = 'config'
+      return
     }
   }
 
-  formError.value = "";
-  const taskWithTopology = props.task as TaskGroupWithTopologyOverrides;
+  formError.value = ''
+  const taskWithTopology = props.task as TaskGroupWithTopologyOverrides
   const payload: TaskGroupWithTopologyOverrides = {
     id: props.task.id,
     name,
@@ -1369,46 +1467,45 @@ function submit() {
     backupFileNamePattern: backupForm.fileNamePattern.trim(),
     backupStartupCommand: backupForm.startupCommand.trim(),
     backupSftpTimeoutSec: backupForm.sftpTimeoutSec || 0,
-    status: "",
+    status: '',
     createdAt: props.task.createdAt,
     updatedAt: props.task.updatedAt,
     scheduleEnabled: props.task.scheduleEnabled,
     cronExpression: props.task.cronExpression,
     scheduleType: props.task.scheduleType,
-  };
-  emit("save", payload);
+  }
+  emit('save', payload)
 }
 
 function sourceLabel(source: string) {
   switch (source) {
-    case "vendor_config":
-      return "厂商配置";
-    case "profile_seed":
-      return "画像种子";
-    case "field_default":
-      return "字段默认";
-    case "task_override":
-      return "任务覆盖";
+    case 'vendor_config':
+      return '厂商配置'
+    case 'profile_seed':
+      return '画像种子'
+    case 'field_default':
+      return '字段默认'
+    case 'task_override':
+      return '任务覆盖'
     default:
-      return source || "未知";
+      return source || '未知'
   }
 }
 
-function sourceType(source: string) {
+function sourceType(source: string): 'success' | 'info' | 'destructive' {
   switch (source) {
-    case "vendor_config": return "success";
-    case "profile_seed": return "info";
-    case "task_override": return "destructive";
-    default: return "info";
+    case 'vendor_config':
+      return 'success'
+    case 'profile_seed':
+      return 'info'
+    case 'task_override':
+      return 'destructive'
+    default:
+      return 'info'
   }
 }
 
 function modeLabel(mode: string) {
-  return mode === "group" ? "模式A" : mode === "binding" ? "模式B" : mode;
+  return mode === 'group' ? '模式A' : mode === 'binding' ? '模式B' : mode
 }
 </script>
-
-<style scoped>
-/* modal 过渡动画已移至全局 _animations.css */
-/* 终端颜色类已移至全局 index.css */
-</style>

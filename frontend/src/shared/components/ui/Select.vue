@@ -28,7 +28,7 @@ function update(value: unknown): void {
       <SelectValue :placeholder="placeholder" /><ChevronDown class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
     </SelectTrigger>
     <SelectPortal>
-      <SelectContent position="popper" :side-offset="4" class="z-50 max-h-72 min-w-(--reka-select-trigger-width) overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md">
+      <SelectContent position="popper" :side-offset="4" class="z-[70] max-h-72 min-w-(--reka-select-trigger-width) overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md">
         <SelectViewport>
           <SelectItem v-for="option in options" :key="encode(option.value)" :value="encode(option.value)" :disabled="option.disabled ?? false" class="relative flex cursor-default items-center rounded-md py-1.5 pl-7 pr-2 text-[13px] outline-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-bg-hover">
             <SelectItemIndicator class="absolute left-2"><Check class="size-3.5 text-primary" aria-hidden="true" /></SelectItemIndicator>

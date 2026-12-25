@@ -194,69 +194,73 @@ defineExpose({ resetForm });
   <Dialog
     v-model:open="dialogOpen"
     title="发送到命令管理"
-    size="lg"
+    size="md"
   >
-    <div class="space-y-5">
+    <div class="space-y-4">
       <!-- 模式选择 -->
-      <div class="space-y-3">
-        <label class="text-sm font-medium text-text-primary">创建模式</label>
-        <div class="grid grid-cols-2 gap-3">
+      <div class="space-y-1.5">
+        <label class="block text-xs font-medium text-text-secondary">创建模式</label>
+        <div class="grid grid-cols-2 gap-2.5">
           <button
             type="button"
-            class="relative cursor-pointer rounded-xl border p-4 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            class="flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             :class="mode === 'merge'
-              ? 'border-accent bg-accent/10 ring-1 ring-accent/20'
-              : 'border-border bg-bg-secondary/50 hover:border-accent/30 hover:bg-bg-secondary/80'"
+              ? 'border-accent bg-accent-bg'
+              : 'border-border bg-muted/20 hover:border-accent/40'"
             :aria-pressed="mode === 'merge'"
             @click="mode = 'merge'"
           >
-            <Package class="mb-2 h-6 w-6 text-accent" aria-hidden="true" />
-            <span class="block text-sm font-semibold text-text-primary">合并为一个命令组</span>
-            <span class="mt-1 block text-xs text-text-muted">所有配置块合并</span>
+            <Package class="size-4 shrink-0 text-accent" aria-hidden="true" />
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-foreground">合并为一个命令组</div>
+              <div class="text-[11px] text-muted-foreground">所有配置块合并</div>
+            </div>
           </button>
           <button
             type="button"
-            class="relative cursor-pointer rounded-xl border p-4 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            class="flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             :class="mode === 'split'
-              ? 'border-accent bg-accent/10 ring-1 ring-accent/20'
-              : 'border-border bg-bg-secondary/50 hover:border-accent/30 hover:bg-bg-secondary/80'"
+              ? 'border-accent bg-accent-bg'
+              : 'border-border bg-muted/20 hover:border-accent/40'"
             :aria-pressed="mode === 'split'"
             @click="mode = 'split'"
           >
-            <FolderOpen class="mb-2 h-6 w-6 text-accent" aria-hidden="true" />
-            <span class="block text-sm font-semibold text-text-primary">分开创建多个命令组</span>
-            <span class="mt-1 block text-xs text-text-muted">每个配置块独立</span>
+            <FolderOpen class="size-4 shrink-0 text-accent" aria-hidden="true" />
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-foreground">分开创建多个命令组</div>
+              <div class="text-[11px] text-muted-foreground">每个配置块独立</div>
+            </div>
           </button>
         </div>
       </div>
 
       <!-- 基本信息 -->
-      <div class="space-y-4">
-        <div class="space-y-1.5">
-          <label class="text-sm font-medium text-text-primary">
+      <div class="space-y-3">
+        <div class="space-y-1">
+          <label class="block text-xs font-medium text-text-secondary">
             {{ mode === "merge" ? "命令组名称" : "名称前缀" }}
             <span class="text-error">*</span>
           </label>
           <Input v-model="form.name" class="w-full" />
         </div>
 
-        <div class="space-y-1.5">
-          <label class="text-sm font-medium text-text-primary">描述</label>
+        <div class="space-y-1">
+          <label class="block text-xs font-medium text-text-secondary">描述</label>
           <Input v-model="form.description" class="w-full" />
         </div>
 
         <div class="space-y-1.5">
-          <label class="text-sm font-medium text-text-primary">标签</label>
-          <div class="mb-2 flex flex-wrap gap-2">
-            <Badge v-for="(tag, idx) in form.tags" :key="idx" size="sm" class="gap-1">
+          <label class="block text-xs font-medium text-text-secondary">标签</label>
+          <div v-if="form.tags.length > 0" class="flex flex-wrap gap-1.5">
+            <Badge v-for="(tag, idx) in form.tags" :key="idx" variant="secondary" size="sm" class="gap-1 pr-1">
               {{ tag }}
               <button
                 type="button"
                 :aria-label="`删除标签 ${tag}`"
-                class="inline-flex rounded-sm transition-colors hover:text-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                class="inline-flex rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
                 @click="removeTag(idx)"
               >
-                <X class="h-3 w-3" aria-hidden="true" />
+                <X class="size-3" aria-hidden="true" />
               </button>
             </Badge>
           </div>
@@ -267,20 +271,20 @@ defineExpose({ resetForm });
               placeholder="添加标签"
               @keyup.enter="addTag"
             />
-            <Button variant="secondary" @click="addTag">添加</Button>
+            <Button variant="outline" @click="addTag">添加</Button>
           </div>
         </div>
 
-        <Alert variant="info" :title="sendPreview.message" />
+        <Alert variant="info" class="py-2 text-xs" :title="sendPreview.message" />
       </div>
     </div>
 
     <template #footer>
-      <Button variant="secondary" @click="emit('close')">取消</Button>
+      <Button variant="outline" @click="emit('close')">取消</Button>
       <Button
         variant="default"
-        @click="executeSend"
         :loading="saving"
+        @click="executeSend"
       >
         {{ saving ? "创建中..." : "确认创建" }}
       </Button>

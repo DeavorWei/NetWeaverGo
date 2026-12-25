@@ -1,19 +1,19 @@
 <template>
-  <div class="flex h-[440px] flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
+  <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
     <!-- 头部 -->
-    <div class="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-2.5">
-      <span class="text-[13px] font-semibold text-foreground">{{ title }}</span>
-      <span class="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-text-secondary tabular-nums">{{ items.length }}</span>
+    <div class="flex shrink-0 items-center justify-between border-b border-border/80 bg-muted/30 px-3.5 py-2">
+      <span class="text-xs font-semibold text-foreground">{{ title }}</span>
+      <span class="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] text-text-secondary tabular-nums">{{ items.length }}</span>
     </div>
 
     <!-- 列表 -->
-    <div class="scrollbar-custom flex-1 overflow-y-auto p-1.5">
+    <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto p-1.5">
       <div
         v-for="item in items"
         :key="item.key"
         v-memo="[selected.has(item.key)]"
         :class="[
-          'mb-1 flex cursor-pointer items-center gap-3 rounded-lg border-l-2 px-3 py-2 transition-colors',
+          'mb-0.5 flex cursor-pointer items-center gap-2.5 rounded-lg border-l-2 px-2.5 py-1.5 transition-colors',
           selected.has(item.key)
             ? 'border-l-accent bg-accent-bg'
             : 'border-l-transparent hover:bg-bg-hover/60',

@@ -403,20 +403,13 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div class="flex items-center gap-3 mt-4">
-              <button
-                class="h-8 px-3 bg-accent hover:bg-accent-hover text-white rounded-lg text-[13px] font-medium shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                :disabled="queryLoading"
-                @click="runQuery"
-              >
+            <div class="mt-4 flex items-center gap-2">
+              <Button variant="default" :loading="queryLoading" @click="runQuery">
                 {{ queryLoading ? "查询中…" : "开始查询" }}
-              </button>
-              <button
-                class="h-8 px-3 bg-card hover:bg-bg-hover border border-border text-foreground rounded-lg text-[13px] font-medium transition-colors"
-                @click="queryResults = []; queryAddressDone = ''"
-              >
+              </Button>
+              <Button variant="outline" @click="queryResults = []; queryAddressDone = ''">
                 清空结果
-              </button>
+              </Button>
               <span v-if="queryAddressDone" class="text-xs text-text-muted">
                 {{ queryAddressDone }} · 耗时 {{ queryLatency }} ms
               </span>
@@ -532,14 +525,10 @@ onMounted(async () => {
               </template>
             </div>
 
-            <div class="flex items-center gap-3 mt-4">
-              <button
-                class="h-8 px-3 bg-accent hover:bg-accent-hover text-white rounded-lg text-[13px] font-medium shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                :disabled="batchLoading"
-                @click="runBatchQuery"
-              >
+            <div class="mt-4 flex items-center gap-2">
+              <Button variant="default" :loading="batchLoading" @click="runBatchQuery">
                 {{ batchLoading ? "检测中…" : "开始检测" }}
-              </button>
+              </Button>
               <span v-if="batchResults.length > 0" class="text-xs text-text-muted">
                 可达 {{ batchReachableCount }}/{{ batchResults.length }} · 耗时 {{ batchLatency }} ms
               </span>
@@ -600,14 +589,11 @@ onMounted(async () => {
       <!-- ==================== 凭据管理 ==================== -->
       <div v-show="activeTab === 'credential'" class="flex-1 min-h-0 overflow-auto">
         <section class="bg-card border border-border rounded-xl shadow-card p-4">
-          <div class="flex items-center justify-between mb-3">
+          <div class="mb-3 flex items-center justify-between">
             <h2 class="text-sm font-semibold text-text-primary">SNMP 查询凭据</h2>
-            <button
-              class="px-3 py-1.5 bg-accent hover:bg-accent-hover text-white rounded-lg text-sm font-medium transition-colors"
-              @click="openCreateCredential"
-            >
+            <Button variant="default" size="sm" @click="openCreateCredential">
               新增凭据
-            </button>
+            </Button>
           </div>
 
           <table v-if="credentials.length > 0" class="w-full text-sm">
@@ -635,15 +621,14 @@ onMounted(async () => {
                   {{ c.version === "v3" ? c.securityLevel : "-" }}
                 </td>
                 <td class="py-2 px-3">
-                  <button
-                    class="text-accent hover:underline text-xs mr-3"
-                    @click="openEditCredential(c)"
-                  >
-                    编辑
-                  </button>
-                  <button class="text-error hover:underline text-xs" @click="removeCredential(c)">
-                    删除
-                  </button>
+                  <div class="flex items-center gap-1">
+                    <Button variant="link" size="sm" class="h-auto px-1 py-0 text-xs" @click="openEditCredential(c)">
+                      编辑
+                    </Button>
+                    <Button variant="link" size="sm" class="h-auto px-1 py-0 text-xs text-destructive hover:text-destructive/80" @click="removeCredential(c)">
+                      删除
+                    </Button>
+                  </div>
                 </td>
               </tr>
             </tbody>

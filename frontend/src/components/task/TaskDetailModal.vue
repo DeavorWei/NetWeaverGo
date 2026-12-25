@@ -1,231 +1,189 @@
 <template>
-  <Transition name="modal">
-    <div v-if="modelValue" class="fixed inset-0 z-50 flex items-center justify-center">
-      <div class="absolute inset-0 bg-black/45 dark:bg-black/65" @click="closeModal"></div>
-      <div class="animate-slide-in relative mx-4 flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xl">
-        <div class="flex items-start justify-between gap-4 border-b border-border bg-card px-5 py-3.5">
-          <div>
-            <h3 class="text-base font-semibold text-foreground">任务详情</h3>
-            <p class="mt-0.5 text-xs text-muted-foreground">查看任务基础信息、设备概览与命令内容</p>
-          </div>
-          <button
-            type="button"
-            aria-label="关闭对话框"
-            class="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-bg-hover hover:text-foreground"
-            @click="closeModal"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"/>
-              <line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
-        </div>
+  <Dialog
+    v-model:open="dialogOpen"
+    :title="detail?.task?.name || '任务详情'"
+    size="xl"
+    :padded="false"
+    class="h-[86vh]"
+    body-class="flex flex-1 flex-col overflow-hidden"
+  >
+    <template #title-extra>
+      <template v-if="detail">
+        <Badge size="sm" :variant="detail.task.mode === 'group' ? 'info' : 'warning'">
+          {{ modeLabel(detail.task.mode) }}
+        </Badge>
+        <Badge size="sm" :variant="statusVariant(detail.latestRunStatus || 'pending')">
+          {{ statusLabel(detail.latestRunStatus || 'pending') }}
+        </Badge>
+      </template>
+    </template>
 
-        <div class="flex shrink-0 items-center gap-5 overflow-x-auto border-b border-border px-5">
-          <button
-            v-for="tab in tabs"
-            :key="tab.key"
-            type="button"
-            class="-mb-px whitespace-nowrap border-b-2 px-0.5 py-2.5 text-[13px] font-medium transition-colors"
-            :class="activeTab === tab.key ? 'border-accent text-foreground' : 'border-transparent text-text-secondary hover:text-foreground'"
-            @click="activeTab = tab.key"
-          >
-            {{ tab.label }}
-          </button>
-        </div>
+    <div v-if="loading" class="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+      <Loader2 class="size-4 animate-spin text-accent" aria-hidden="true" />
+      <span>正在加载任务详情...</span>
+    </div>
 
-        <div class="flex-1 overflow-y-auto scrollbar-custom p-6">
-          <div v-if="loading" class="h-64 flex items-center justify-center">
-            <div class="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
-          </div>
-          <div v-else-if="!detail" class="h-64 flex items-center justify-center text-sm text-text-muted">
-            暂无任务详情
-          </div>
-          <template v-else>
-            <section v-if="activeTab === 'info'" class="space-y-5">
-              <div class="grid grid-cols-2 gap-4">
-                <div class="rounded-xl border border-border bg-bg-panel p-4 space-y-3">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <h4 class="text-sm font-semibold text-text-primary">{{ detail.task.name }}</h4>
-                    <span class="px-2 py-0.5 rounded-full text-xs border" :class="modeBadge(detail.task.mode)">
-                      {{ modeLabel(detail.task.mode) }}
-                    </span>
-                    <span class="px-2 py-0.5 rounded-full text-xs border" :class="statusBadge(detail.latestRunStatus || 'pending')">
-                      {{ statusLabel(detail.latestRunStatus || 'pending') }}
-                    </span>
-                  </div>
-                  <p class="text-sm text-text-secondary">{{ detail.task.description || '暂无描述' }}</p>
-                  <div class="flex flex-wrap gap-2">
-                    <span
-                      v-for="tag in detail.task.tags"
-                      :key="tag"
-                      class="px-2 py-0.5 rounded-full text-xs bg-accent/10 border border-accent/20 text-accent"
-                    >
-                      {{ tag }}
-                    </span>
-                    <span v-if="detail.task.tags.length === 0" class="text-xs text-text-muted">无标签</span>
-                  </div>
-                </div>
+    <EmptyState
+      v-else-if="!detail"
+      title="暂无任务详情"
+      class="flex-1"
+    />
 
-                <div class="rounded-xl border border-border bg-bg-panel p-4 space-y-3 text-sm">
-                  <div class="flex items-center justify-between">
-                    <span class="text-text-muted">任务项数量</span>
-                    <span class="font-mono text-text-primary">{{ detail.itemCount }}</span>
-                  </div>
-                  <div class="flex items-center justify-between">
-                    <span class="text-text-muted">创建时间</span>
-                    <span class="text-text-primary">{{ formatDate(detail.task.createdAt) }}</span>
-                  </div>
-                  <div class="flex items-center justify-between">
-                    <span class="text-text-muted">更新时间</span>
-                    <span class="text-text-primary">{{ formatDate(detail.task.updatedAt) }}</span>
-                  </div>
-                  <div class="flex items-center justify-between gap-4">
-                    <span class="text-text-muted">编辑状态</span>
-                    <span :class="detail.canEdit ? 'text-success' : 'text-warning'">
-                      {{ detail.canEdit ? '可编辑' : detail.editDisabledReason || '不可编辑' }}
-                    </span>
-                  </div>
-                  <div class="flex items-center justify-between">
-                    <span class="text-text-muted">原始日志</span>
-                    <span :class="detail.task.enableRawLog ? 'text-warning' : 'text-text-primary'">
-                      {{ detail.task.enableRawLog ? '已开启' : '已关闭' }}
-                    </span>
-                  </div>
-                  <div class="pt-1 border-t border-border/60">
-                    <p class="text-xs text-text-muted">编辑规则：存在活跃运行时不可编辑，状态展示来源于最近一次运行。</p>
-                  </div>
-                </div>
-              </div>
-
-              <div v-if="detail.missingDevices.length > 0 || detail.missingCommandIds.length > 0" class="rounded-xl border border-warning/30 bg-warning/5 p-4 space-y-2">
-                <h4 class="text-sm font-semibold text-warning">引用缺失提示</h4>
-                <p v-if="detail.missingDevices.length > 0" class="text-sm text-text-secondary">
-                  缺失设备: <span class="font-mono">{{ detail.missingDevices.join(', ') }}</span>
-                </p>
-                <p v-if="detail.missingCommandIds.length > 0" class="text-sm text-text-secondary">
-                  缺失命令组: <span class="font-mono">{{ detail.missingCommandIds.join(', ') }}</span>
-                </p>
-              </div>
-            </section>
-
-            <section v-else-if="activeTab === 'devices'" class="space-y-4">
-              <div
-                v-for="item in detail.items"
-                :key="item.index"
-                class="rounded-xl border border-border bg-bg-panel p-4"
-              >
-                <div class="flex items-center justify-between mb-3">
-                  <h4 class="text-sm font-semibold text-text-primary">任务项 {{ item.index + 1 }}</h4>
-                  <span class="text-xs text-text-muted">{{ item.deviceCount }} 台设备</span>
-                </div>
-                <div v-if="item.devices.length === 0" class="text-sm text-text-muted">未绑定设备</div>
-                <div v-else class="grid grid-cols-2 gap-3">
-                  <div
-                    v-for="device in item.devices"
-                    :key="`${item.index}-${device.ip}`"
-                    class="rounded-lg border p-3"
-                    :class="device.missing ? 'border-warning/40 bg-warning/5' : 'border-border bg-bg-card'"
-                  >
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class="font-mono text-sm text-text-primary">{{ device.ip }}</span>
-                      <span v-if="device.missing" class="px-2 py-0.5 rounded-full text-xs border border-warning/40 text-warning bg-warning/10">
-                        已失效
-                      </span>
-                    </div>
-                    <div class="mt-2 text-xs text-text-muted">分组: {{ device.group || '未分组' }}</div>
-                    <div class="flex flex-wrap gap-1 mt-2">
-                      <span
-                        v-for="tag in device.tags"
-                        :key="tag"
-                        class="px-1.5 py-0.5 rounded bg-accent/10 text-accent text-xs"
-                      >
-                        {{ tag }}
-                      </span>
-                      <span v-if="device.tags.length === 0" class="text-xs text-text-muted">无标签</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section v-else class="space-y-4">
-              <div
-                v-for="item in detail.items"
-                :key="`command-${item.index}`"
-                class="rounded-xl border border-border bg-bg-panel p-4 space-y-3"
-              >
-                <div class="flex items-center justify-between">
-                  <h4 class="text-sm font-semibold text-text-primary">任务项 {{ item.index + 1 }}</h4>
-                  <span class="text-xs text-text-muted">{{ modeLabel(item.mode) }}</span>
-                </div>
-
-                <template v-if="detail.task.mode === 'group'">
-                  <div v-if="item.commandInfo" class="rounded-lg border p-3" :class="item.commandInfo.missing ? 'border-warning/40 bg-warning/5' : 'border-border bg-bg-card'">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class="text-sm font-semibold text-text-primary">{{ item.commandInfo.name }}</span>
-                      <span v-if="item.commandInfo.missing" class="px-2 py-0.5 rounded-full text-xs border border-warning/40 text-warning bg-warning/10">
-                        已失效
-                      </span>
-                    </div>
-                    <p class="text-xs text-text-muted mt-1">{{ item.commandInfo.description || '暂无描述' }}</p>
-                    <div class="mt-3 rounded-lg bg-terminal-bg p-3 max-h-64 overflow-y-auto scrollbar-custom">
-                      <div
-                        v-for="(command, index) in item.commandInfo.commands"
-                        :key="`${item.index}-${index}`"
-                        class="font-mono text-sm text-terminal-text py-1 border-b border-white/5 last:border-0"
-                      >
-                        <span class="text-text-muted mr-2">{{ index + 1 }}.</span>{{ command }}
-                      </div>
-                      <div v-if="item.commandInfo.commands.length === 0" class="text-sm text-text-muted">命令组内暂无命令</div>
-                    </div>
-                  </div>
-                </template>
-
-                <template v-else>
-                  <div class="rounded-lg bg-terminal-bg p-3 max-h-64 overflow-y-auto scrollbar-custom">
-                    <div
-                      v-for="(command, index) in item.commands"
-                      :key="`${item.index}-binding-${index}`"
-                      class="font-mono text-sm text-terminal-text py-1 border-b border-white/5 last:border-0"
-                    >
-                      <span class="text-text-muted mr-2">{{ index + 1 }}.</span>{{ command }}
-                    </div>
-                    <div v-if="item.commands.length === 0" class="text-sm text-text-muted">当前任务项暂无命令</div>
-                  </div>
-                </template>
-              </div>
-            </section>
-          </template>
-        </div>
-
-        <div class="flex items-center justify-between gap-3 px-6 py-4 border-t border-border bg-bg-panel">
-          <p v-if="detail && !detail.canEdit && detail.editDisabledReason" class="text-xs text-warning">
-            {{ detail.editDisabledReason }}
+    <template v-else>
+      <!-- 顶部紧凑概要条 -->
+      <div class="shrink-0 space-y-2 border-b border-border/80 bg-muted/20 px-5 py-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="min-w-0 flex-1 text-xs text-text-secondary">
+            {{ detail.task.description || '暂无任务描述' }}
           </p>
-          <div class="ml-auto flex gap-3">
-            <button
-              v-if="detail?.canEdit"
-              @click="emit('edit')"
-              class="px-4 py-2 rounded-lg text-sm font-medium bg-accent hover:bg-accent-hover text-white transition-colors"
+          <div v-if="detail.task.tags.length > 0" class="flex flex-wrap items-center gap-1">
+            <Badge v-for="tag in detail.task.tags" :key="tag" size="sm" variant="secondary">
+              {{ tag }}
+            </Badge>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+          <span>
+            任务项 <strong class="font-mono font-semibold text-foreground">{{ detail.itemCount }}</strong>
+          </span>
+          <span>
+            原始日志
+            <strong :class="detail.task.enableRawLog ? 'font-semibold text-warning' : 'font-medium text-foreground'">
+              {{ detail.task.enableRawLog ? '已开启' : '已关闭' }}
+            </strong>
+          </span>
+          <span>创建 {{ formatDate(detail.task.createdAt) }}</span>
+          <span>更新 {{ formatDate(detail.task.updatedAt) }}</span>
+        </div>
+
+        <Alert
+          v-if="detail.missingDevices.length > 0 || detail.missingCommandIds.length > 0"
+          variant="warning"
+          class="py-2 text-xs"
+        >
+          <div class="space-y-0.5">
+            <div v-if="detail.missingDevices.length > 0">
+              缺失设备: <span class="font-mono">{{ detail.missingDevices.join(', ') }}</span>
+            </div>
+            <div v-if="detail.missingCommandIds.length > 0">
+              缺失命令组: <span class="font-mono">{{ detail.missingCommandIds.join(', ') }}</span>
+            </div>
+          </div>
+        </Alert>
+      </div>
+
+      <!-- 多任务项切换条（仅多组合项时展示） -->
+      <div
+        v-if="detail.items.length > 1"
+        class="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border/70 px-5 py-2"
+      >
+        <span class="mr-1 shrink-0 text-[11px] text-muted-foreground">任务项</span>
+        <button
+          v-for="(item, idx) in detail.items"
+          :key="item.index"
+          type="button"
+          class="shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+          :class="selectedItemIdx === idx ? 'bg-accent-bg text-accent' : 'text-text-secondary hover:bg-bg-hover hover:text-foreground'"
+          @click="selectedItemIdx = idx"
+        >
+          #{{ item.index + 1 }} ({{ item.deviceCount }} 台)
+        </button>
+      </div>
+
+      <!-- 主体双栏：目标设备 + 执行命令一屏全览 -->
+      <div
+        v-if="activeItem"
+        class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-[320px_1fr] lg:divide-x lg:divide-y-0"
+      >
+        <!-- 左栏：目标设备 -->
+        <div class="flex min-h-0 flex-col overflow-hidden">
+          <div class="flex shrink-0 items-center justify-between border-b border-border/70 bg-muted/10 px-4 py-2 text-xs">
+            <span class="font-semibold text-foreground">目标设备</span>
+            <span class="font-mono text-muted-foreground tabular-nums">{{ activeItem.deviceCount }} 台</span>
+          </div>
+          <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto p-2">
+            <div v-if="activeItem.devices.length > 0" class="space-y-1">
+              <div
+                v-for="device in activeItem.devices"
+                :key="`${activeItem.index}-${device.ip}`"
+                class="rounded-lg border px-2.5 py-2 text-xs"
+                :class="device.missing ? 'border-warning/40 bg-warning-bg/50' : 'border-transparent hover:bg-bg-hover/50'"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="whitespace-nowrap font-mono font-medium text-foreground">{{ device.ip }}</span>
+                  <div class="flex shrink-0 items-center gap-1">
+                    <Badge v-if="device.missing" size="sm" variant="warning">已失效</Badge>
+                    <span class="text-[11px] text-muted-foreground">{{ device.group || '未分组' }}</span>
+                  </div>
+                </div>
+                <div v-if="device.tags.length > 0" class="mt-1 flex flex-wrap gap-1">
+                  <Badge v-for="tag in device.tags" :key="tag" size="sm" variant="secondary" class="px-1 text-[10px] leading-4">
+                    {{ tag }}
+                  </Badge>
+                </div>
+              </div>
+            </div>
+            <EmptyState v-else title="未绑定设备" class="h-full" />
+          </div>
+        </div>
+
+        <!-- 右栏：执行命令 -->
+        <div class="flex min-h-0 flex-col overflow-hidden">
+          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-muted/10 px-4 py-2 text-xs">
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="shrink-0 font-semibold text-foreground">执行命令</span>
+              <template v-if="detail.task.mode === 'group' && activeItem.commandInfo">
+                <span class="truncate text-text-secondary">{{ activeItem.commandInfo.name }}</span>
+                <Badge v-if="activeItem.commandInfo.missing" size="sm" variant="warning">已失效</Badge>
+              </template>
+            </div>
+            <span class="shrink-0 font-mono text-muted-foreground tabular-nums">
+              {{ activeCommands.length }} 条
+            </span>
+          </div>
+          <div
+            v-if="detail.task.mode === 'group' && activeItem.commandInfo?.description"
+            class="shrink-0 border-b border-border/60 px-4 py-1.5 text-[11px] text-muted-foreground"
+          >
+            {{ activeItem.commandInfo.description }}
+          </div>
+          <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto bg-terminal-bg p-3 font-mono text-xs text-terminal-text">
+            <div
+              v-for="(command, index) in activeCommands"
+              :key="`${activeItem.index}-${index}`"
+              class="flex items-start gap-2.5 rounded px-2 py-1 hover:bg-white/5"
             >
-              编辑任务
-            </button>
-            <button
-              @click="closeModal"
-              class="px-4 py-2 rounded-lg text-sm font-medium bg-bg-card border border-border text-text-secondary hover:text-text-primary"
-            >
-              关闭
-            </button>
+              <span class="w-5 shrink-0 text-right text-text-muted select-none tabular-nums">{{ index + 1 }}.</span>
+              <span class="min-w-0 flex-1 break-all">{{ command }}</span>
+            </div>
+            <div v-if="activeCommands.length === 0" class="py-10 text-center text-text-muted">
+              当前任务项暂无命令
+            </div>
           </div>
         </div>
       </div>
-    </div>
-  </Transition>
+    </template>
+
+    <template #footer-left>
+      <span v-if="detail && !detail.canEdit && detail.editDisabledReason" class="text-warning">
+        {{ detail.editDisabledReason }}
+      </span>
+      <span v-else-if="detail">存在活跃运行时不可编辑，状态来源于最近一次运行。</span>
+    </template>
+    <template #footer>
+      <Button variant="outline" @click="closeModal">关闭</Button>
+      <Button v-if="detail?.canEdit" variant="default" @click="emit('edit')">
+        编辑任务
+      </Button>
+    </template>
+  </Dialog>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { Loader2 } from '@lucide/vue'
+import { Alert, Badge, Button, Dialog, EmptyState } from '@/shared/components/ui'
 import type { TaskGroupDetailViewModel } from '../../services/api'
 
 const props = defineProps<{
@@ -239,36 +197,41 @@ const emit = defineEmits<{
   (e: 'edit'): void
 }>()
 
-const tabs = [
-  { key: 'info', label: '任务信息' },
-  { key: 'devices', label: '设备信息' },
-  { key: 'commands', label: '命令信息' }
-] as const
+const dialogOpen = computed({
+  get: () => props.modelValue,
+  set: (value: boolean) => emit('update:modelValue', value),
+})
 
-const activeTab = ref<typeof tabs[number]['key']>('info')
+const selectedItemIdx = ref(0)
+
+const activeItem = computed(() => {
+  const items = props.detail?.items ?? []
+  return items[selectedItemIdx.value] ?? items[0] ?? null
+})
+
+const activeCommands = computed(() => {
+  if (!activeItem.value || !props.detail) return []
+  if (props.detail.task.mode === 'group') {
+    return activeItem.value.commandInfo?.commands ?? []
+  }
+  return activeItem.value.commands ?? []
+})
 
 watch(
-  () => props.modelValue,
-  (value) => {
-    if (value) {
-      activeTab.value = 'info'
+  () => [props.modelValue, props.detail?.task?.id] as const,
+  ([visible]) => {
+    if (visible) {
+      selectedItemIdx.value = 0
     }
-  }
+  },
 )
 
 function closeModal() {
-  activeTab.value = 'info'
   emit('update:modelValue', false)
 }
 
 function modeLabel(mode: string) {
   return mode === 'group' ? '模式A' : mode === 'binding' ? '模式B' : mode
-}
-
-function modeBadge(mode: string) {
-  return mode === 'group'
-    ? 'bg-info/10 border-info/30 text-info'
-    : 'bg-warning/10 border-warning/30 text-warning'
 }
 
 function statusLabel(status: string) {
@@ -279,28 +242,24 @@ function statusLabel(status: string) {
     partial: '部分成功',
     failed: '失败',
     cancelled: '已取消',
-    aborted: '已中止'
+    aborted: '已中止',
   }
   return mapping[status] ?? status
 }
 
-function statusBadge(status: string) {
+function statusVariant(status: string): 'secondary' | 'info' | 'success' | 'warning' | 'destructive' {
   switch (status) {
-    case 'pending':
-      return 'bg-bg-card border-border text-text-muted'
     case 'running':
-      return 'bg-accent/10 border-accent/30 text-accent'
+      return 'info'
     case 'completed':
-      return 'bg-success/10 border-success/30 text-success'
+      return 'success'
     case 'partial':
-      return 'bg-warning/10 border-warning/30 text-warning'
+      return 'warning'
     case 'failed':
     case 'aborted':
-      return 'bg-error/10 border-error/30 text-error'
-    case 'cancelled':
-      return 'bg-bg-panel border-border text-text-muted'
+      return 'destructive'
     default:
-      return 'bg-bg-card border-border text-text-muted'
+      return 'secondary'
   }
 }
 
@@ -311,8 +270,3 @@ function formatDate(value: string) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 </script>
-
-<style scoped>
-/* modal 过渡动画已移至全局 _animations.css */
-/* 终端颜色类已移至全局 index.css */
-</style>

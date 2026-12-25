@@ -492,14 +492,14 @@
     </div>
 
     <!-- 举证与指导建议抽屉 -->
-    <Dialog
+    <Drawer
       v-model:open="evidenceDrawerVisible"
       title="巡检结果举证与处置建议"
       size="lg"
-      class="left-auto right-0 top-0 bottom-0 h-screen max-h-screen w-full max-w-[540px] translate-x-0 translate-y-0 rounded-none border-y-0 border-r-0"
+      body-class="flex flex-col overflow-hidden"
     >
-      <div v-if="selectedResult" class="space-y-4 text-xs">
-        <div class="bg-bg-secondary p-3 rounded-lg border border-border space-y-2">
+      <div v-if="selectedResult" class="flex min-h-0 flex-1 flex-col gap-3.5 text-xs">
+        <div class="shrink-0 space-y-2 rounded-lg border border-border bg-bg-secondary p-3">
           <div class="flex items-center justify-between">
             <span class="text-text-muted">设备 IP:</span>
             <span class="font-mono font-bold text-accent text-sm">{{ selectedResult.deviceIp }}</span>
@@ -529,42 +529,44 @@
           </div>
         </div>
 
-        <div v-if="selectedResult.problem" class="border-l-4 border-destructive bg-destructive/10 p-3 rounded">
+        <div v-if="selectedResult.problem" class="shrink-0 rounded border-l-4 border-destructive bg-destructive/10 p-3">
           <div class="font-semibold text-destructive mb-1">异常问题描述:</div>
           <div class="text-text-primary whitespace-pre-wrap">{{ selectedResult.problem }}</div>
         </div>
 
-        <div v-if="selectedResult.advice" class="border-l-4 border-accent bg-accent/10 p-3 rounded">
+        <div v-if="selectedResult.advice" class="shrink-0 rounded border-l-4 border-accent bg-accent/10 p-3">
           <div class="font-semibold text-accent mb-1">专家修复建议 (eDesk Pro 知识库):</div>
           <div class="text-text-primary leading-relaxed whitespace-pre-wrap">{{ selectedResult.advice }}</div>
         </div>
 
-        <div>
-          <div class="font-semibold text-text-primary mb-2 flex items-center justify-between">
+        <div class="flex min-h-0 flex-1 flex-col">
+          <div class="mb-2 flex shrink-0 items-center justify-between font-semibold text-text-primary">
             <span>关键举证输出 (Evidence Trace):</span>
             <span class="text-text-muted text-[11px] font-normal">共 {{ parsedEvidenceLines.length }} 行</span>
           </div>
-          <div class="bg-gray-950 text-gray-200 font-mono p-3 rounded-lg max-h-72 overflow-y-auto border border-gray-800 text-[11px] leading-5 scrollbar-custom">
-            <div v-for="(line, idx) in parsedEvidenceLines" :key="idx" class="whitespace-pre hover:bg-white/5 px-1 rounded">
-              <span class="text-gray-500 mr-2 select-none">{{ idx + 1 }}.</span>
+          <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-terminal-bg p-3 font-mono text-[11px] leading-5 text-terminal-text">
+            <div v-for="(line, idx) in parsedEvidenceLines" :key="idx" class="whitespace-pre hover:bg-bg-hover/40 px-1 rounded">
+              <span class="text-text-muted mr-2 select-none">{{ idx + 1 }}.</span>
               <span>{{ line }}</span>
             </div>
-            <div v-if="parsedEvidenceLines.length === 0" class="text-gray-500 italic">
+            <div v-if="parsedEvidenceLines.length === 0" class="text-text-muted italic">
               无关联的上下文行或未触发异常
             </div>
           </div>
         </div>
       </div>
-    </Dialog>
+    </Drawer>
 
     <!-- 发起巡检弹窗 -->
     <Dialog
       v-model:open="launchModalVisible"
       title="发起设备巡检任务"
       size="lg"
+      class="h-[84vh]"
+      body-class="flex flex-col overflow-hidden"
     >
-      <div class="space-y-4">
-        <div>
+      <div class="flex min-h-0 flex-1 flex-col gap-3.5">
+        <div class="shrink-0">
           <label class="block text-xs font-semibold text-text-primary mb-1.5">选择巡检模板</label>
           <Select
             :model-value="launchForm.templateId"
@@ -574,8 +576,8 @@
           />
         </div>
 
-        <div>
-          <div class="flex items-center justify-between mb-1.5">
+        <div class="flex min-h-0 flex-1 flex-col">
+          <div class="mb-1.5 flex shrink-0 items-center justify-between">
             <label class="text-xs font-semibold text-text-primary">
               选择巡检目标设备 (已选 {{ launchForm.deviceIps.length }} / {{ allDevices.length }})
             </label>
@@ -588,7 +590,7 @@
               </Button>
             </div>
           </div>
-          <div class="relative mb-2">
+          <div class="relative mb-2 shrink-0">
             <Search class="pointer-events-none absolute left-2.5 top-1/2 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
             <Input
               :model-value="deviceSearchInModal"
@@ -599,7 +601,7 @@
               @update:model-value="(val) => { deviceSearchInModal = String(val) }"
             />
           </div>
-          <div class="border border-border rounded-lg max-h-56 overflow-y-auto p-2 divide-y divide-border/50 scrollbar-custom">
+          <div class="scrollbar-custom min-h-0 flex-1 divide-y divide-border/50 overflow-y-auto rounded-lg border border-border p-2">
             <div
               v-for="dev in modalFilteredDevices"
               :key="dev.ip"
@@ -625,7 +627,7 @@
           </div>
         </div>
 
-        <div>
+        <div class="shrink-0">
           <div class="flex items-center justify-between text-xs mb-1">
             <span class="font-semibold text-text-primary">执行并发数</span>
             <span class="font-mono text-accent font-bold">{{ launchForm.concurrency }}</span>
@@ -868,6 +870,7 @@ import {
   Checkbox,
   ConfirmDialog,
   Dialog,
+  Drawer,
   EmptyState,
   Input,
   Select,

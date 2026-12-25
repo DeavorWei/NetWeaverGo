@@ -1,582 +1,244 @@
 <template>
-  <div class="runtime-config-panel runtime-shell">
-    <!-- 运行时配置标题 -->
-    <div class="runtime-header">
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        class="w-5 h-5 text-warning"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
-        <polyline points="13 2 13 9 20 9" />
-      </svg>
-      <h2 class="runtime-title">运行时配置（热更新）</h2>
+  <div class="w-full space-y-4">
+    <div class="space-y-1">
+      <div class="flex items-center gap-2">
+        <Zap class="size-4 text-warning" aria-hidden="true" />
+        <h2 class="text-sm font-semibold text-foreground">运行时配置（热更新）</h2>
+      </div>
+      <p class="text-xs text-muted-foreground">
+        修改这些配置将立即生效，无需重启应用。引擎工作协程数与事件缓冲会直接驱动执行链。
+      </p>
     </div>
-    <p class="runtime-subtitle">
-      修改这些配置将立即生效，无需重启应用。引擎工作协程数与事件缓冲会直接驱动执行链。
-    </p>
 
-    <div class="runtime-settings-panels-flow">
+    <div class="grid gap-4" style="grid-template-columns: var(--grid-settings-panel)">
       <!-- 超时配置 -->
-      <div
-        class="runtime-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card"
-      >
-        <h3
-          class="text-sm font-semibold text-text-secondary mb-4 flex items-center gap-2"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-warning"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="12" cy="12" r="10" />
-            <polyline points="12 6 12 12 16 14" />
-          </svg>
+      <section class="rounded-xl border border-border bg-card p-4 shadow-card">
+        <h3 class="mb-3 flex items-center gap-2 text-xs font-semibold text-text-secondary">
+          <Clock class="size-4 text-warning" aria-hidden="true" />
           超时设置（毫秒）
         </h3>
-        <div class="settings-auto-grid">
-          <div class="space-y-2">
-            <label class="settings-label"
-              >命令执行超时
-              <HelpTip text="单条命令执行最长等待时间，默认 30000 毫秒。"
-            /></label>
-            <input
-              v-model.number="config.timeouts.command"
-              type="number"
-              min="1000"
-              step="1000"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-warning focus:ring-1 focus:ring-warning/30 transition-all"
-            />
+        <div class="grid items-start gap-3" style="grid-template-columns: var(--grid-settings-section)">
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              命令执行超时 <HelpTip text="单条命令执行最长等待时间，默认 30000 毫秒。" />
+            </label>
+            <Input v-model.number="config.timeouts.command" type="number" :min="1000" :step="1000" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >连接超时
-              <HelpTip
-                text="建立 SSH/SFTP 网络连接的最长等待时间，默认 10000 毫秒。"
-            /></label>
-            <input
-              v-model.number="config.timeouts.connection"
-              type="number"
-              min="1000"
-              step="1000"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-warning focus:ring-1 focus:ring-warning/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              连接超时 <HelpTip text="建立 SSH/SFTP 网络连接的最长等待时间，默认 10000 毫秒。" />
+            </label>
+            <Input v-model.number="config.timeouts.connection" type="number" :min="1000" :step="1000" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >握手超时
-              <HelpTip text="SSH 协议握手阶段的最长等待时间，默认 10000 毫秒。"
-            /></label>
-            <input
-              v-model.number="config.timeouts.handshake"
-              type="number"
-              min="1000"
-              step="1000"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-warning focus:ring-1 focus:ring-warning/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              握手超时 <HelpTip text="SSH 协议握手阶段的最长等待时间，默认 10000 毫秒。" />
+            </label>
+            <Input v-model.number="config.timeouts.handshake" type="number" :min="1000" :step="1000" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >短命令超时
-              <HelpTip text="用于快速命令的超时阈值，默认 10000 毫秒。"
-            /></label>
-            <input
-              v-model.number="config.timeouts.shortCmd"
-              type="number"
-              min="1000"
-              step="1000"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-warning focus:ring-1 focus:ring-warning/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              短命令超时 <HelpTip text="用于快速命令的超时阈值，默认 10000 毫秒。" />
+            </label>
+            <Input v-model.number="config.timeouts.shortCmd" type="number" :min="1000" :step="1000" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >长命令超时
-              <HelpTip
-                text="用于大输出或慢设备命令的超时阈值，默认 60000 毫秒。"
-            /></label>
-            <input
-              v-model.number="config.timeouts.longCmd"
-              type="number"
-              min="1000"
-              step="1000"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-warning focus:ring-1 focus:ring-warning/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              长命令超时 <HelpTip text="用于大输出或慢设备命令的超时阈值，默认 60000 毫秒。" />
+            </label>
+            <Input v-model.number="config.timeouts.longCmd" type="number" :min="1000" :step="1000" />
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- 限制配置 -->
-      <div
-        class="runtime-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card"
-      >
-        <h3
-          class="text-sm font-semibold text-text-secondary mb-4 flex items-center gap-2"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-accent"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-            <line x1="3" y1="9" x2="21" y2="9" />
-            <line x1="9" y1="21" x2="9" y2="9" />
-          </svg>
+      <section class="rounded-xl border border-border bg-card p-4 shadow-card">
+        <h3 class="mb-3 flex items-center gap-2 text-xs font-semibold text-text-secondary">
+          <Gauge class="size-4 text-accent" aria-hidden="true" />
           限制设置
         </h3>
-        <div class="settings-auto-grid">
-          <div class="space-y-2">
-            <label class="settings-label"
-              >每设备最大日志数
-              <HelpTip
-                text="单台设备缓存的最大日志条目数，超过后会按策略截断，默认 500。"
-            /></label>
-            <input
-              v-model.number="config.limits.maxLogsPerDevice"
-              type="number"
-              min="100"
-              step="100"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all"
-            />
+        <div class="grid items-start gap-3" style="grid-template-columns: var(--grid-settings-section)">
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              每设备最大日志数 <HelpTip text="单台设备缓存的最大日志条目数，超过后会按策略截断，默认 500。" />
+            </label>
+            <Input v-model.number="config.limits.maxLogsPerDevice" type="number" :min="100" :step="100" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >最大日志长度
-              <HelpTip text="单条日志保留的最大字符数，默认 2000。"
-            /></label>
-            <input
-              v-model.number="config.limits.maxLogLength"
-              type="number"
-              min="1000"
-              step="1000"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              最大日志长度 <HelpTip text="单条日志保留的最大字符数，默认 2000。" />
+            </label>
+            <Input v-model.number="config.limits.maxLogLength" type="number" :min="1000" :step="1000" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >日志截断阈值
-              <HelpTip text="当日志接近上限时触发截断的百分比阈值，默认 95% 。"
-            /></label>
-            <input
-              v-model.number="config.limits.logTruncateThreshold"
-              type="number"
-              min="50"
-              max="100"
-              step="5"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              日志截断阈值 <HelpTip text="当日志接近上限时触发截断的百分比阈值，默认 95%。" />
+            </label>
+            <Input v-model.number="config.limits.logTruncateThreshold" type="number" :min="50" :max="100" :step="5" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >最大并发设备数
-              <HelpTip text="执行任务时同时处理的设备数量上限，默认 32。"
-            /></label>
-            <input
-              v-model.number="config.limits.maxConcurrentDevices"
-              type="number"
-              min="1"
-              max="500"
-              step="1"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              最大并发设备数 <HelpTip text="执行任务时同时处理的设备数量上限，默认 32。" />
+            </label>
+            <Input v-model.number="config.limits.maxConcurrentDevices" type="number" :min="1" :max="500" :step="1" />
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- 引擎配置 -->
-      <div
-        class="runtime-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card"
-      >
-        <h3
-          class="text-sm font-semibold text-text-secondary mb-4 flex items-center gap-2"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-info"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="12" cy="12" r="3" />
-            <path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
-            />
-          </svg>
+      <section class="rounded-xl border border-border bg-card p-4 shadow-card">
+        <h3 class="mb-3 flex items-center gap-2 text-xs font-semibold text-text-secondary">
+          <Cpu class="size-4 text-info" aria-hidden="true" />
           引擎设置
         </h3>
-        <div class="settings-auto-grid">
-          <div class="space-y-2">
-            <label class="settings-label"
-              >工作协程数 <HelpTip text="引擎用于并发执行的协程数量，默认 10。"
-            /></label>
-            <input
-              v-model.number="config.engine.workerCount"
-              type="number"
-              min="1"
-              max="100"
-              step="1"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-info focus:ring-1 focus:ring-info/30 transition-all"
-            />
+        <div class="grid items-start gap-3" style="grid-template-columns: var(--grid-settings-section)">
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              工作协程数 <HelpTip text="引擎用于并发执行的协程数量，默认 10。" />
+            </label>
+            <Input v-model.number="config.engine.workerCount" type="number" :min="1" :max="100" :step="1" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >事件缓冲区大小
-              <HelpTip text="主事件队列容量，过小会增加阻塞风险，默认 1000。"
-            /></label>
-            <input
-              v-model.number="config.engine.eventBufferSize"
-              type="number"
-              min="100"
-              max="10000"
-              step="100"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-info focus:ring-1 focus:ring-info/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              事件缓冲区大小 <HelpTip text="主事件队列容量，过小会增加阻塞风险，默认 1000。" />
+            </label>
+            <Input v-model.number="config.engine.eventBufferSize" type="number" :min="100" :max="10000" :step="100" />
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- 发现任务配置 -->
-      <div
-        class="runtime-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card"
-      >
-        <h3
-          class="text-sm font-semibold text-text-secondary mb-4 flex items-center gap-2"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-warning"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M3 6h18M3 12h18M3 18h18" />
-          </svg>
+      <section class="rounded-xl border border-border bg-card p-4 shadow-card">
+        <h3 class="mb-3 flex items-center gap-2 text-xs font-semibold text-text-secondary">
+          <Radar class="size-4 text-warning" aria-hidden="true" />
           发现任务设置
         </h3>
-        <div class="settings-auto-grid">
-          <div class="space-y-2">
-            <label class="settings-label"
-              >发现并发数
-              <HelpTip
-                text="发现任务默认并发设备数，未在任务启动时指定时生效。"
-            /></label>
-            <input
-              v-model.number="config.discovery.workerCount"
-              type="number"
-              min="1"
-              max="200"
-              step="1"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-warning focus:ring-1 focus:ring-warning/30 transition-all"
-            />
+        <div class="grid items-start gap-3" style="grid-template-columns: var(--grid-settings-section)">
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              发现并发数 <HelpTip text="发现任务默认并发设备数，未在任务启动时指定时生效。" />
+            </label>
+            <Input v-model.number="config.discovery.workerCount" type="number" :min="1" :max="200" :step="1" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >单设备超时（毫秒）
-              <HelpTip text="单台设备从连接到采集完成的最长允许时间。"
-            /></label>
-            <input
-              v-model.number="config.discovery.perDeviceTimeout"
-              type="number"
-              min="10000"
-              step="1000"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-warning focus:ring-1 focus:ring-warning/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              单设备超时（毫秒） <HelpTip text="单台设备从连接到采集完成的最长允许时间。" />
+            </label>
+            <Input v-model.number="config.discovery.perDeviceTimeout" type="number" :min="10000" :step="1000" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >命令超时上限（毫秒）
-              <HelpTip
-                text="发现命令执行超时上限，会约束命令 profile 超时配置。"
-            /></label>
-            <input
-              v-model.number="config.discovery.commandTimeout"
-              type="number"
-              min="1000"
-              step="1000"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-warning focus:ring-1 focus:ring-warning/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              命令超时上限（毫秒） <HelpTip text="发现命令执行超时上限，会约束命令 profile 超时配置。" />
+            </label>
+            <Input v-model.number="config.discovery.commandTimeout" type="number" :min="1000" :step="1000" />
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- 拓扑推理配置 -->
-      <div
-        class="runtime-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card"
-      >
-        <h3
-          class="text-sm font-semibold text-text-secondary mb-4 flex items-center gap-2"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-accent"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <polyline points="4 17 10 11 14 15 20 9" />
-            <polyline points="14 9 20 9 20 15" />
-          </svg>
+      <section class="rounded-xl border border-border bg-card p-4 shadow-card">
+        <h3 class="mb-3 flex items-center gap-2 text-xs font-semibold text-text-secondary">
+          <Network class="size-4 text-accent" aria-hidden="true" />
           拓扑推理设置
         </h3>
-        <div class="settings-auto-grid">
-          <div class="space-y-2">
-            <label class="settings-label"
-              >最大推断候选数
-              <HelpTip text="FDB 推断时候选设备超过该值将跳过推断，避免误判。"
-            /></label>
-            <input
-              v-model.number="config.topology.maxInferenceCandidates"
-              type="number"
-              min="1"
-              max="100"
-              step="1"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all"
-            />
+        <div class="grid items-start gap-3" style="grid-template-columns: var(--grid-settings-section)">
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              最大推断候选数 <HelpTip text="FDB 推断时候选设备超过该值将跳过推断，避免误判。" />
+            </label>
+            <Input v-model.number="config.topology.maxInferenceCandidates" type="number" :min="1" :max="100" :step="1" />
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- 缓冲区配置 -->
-      <div
-        class="runtime-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card"
-      >
-        <h3
-          class="text-sm font-semibold text-text-secondary mb-4 flex items-center gap-2"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-success"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path
-              d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
-            />
-            <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
-            <line x1="12" y1="22.08" x2="12" y2="12" />
-          </svg>
+      <section class="rounded-xl border border-border bg-card p-4 shadow-card">
+        <h3 class="mb-3 flex items-center gap-2 text-xs font-medium text-text-secondary">
+          <Database class="size-4 text-success" aria-hidden="true" />
           缓冲区设置（字节）
         </h3>
-        <div class="settings-auto-grid">
-          <div class="space-y-2">
-            <label class="settings-label"
-              >默认缓冲区大小
-              <HelpTip text="通用场景的基础缓冲区大小，默认 4096 字节。"
-            /></label>
-            <input
-              v-model.number="config.buffers.defaultSize"
-              type="number"
-              min="1024"
-              max="65536"
-              step="1024"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-success focus:ring-1 focus:ring-success/30 transition-all"
-            />
+        <div class="grid items-start gap-3" style="grid-template-columns: var(--grid-settings-section)">
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              默认缓冲区大小 <HelpTip text="通用场景的基础缓冲区大小，默认 4096 字节。" />
+            </label>
+            <Input v-model.number="config.buffers.defaultSize" type="number" :min="1024" :max="65536" :step="1024" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >小缓冲区大小
-              <HelpTip text="轻量任务使用的小缓冲区大小，默认 1024 字节。"
-            /></label>
-            <input
-              v-model.number="config.buffers.smallSize"
-              type="number"
-              min="512"
-              max="32768"
-              step="512"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-success focus:ring-1 focus:ring-success/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              小缓冲区大小 <HelpTip text="轻量任务使用的小缓冲区大小，默认 1024 字节。" />
+            </label>
+            <Input v-model.number="config.buffers.smallSize" type="number" :min="512" :max="32768" :step="512" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >大缓冲区大小
-              <HelpTip text="大数据量输出场景使用的大缓冲区，默认 8192 字节。"
-            /></label>
-            <input
-              v-model.number="config.buffers.largeSize"
-              type="number"
-              min="2048"
-              max="131072"
-              step="2048"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-success focus:ring-1 focus:ring-success/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              大缓冲区大小 <HelpTip text="大数据量输出场景使用的大缓冲区，默认 8192 字节。" />
+            </label>
+            <Input v-model.number="config.buffers.largeSize" type="number" :min="2048" :max="131072" :step="2048" />
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- 分页检测配置 -->
-      <div
-        class="runtime-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card"
-      >
-        <h3
-          class="text-sm font-semibold text-text-secondary mb-4 flex items-center gap-2"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-text-secondary"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <line x1="8" y1="6" x2="21" y2="6" />
-            <line x1="8" y1="12" x2="21" y2="12" />
-            <line x1="8" y1="18" x2="21" y2="18" />
-            <line x1="3" y1="6" x2="3.01" y2="6" />
-            <line x1="3" y1="12" x2="3.01" y2="12" />
-            <line x1="3" y1="18" x2="3.01" y2="18" />
-          </svg>
+      <section class="rounded-xl border border-border bg-card p-4 shadow-card">
+        <h3 class="mb-3 flex items-center gap-2 text-xs font-semibold text-text-secondary">
+          <List class="size-4 text-text-secondary" aria-hidden="true" />
           分页检测设置
         </h3>
-        <div class="settings-auto-grid">
-          <div class="space-y-2">
-            <label class="settings-label"
-              >行数阈值
-              <HelpTip text="输出行数超过该阈值后触发分页检测，默认 50 行。"
-            /></label>
-            <input
-              v-model.number="config.pagination.lineThreshold"
-              type="number"
-              min="10"
-              max="200"
-              step="10"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all"
-            />
+        <div class="grid items-start gap-3" style="grid-template-columns: var(--grid-settings-section)">
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              行数阈值 <HelpTip text="输出行数超过该阈值后触发分页检测，默认 50 行。" />
+            </label>
+            <Input v-model.number="config.pagination.lineThreshold" type="number" :min="10" :max="200" :step="10" />
           </div>
-          <div class="space-y-2">
-            <label class="settings-label"
-              >检测间隔（毫秒）
-              <HelpTip
-                text="分页检测轮询间隔，越小响应越快但开销更高，默认 100ms。"
-            /></label>
-            <input
-              v-model.number="config.pagination.checkInterval"
-              type="number"
-              min="10"
-              max="1000"
-              step="10"
-              class="w-full px-3 py-2 bg-bg-panel border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all"
-            />
+          <div class="min-w-0 space-y-1.5">
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary">
+              检测间隔（毫秒） <HelpTip text="分页检测轮询间隔，越小响应越快但开销更高，默认 100ms。" />
+            </label>
+            <Input v-model.number="config.pagination.checkInterval" type="number" :min="10" :max="1000" :step="10" />
           </div>
         </div>
-      </div>
+      </section>
     </div>
 
     <!-- 操作按钮 -->
-    <div class="runtime-actions">
-      <button
-        @click="reloadConfig"
-        :disabled="saving"
-        class="px-4 py-2 text-sm font-medium text-text-secondary bg-bg-panel border border-border rounded-lg hover:bg-bg-hover hover:text-text-primary disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200"
-      >
+    <div class="sticky bottom-0 z-[5] flex justify-end gap-2 rounded-xl border border-border bg-card p-3 shadow-card">
+      <Button variant="outline" :disabled="saving" @click="reloadConfig">
         刷新配置
-      </button>
-      <button
-        @click="resetToDefault"
-        :disabled="saving"
-        class="px-4 py-2 text-sm font-medium text-text-secondary bg-bg-panel border border-border rounded-lg hover:bg-bg-hover hover:text-text-primary disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200"
-      >
+      </Button>
+      <Button variant="outline" :disabled="saving" @click="resetConfirmOpen = true">
         重置为默认值
-      </button>
-      <button
-        @click="saveConfig"
-        :disabled="saving || !hasChanges"
-        class="px-4 py-2 text-sm font-medium text-white bg-warning rounded-lg hover:bg-warning/90 disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 flex items-center gap-2"
-      >
-        <svg
-          v-if="saving"
-          class="w-4 h-4 animate-spin"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <circle cx="12" cy="12" r="10" stroke-opacity="0.25" />
-          <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round" />
-        </svg>
-        <span v-if="saving">保存中...</span>
-        <span v-else>保存配置</span>
-      </button>
+      </Button>
+      <Button variant="default" :loading="saving" :disabled="!hasChanges" @click="saveConfig">
+        {{ saving ? "保存中..." : "保存配置" }}
+      </Button>
     </div>
 
-    <!-- 状态提示 -->
-    <div
-      v-if="message"
-      class="fixed top-20 left-1/2 -translate-x-1/2 z-50 animate-slide-up"
-    >
-      <div
-        class="flex items-center gap-2 rounded-xl border bg-card px-5 py-3 shadow-lg transition-colors"
-        :class="
-          messageType === 'success'
-            ? 'bg-success/10 border-success/30 text-success'
-            : 'bg-error/10 border-error/30 text-error'
-        "
-      >
-        <svg
-          v-if="messageType === 'success'"
-          class="w-5 h-5 flex-shrink-0"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <polyline points="20 6 9 17 4 12" />
-        </svg>
-        <svg
-          v-else
-          class="w-5 h-5 flex-shrink-0"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <circle cx="12" cy="12" r="10" />
-          <line x1="15" y1="9" x2="9" y2="15" />
-          <line x1="9" y1="9" x2="15" y2="15" />
-        </svg>
-        <span class="text-sm font-medium">{{ message }}</span>
-      </div>
-    </div>
+    <ConfirmDialog
+      v-model:open="resetConfirmOpen"
+      title="重置运行时配置"
+      message="确定要重置为默认值吗？所有自定义配置将丢失。"
+      confirm-text="重置"
+      cancel-text="取消"
+      variant="destructive"
+      :loading="saving"
+      @confirm="confirmResetToDefault"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed } from "vue";
-import { SettingsAPI, RuntimeConfigData } from "../../services/api";
+import { computed, onMounted, ref } from "vue";
+import { Clock, Cpu, Database, Gauge, List, Network, Radar, Zap } from "@lucide/vue";
+import { Button, ConfirmDialog, Input } from "@/shared/components/ui";
+import { toast } from "@/shared/composables/useToast";
+import { RuntimeConfigData, SettingsAPI } from "../../services/api";
 import HelpTip from "../common/HelpTip.vue";
-import { getLogger } from '@/utils/logger'
+import { getLogger } from "@/utils/logger";
 
-const logger = getLogger()
+const logger = getLogger();
 
-// 配置数据
 const config = ref({
   timeouts: {
     command: 30000,
@@ -614,33 +276,14 @@ const config = ref({
   },
 });
 
-// 原始配置（用于比较变化）
 const originalConfig = ref("");
 const saving = ref(false);
-const message = ref("");
-const messageType = ref<"success" | "error">("success");
+const resetConfirmOpen = ref(false);
 
-// 检查是否有变化
 const hasChanges = computed(() => {
   return JSON.stringify(config.value) !== originalConfig.value;
 });
 
-let messageTimer: ReturnType<typeof setTimeout> | null = null;
-
-// 显示提示消息
-function showMessage(msg: string, type: "success" | "error" = "success") {
-  message.value = msg;
-  messageType.value = type;
-  if (messageTimer) {
-    clearTimeout(messageTimer);
-  }
-  messageTimer = setTimeout(() => {
-    message.value = "";
-    messageTimer = null;
-  }, 3000);
-}
-
-// 加载配置
 async function loadConfig() {
   try {
     const data = await SettingsAPI.getRuntimeConfig();
@@ -682,184 +325,55 @@ async function loadConfig() {
     };
     originalConfig.value = JSON.stringify(config.value);
   } catch (err) {
-    logger.error("加载配置失败", 'RuntimeConfigPanel', err);
-    showMessage("加载配置失败", "error");
+    logger.error("加载配置失败", "RuntimeConfigPanel", err);
+    toast.error("加载配置失败");
   }
 }
 
-// 保存配置
 async function saveConfig() {
   saving.value = true;
   try {
     const data = new RuntimeConfigData({
-      timeouts: {
-        command: config.value.timeouts.command,
-        connection: config.value.timeouts.connection,
-        handshake: config.value.timeouts.handshake,
-        shortCmd: config.value.timeouts.shortCmd,
-        longCmd: config.value.timeouts.longCmd,
-      },
-      limits: {
-        maxLogsPerDevice: config.value.limits.maxLogsPerDevice,
-        maxLogLength: config.value.limits.maxLogLength,
-        logTruncateThreshold: config.value.limits.logTruncateThreshold,
-        maxConcurrentDevices: config.value.limits.maxConcurrentDevices,
-      },
-      engine: {
-        workerCount: config.value.engine.workerCount,
-        eventBufferSize: config.value.engine.eventBufferSize,
-      },
-      discovery: {
-        workerCount: config.value.discovery.workerCount,
-        perDeviceTimeout: config.value.discovery.perDeviceTimeout,
-        commandTimeout: config.value.discovery.commandTimeout,
-      },
-      topology: {
-        maxInferenceCandidates: config.value.topology.maxInferenceCandidates,
-      },
-      buffers: {
-        defaultSize: config.value.buffers.defaultSize,
-        smallSize: config.value.buffers.smallSize,
-        largeSize: config.value.buffers.largeSize,
-      },
-      pagination: {
-        lineThreshold: config.value.pagination.lineThreshold,
-        checkInterval: config.value.pagination.checkInterval,
-      },
+      timeouts: { ...config.value.timeouts },
+      limits: { ...config.value.limits },
+      engine: { ...config.value.engine },
+      discovery: { ...config.value.discovery },
+      topology: { ...config.value.topology },
+      buffers: { ...config.value.buffers },
+      pagination: { ...config.value.pagination },
     });
     await SettingsAPI.updateRuntimeConfig(data);
     originalConfig.value = JSON.stringify(config.value);
-    showMessage("配置保存成功，已立即生效");
+    toast.success("配置保存成功，已立即生效");
   } catch (err) {
-    logger.error("保存配置失败", 'RuntimeConfigPanel', err);
-    showMessage("保存配置失败", "error");
+    logger.error("保存配置失败", "RuntimeConfigPanel", err);
+    toast.error("保存配置失败");
   } finally {
     saving.value = false;
   }
 }
 
-// 重置为默认值
-async function resetToDefault() {
-  if (!confirm("确定要重置为默认值吗？所有自定义配置将丢失。")) {
-    return;
-  }
+async function confirmResetToDefault() {
+  resetConfirmOpen.value = false;
   saving.value = true;
   try {
     await SettingsAPI.resetRuntimeConfigToDefault();
     await loadConfig();
-    showMessage("已重置为默认值");
+    toast.success("已重置为默认值");
   } catch (err) {
-    logger.error("重置配置失败", 'RuntimeConfigPanel', err);
-    showMessage("重置配置失败", "error");
+    logger.error("重置配置失败", "RuntimeConfigPanel", err);
+    toast.error("重置配置失败");
   } finally {
     saving.value = false;
   }
 }
 
-// 刷新配置
 async function reloadConfig() {
   await loadConfig();
-  showMessage("配置已刷新");
+  toast.success("配置已刷新");
 }
 
 onMounted(() => {
-  loadConfig();
-});
-
-onUnmounted(() => {
-  if (messageTimer) {
-    clearTimeout(messageTimer);
-    messageTimer = null;
-  }
+  void loadConfig();
 });
 </script>
-
-<style scoped lang="postcss">
-@reference "../../styles/index.css";
-
-.runtime-config-panel {
-  @apply w-full max-w-none;
-}
-
-.runtime-shell {
-  @apply flex flex-col gap-4 max-w-[1400px] mx-auto;
-}
-
-.runtime-header {
-  @apply flex items-center gap-2;
-}
-
-.runtime-title {
-  @apply text-base font-bold tracking-tight text-text-primary;
-}
-
-.runtime-subtitle {
-  @apply text-[0.78rem] text-text-muted m-0;
-}
-
-.runtime-settings-panels-flow {
-  @apply grid gap-4 mb-2;
-  grid-template-columns: var(--grid-settings-panel);
-}
-
-.settings-auto-grid {
-  @apply grid gap-3.5 items-start;
-  grid-template-columns: var(--grid-settings-section);
-}
-
-.settings-auto-grid > * {
-  @apply min-w-0;
-}
-
-.settings-panel-card {
-  @apply w-full;
-}
-
-.runtime-card {
-  @apply overflow-visible rounded-xl border border-border bg-bg-secondary;
-  @apply shadow-sm transition-shadow duration-200 transition-colors;
-}
-
-.runtime-card:hover {
-  @apply shadow-md border-border-focus;
-}
-
-.settings-panel-card :is(input:not([type="checkbox"]):not([type="radio"]), select) {
-  @apply w-full min-h-[2.35rem] rounded-xl border border-border bg-bg-primary;
-  @apply px-3.5 transition-colors duration-200;
-}
-
-.settings-panel-card :is(input:not([type="checkbox"]):not([type="radio"]), select):focus {
-  @apply border-accent;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
-}
-
-.settings-panel-card :is(label) {
-  @apply text-[0.76rem] font-semibold text-text-secondary;
-}
-
-.settings-label {
-  @apply inline-flex items-center gap-1.5 text-[0.76rem] font-semibold text-text-secondary;
-}
-
-.settings-panel-card :is(p.text-xs) {
-  @apply leading-relaxed;
-}
-
-.runtime-actions {
-  @apply sticky bottom-0 z-[5] flex justify-end gap-3 p-3;
-  @apply border border-border rounded-xl;
-  background: color-mix(in srgb, var(--color-bg-primary) 84%, transparent);
-  @apply border border-border rounded-xl bg-card shadow-card;
-}
-
-@media (max-width: 960px) {
-  .runtime-settings-panels-flow {
-    grid-template-columns: 1fr;
-  }
-
-  .runtime-actions {
-    @apply static flex-wrap justify-start;
-  }
-}
-</style>

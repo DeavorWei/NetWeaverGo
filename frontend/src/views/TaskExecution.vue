@@ -426,12 +426,13 @@
       title="主机密钥不匹配"
       size="md"
       class="max-w-[500px]"
+      body-class="flex flex-col overflow-hidden"
     >
-      <div class="space-y-4">
-        <Alert variant="warning">
+      <div class="flex min-h-0 flex-1 flex-col gap-3.5">
+        <Alert variant="warning" class="shrink-0">
           检测到以下设备的 SSH 主机密钥发生改变，可能是由于设备重装或网络变更导致。
         </Alert>
-        <div class="bg-bg-panel border border-border rounded-lg p-3 max-h-48 overflow-y-auto scrollbar-custom space-y-1.5">
+        <div class="scrollbar-custom min-h-0 flex-1 space-y-1.5 overflow-y-auto rounded-lg border border-border bg-bg-panel p-3">
           <div
             v-for="unit in sshKeyMismatchUnits"
             :key="unit.targetKey"
@@ -441,7 +442,7 @@
             <Badge size="sm" variant="destructive">指纹冲突</Badge>
           </div>
         </div>
-        <p class="text-sm text-text-muted">
+        <p class="shrink-0 text-xs text-text-muted">
           您可以选择批量清理这些设备的已知指纹记录，重置后下次连接会自动接受新密钥。
         </p>
       </div>
@@ -468,14 +469,15 @@
       v-model:open="suspendDialog.show"
       title="设备交互挂起与风险审批"
       size="lg"
+      body-class="flex flex-col overflow-hidden"
     >
-      <div class="space-y-4">
-        <Alert variant="info">
+      <div class="flex min-h-0 flex-1 flex-col gap-3.5">
+        <Alert variant="info" class="shrink-0">
           以下设备在执行过程中遇到命令报错、交互确认提示或命中高危风险策略，已局部挂起等待处理。单机等待决策超时默认为 5 分钟。
         </Alert>
         <div
           v-if="pendingSuspendRequests.length > 0"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2"
+          class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2"
         >
           <span class="text-xs text-text-secondary">
             当前共有 <strong class="font-semibold text-text-primary">{{ pendingSuspendRequests.length }}</strong> 台设备等待审批
@@ -502,7 +504,7 @@
             </Button>
           </div>
         </div>
-        <div class="space-y-3 max-h-96 overflow-y-auto scrollbar-custom">
+        <div class="scrollbar-custom min-h-0 flex-1 space-y-3 overflow-y-auto">
           <div
             v-for="req in pendingSuspendRequests"
             :key="req.id"

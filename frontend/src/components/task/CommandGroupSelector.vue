@@ -1,18 +1,15 @@
 <template>
   <div class="command-group-selector flex flex-col h-full">
     <!-- 命令组选择 -->
-    <div class="flex items-center gap-3 flex-shrink-0">
-      <span class="text-sm text-text-muted">选择命令组:</span>
-      <select
+    <div class="flex shrink-0 items-center gap-2.5">
+      <span class="shrink-0 text-xs font-medium text-text-secondary">选择命令组</span>
+      <Select
         v-model="selectedGroupId"
+        :options="groupOptions"
         :disabled="loading"
-        class="flex-1 px-3 py-2 rounded-lg bg-bg-card border border-border text-sm text-text-primary focus:outline-none focus:border-accent/50 transition-all disabled:opacity-50"
-      >
-        <option value="">请选择命令组</option>
-        <option v-for="group in groups" :key="group.id" :value="group.id">
-          {{ group.name }} ({{ group.commands.length }} 条命令)
-        </option>
-      </select>
+        placeholder="请选择命令组"
+        class="min-w-0 flex-1"
+      />
     </div>
 
     <!-- 加载状态 -->
@@ -99,6 +96,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from "vue";
+import { Select } from "@/shared/components/ui";
 import type { CommandGroup } from "../../types/command";
 import { CommandGroupAPI } from "../../services/api";
 import { getLogger } from '@/utils/logger'
@@ -117,6 +115,14 @@ const emit = defineEmits<{
 const loading = ref(true);
 const groups = ref<CommandGroup[]>([]);
 const selectedGroupId = ref<number>(0);
+
+const groupOptions = computed(() => [
+  { label: "请选择命令组", value: 0 },
+  ...groups.value.map((group) => ({
+    label: `${group.name} (${group.commands.length} 条命令)`,
+    value: group.id,
+  })),
+]);
 
 // 计算选中的命令组
 const selectedGroup = computed(() => {

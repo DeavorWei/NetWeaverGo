@@ -2,51 +2,51 @@
   <Dialog
     v-model:open="dialogOpen"
     :title="isEditing ? '编辑设备' : '新增设备'"
-    size="md"
+    size="lg"
   >
-    <form class="mt-2 space-y-4" novalidate @submit.prevent="handleSubmit">
-      <label class="block space-y-1.5">
-        <span class="text-sm text-text-primary">分组</span>
-        <Input v-model="localForm.group" placeholder="设备分组名称 (可选)" size="default" />
-      </label>
-
-      <div class="space-y-1.5">
-        <label class="block space-y-1.5" @focusout="validateField('ip')">
-          <span class="text-sm text-text-primary">IP 地址</span>
+    <form class="space-y-3.5" novalidate @submit.prevent="handleSubmit">
+      <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+        <div class="space-y-1">
+          <label class="block text-xs font-medium text-text-secondary" @focusout="validateField('ip')">
+            IP 地址 <span class="text-destructive">*</span>
+          </label>
           <Input
             v-model="localForm.ip"
             placeholder="例如: 192.168.1.10 或 192.168.1.10-20"
-            size="default"
             :aria-invalid="Boolean(fieldErrors.ip)"
           />
-        </label>
-        <p v-if="fieldErrors.ip" class="text-xs text-error" role="alert">
-          {{ fieldErrors.ip }}
-        </p>
-        <p v-if="ipRangeHint" class="text-xs text-accent">
-          语法糖：将新增 {{ ipRangeHint.count }} 台设备 ({{ ipRangeHint.start }} - {{ ipRangeHint.end }})
-        </p>
-      </div>
+          <p v-if="fieldErrors.ip" class="text-[11px] text-error" role="alert">
+            {{ fieldErrors.ip }}
+          </p>
+          <p v-else-if="ipRangeHint" class="text-[11px] text-accent">
+            将新增 {{ ipRangeHint.count }} 台设备 ({{ ipRangeHint.start }} - {{ ipRangeHint.end }})
+          </p>
+        </div>
 
-      <div class="space-y-1.5">
-        <label class="block space-y-1.5">
-          <span class="text-sm text-text-primary">协议</span>
+        <label class="block space-y-1">
+          <span class="text-xs font-medium text-text-secondary">分组</span>
+          <Input v-model="localForm.group" placeholder="设备分组名称 (可选)" />
+        </label>
+
+        <div class="space-y-1">
+          <label class="block text-xs font-medium text-text-secondary">
+            协议 <span class="text-destructive">*</span>
+          </label>
           <Select
             v-model="protocolModel"
             :options="protocolOptions"
             placeholder="请选择协议"
-            size="default"
             :aria-invalid="Boolean(fieldErrors.protocol)"
           />
-        </label>
-        <p v-if="fieldErrors.protocol" class="text-xs text-error" role="alert">
-          {{ fieldErrors.protocol }}
-        </p>
-      </div>
+          <p v-if="fieldErrors.protocol" class="text-[11px] text-error" role="alert">
+            {{ fieldErrors.protocol }}
+          </p>
+        </div>
 
-      <div class="space-y-1.5">
-        <label class="block space-y-1.5" @focusout="validateField('port')">
-          <span class="text-sm text-text-primary">端口</span>
+        <div class="space-y-1">
+          <label class="block text-xs font-medium text-text-secondary" @focusout="validateField('port')">
+            端口 <span class="text-destructive">*</span>
+          </label>
           <Input
             v-model="portModel"
             type="number"
@@ -54,217 +54,177 @@
             :max="65535"
             step="1"
             placeholder="请输入端口"
-            size="default"
             :aria-invalid="Boolean(fieldErrors.port)"
             @change="normalizePort"
           />
+          <p v-if="fieldErrors.port" class="text-[11px] text-error" role="alert">
+            {{ fieldErrors.port }}
+          </p>
+        </div>
+
+        <label class="block space-y-1">
+          <span class="text-xs font-medium text-text-secondary">用户名</span>
+          <Input v-model="localForm.username" placeholder="登录用户名 (可选)" />
         </label>
-        <p v-if="fieldErrors.port" class="text-xs text-error" role="alert">
-          {{ fieldErrors.port }}
-        </p>
-      </div>
 
-      <label class="block space-y-1.5">
-        <span class="text-sm text-text-primary">用户名</span>
-        <Input v-model="localForm.username" placeholder="登录用户名 (可选)" size="default" />
-      </label>
+        <label class="block space-y-1">
+          <span class="text-xs font-medium text-text-secondary">密码</span>
+          <Input
+            v-model="localForm.password"
+            type="password"
+            show-password
+            placeholder="登录密码 (可选)"
+            autocomplete="off"
+          />
+        </label>
 
-      <div class="space-y-1.5">
-        <label class="block space-y-1.5">
-          <span class="text-sm text-text-primary">密码</span>
-          <span class="relative block">
-            <Input
-              v-model="localForm.password"
-              :type="showPassword ? 'text' : 'password'"
-              placeholder="登录密码 (可选)"
-              autocomplete="off"
-              size="default"
-              class="pr-10"
+        <div class="space-y-1">
+          <span class="block text-xs font-medium text-text-secondary">厂商</span>
+          <div class="grid grid-cols-2 gap-1.5">
+            <Select
+              v-model="localForm.vendor"
+              :options="vendorOptions"
+              placeholder="选择厂商"
+              aria-label="选择设备厂商"
             />
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              class="absolute top-1/2 right-1 -translate-y-1/2"
-              :aria-label="showPassword ? '隐藏密码' : '显示密码'"
-              :aria-pressed="showPassword"
-              @click="showPassword = !showPassword"
-            >
-              <EyeOff v-if="showPassword" class="size-4" aria-hidden="true" />
-              <Eye v-else class="size-4" aria-hidden="true" />
-            </Button>
-          </span>
-        </label>
-      </div>
-
-      <div class="space-y-1.5">
-        <span class="text-sm text-text-primary">厂商</span>
-        <div class="grid gap-2 sm:grid-cols-2">
-          <Select
-            v-model="localForm.vendor"
-            :options="vendorOptions"
-            placeholder="选择设备厂商 (可选)"
-            aria-label="选择设备厂商"
-            size="default"
-          />
-          <Input
-            v-model="localForm.vendor"
-            placeholder="或输入厂商名称 (可选)"
-            aria-label="输入设备厂商，留空清除"
-            size="default"
-          />
+            <Input
+              v-model="localForm.vendor"
+              placeholder="或手动输入"
+              aria-label="输入设备厂商，留空清除"
+            />
+          </div>
         </div>
-      </div>
 
-      <div class="space-y-1.5">
-        <span class="text-sm text-text-primary">设备类型</span>
-        <div class="grid gap-2 sm:grid-cols-2">
-          <Select
-            v-model="localForm.role"
-            :options="roleOptions"
-            placeholder="选择设备类型/角色 (可选)"
-            aria-label="选择设备类型或角色"
-            size="default"
-          />
-          <Input
-            v-model="localForm.role"
-            placeholder="或输入设备类型/角色 (可选)"
-            aria-label="输入设备类型或角色，留空清除"
-            size="default"
-          />
+        <div class="space-y-1">
+          <span class="block text-xs font-medium text-text-secondary">设备类型</span>
+          <div class="grid grid-cols-2 gap-1.5">
+            <Select
+              v-model="localForm.role"
+              :options="roleOptions"
+              placeholder="选择类型"
+              aria-label="选择设备类型或角色"
+            />
+            <Input
+              v-model="localForm.role"
+              placeholder="或手动输入"
+              aria-label="输入设备类型或角色，留空清除"
+            />
+          </div>
         </div>
-      </div>
 
-      <div class="space-y-1.5">
-        <label class="block space-y-1.5">
-          <span class="text-sm text-text-primary">连接模式</span>
+        <div class="space-y-1">
+          <label class="block text-xs font-medium text-text-secondary">连接模式</label>
           <Select
             v-model="localForm.connectMode"
             :options="connectModeOptions"
             placeholder="直连 (direct)"
-            size="default"
           />
-        </label>
-        <div v-if="localForm.connectMode === 'jumphost'" class="space-y-1.5 pt-1">
-          <label class="block space-y-1.5">
-            <span class="text-sm text-text-primary">跳板机设备</span>
-            <Select
-              v-model="jumpHostModel"
-              :options="jumpHostOptions"
-              :disabled="jumpHostOptions.length === 0"
-              placeholder="请选择跳板机设备"
-              size="default"
-              :aria-invalid="Boolean(fieldErrors.jumpHostID)"
-            />
-          </label>
-          <p v-if="fieldErrors.jumpHostID" class="text-xs text-error" role="alert">
-            {{ fieldErrors.jumpHostID }}
-          </p>
-          <p v-else-if="jumpHostOptions.length === 0" class="text-xs text-text-muted">
-            暂无可选跳板机设备
+          <p v-if="localForm.connectMode === 'proxy'" class="text-[11px] text-muted-foreground">
+            将使用“系统设置”中的全局代理地址连接
           </p>
         </div>
-        <p v-else-if="localForm.connectMode === 'proxy'" class="text-xs text-text-muted">
-          将使用“系统设置”中的全局代理地址进行连接
-        </p>
-      </div>
 
-      <div class="space-y-1.5">
-        <label class="block space-y-1.5">
-          <span class="text-sm text-text-primary">字符集</span>
+        <div class="space-y-1">
+          <label class="block text-xs font-medium text-text-secondary">字符集</label>
           <Select
             v-model="localForm.charset"
             :options="charsetOptions"
             placeholder="默认（UTF-8 直通）"
-            size="default"
           />
-        </label>
-        <p class="text-xs text-text-muted">
-          中文设备回显乱码时选择 GBK/GB18030 或“自动探测”
-        </p>
-      </div>
+          <p class="text-[11px] text-muted-foreground">
+            中文回显乱码时选择 GBK/GB18030 或自动探测
+          </p>
+        </div>
 
-      <div class="space-y-1.5">
-        <span class="text-sm text-text-primary">标签</span>
-        <div class="flex w-full flex-wrap items-center gap-2">
-          <Badge v-for="(tag, index) in localForm.tags" :key="index">
-            <span class="inline-flex items-center gap-1">
-              {{ tag }}
-              <Button
+        <div v-if="localForm.connectMode === 'jumphost'" class="space-y-1 sm:col-span-2">
+          <label class="block text-xs font-medium text-text-secondary">跳板机设备</label>
+          <Select
+            v-model="jumpHostModel"
+            :options="jumpHostOptions"
+            :disabled="jumpHostOptions.length === 0"
+            placeholder="请选择跳板机设备"
+            :aria-invalid="Boolean(fieldErrors.jumpHostID)"
+          />
+          <p v-if="fieldErrors.jumpHostID" class="text-[11px] text-error" role="alert">
+            {{ fieldErrors.jumpHostID }}
+          </p>
+          <p v-else-if="jumpHostOptions.length === 0" class="text-[11px] text-muted-foreground">
+            暂无可选跳板机设备
+          </p>
+        </div>
+
+        <div class="space-y-1.5 sm:col-span-2">
+          <span class="block text-xs font-medium text-text-secondary">标签</span>
+          <div v-if="localForm.tags.length > 0" class="flex flex-wrap gap-1.5">
+            <Badge v-for="(tag, index) in localForm.tags" :key="index" variant="secondary" size="sm" class="gap-1 pr-1">
+              <span>{{ tag }}</span>
+              <button
                 type="button"
-                variant="ghost"
-                size="sm"
-                class="size-5 p-0"
+                class="rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
                 :aria-label="`移除标签 ${tag}`"
                 @click="removeTag(index)"
               >
                 <X class="size-3" aria-hidden="true" />
-              </Button>
-            </span>
-          </Badge>
-          <div class="flex min-w-45 flex-1 items-center gap-2">
+              </button>
+            </Badge>
+          </div>
+          <div class="flex items-center gap-2">
             <Input
               v-model="newTag"
-              placeholder="添加标签"
+              placeholder="输入标签后按回车添加"
               aria-label="添加标签"
-              size="default"
               class="min-w-0 flex-1"
               @keydown.enter.prevent="addTag"
             />
-            <Button type="button" variant="secondary" size="default" @click="addTag">
+            <Button type="button" variant="outline" @click="addTag">
               添加
             </Button>
           </div>
         </div>
       </div>
+
+      <div
+        v-if="errorMessage"
+        class="rounded-lg border border-error/30 bg-error-bg px-3 py-2 text-xs text-error"
+        role="alert"
+      >
+        {{ errorMessage }}
+      </div>
     </form>
 
-    <div
-      v-if="errorMessage"
-      class="mt-4 rounded-lg border border-error/30 bg-error-bg px-3 py-2 text-sm text-error"
-      role="alert"
-    >
-      {{ errorMessage }}
-    </div>
-
+    <template #footer-left>
+      <Button
+        v-if="isEditing && localForm.protocol === 'SSH'"
+        type="button"
+        variant="outline"
+        size="sm"
+        class="border-error/30 text-error hover:bg-error-bg"
+        :loading="isSaving"
+        @click="emit('reset-ssh-host-key')"
+      >
+        重置主机SSH密钥
+      </Button>
+    </template>
     <template #footer>
-      <div class="flex w-full flex-wrap items-center justify-between gap-3">
-        <div>
-          <Button
-            v-if="isEditing && localForm.protocol === 'SSH'"
-            type="button"
-            variant="secondary"
-            size="default"
-            class="border-error/30 text-error hover:bg-error-bg"
-            :loading="isSaving"
-            @click="emit('reset-ssh-host-key')"
-          >
-            重置主机SSH密钥
-          </Button>
-        </div>
-        <div class="flex gap-2">
-          <Button type="button" variant="secondary" size="default" @click="emit('close')">
-            取消
-          </Button>
-          <Button
-            type="button"
-            variant="default"
-            size="default"
-            :loading="isSaving"
-            :disabled="isSaving"
-            @click="handleSubmit"
-          >
-            确定
-          </Button>
-        </div>
-      </div>
+      <Button type="button" variant="outline" @click="emit('close')">
+        取消
+      </Button>
+      <Button
+        type="button"
+        variant="default"
+        :loading="isSaving"
+        :disabled="isSaving"
+        @click="handleSubmit"
+      >
+        确定
+      </Button>
     </template>
   </Dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
-import { Eye, EyeOff, X } from "@lucide/vue";
+import { X } from "@lucide/vue";
 import { Badge, Button, Dialog, Input, Select } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import type { DeviceFormData, IpRangeHint } from "@/composables/useDeviceForm";
@@ -313,7 +273,6 @@ const localForm = ref<DeviceFormData>(createEmptyForm());
 const errorMessage = ref("");
 const isSaving = ref(false);
 const newTag = ref("");
-const showPassword = ref(false);
 const lastProtocol = ref("SSH");
 const ipRangeHint = ref<IpRangeHint | null>(null);
 const fieldErrors = reactive<Record<ValidatedField, string>>({
@@ -434,7 +393,6 @@ watch(
       localForm.value.password = "";
       errorMessage.value = "";
       ipRangeHint.value = null;
-      showPassword.value = false;
       clearValidation();
     }
   },
@@ -604,7 +562,6 @@ function resetForm() {
   localForm.value = createEmptyForm();
   newTag.value = "";
   lastProtocol.value = "SSH";
-  showPassword.value = false;
   clearValidation();
 }
 

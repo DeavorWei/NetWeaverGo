@@ -1,7 +1,7 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Button, Checkbox, Input, Toaster } from '@/shared/components/ui'
+import { Button, Checkbox, Dialog, Drawer, Input, Toaster } from '@/shared/components/ui'
 import CodeDiff from '@/shared/components/code-diff/CodeDiff.vue'
 import { toast } from '@/shared/composables/useToast'
 
@@ -196,5 +196,65 @@ describe('Checkbox', () => {
 
     expect(wrapper.get('label [data-test="slot-label"]').text()).toBe('自定义标签')
     expect(wrapper.get('label').text()).not.toContain('忽略我')
+  })
+})
+
+describe('Dialog', () => {
+  it('renders fixed header/footer slots, title-extra, header-extra, footer-left, and supports padded=false', () => {
+    const wrapper = mount(Dialog, {
+      props: {
+        open: true,
+        title: '编辑任务',
+        size: '2xl',
+        padded: false,
+      },
+      slots: {
+        'title-extra': '<span data-test="title-badge">模式A</span>',
+        'header-extra': '<div data-test="header-tabs">Tab栏</div>',
+        default: '<div data-test="body-content">主体</div>',
+        'footer-left': '<span data-test="footer-hint">提示信息</span>',
+        footer: '<button data-test="save-btn">保存</button>',
+      },
+      global: { stubs: { DialogPortal: { template: '<div><slot /></div>' } } },
+    })
+
+    const content = wrapper.get('[role="dialog"]')
+    expect(content.classes()).toContain('max-w-5xl')
+    expect(content.classes()).toContain('overflow-hidden')
+    expect(wrapper.get('[data-test="title-badge"]').text()).toBe('模式A')
+    expect(wrapper.get('[data-test="header-tabs"]').text()).toBe('Tab栏')
+    expect(wrapper.get('[data-test="footer-hint"]').text()).toBe('提示信息')
+    expect(wrapper.get('[data-test="save-btn"]').text()).toBe('保存')
+
+    const body = wrapper.get('[data-test="body-content"]').element.parentElement!
+    expect(body.className).not.toContain('px-5')
+    expect(body.className).toContain('overflow-y-auto')
+  })
+})
+
+describe('Drawer', () => {
+  it('renders right-aligned drawer with fixed header, body, and footer slots', () => {
+    const wrapper = mount(Drawer, {
+      props: {
+        open: true,
+        title: '执行历史',
+        size: 'md',
+      },
+      slots: {
+        'title-extra': '<span data-test="drawer-badge">巡检</span>',
+        default: '<div data-test="drawer-body">列表</div>',
+        'footer-left': '<span>共 2 条</span>',
+        footer: '<button>下一页</button>',
+      },
+      global: { stubs: { DialogPortal: { template: '<div><slot /></div>' } } },
+    })
+
+    const content = wrapper.get('[role="dialog"]')
+    expect(content.classes()).toContain('right-0')
+    expect(content.classes()).toContain('max-w-[500px]')
+    expect(wrapper.get('[data-test="drawer-badge"]').text()).toBe('巡检')
+    expect(wrapper.get('[data-test="drawer-body"]').text()).toBe('列表')
+    expect(wrapper.text()).toContain('共 2 条')
+    expect(wrapper.text()).toContain('下一页')
   })
 })

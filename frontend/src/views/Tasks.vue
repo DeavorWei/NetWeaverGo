@@ -53,26 +53,27 @@
           class="flex min-h-0 flex-1 flex-col [&>div:last-child]:flex [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1 [&>div:last-child]:flex-col"
         >
           <template #header>
-            <div class="flex items-center justify-between">
-              <div class="flex items-center gap-2">
-                <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">2</span>
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">2</span>
                 <span class="text-sm font-semibold">目标设备</span>
                 <Badge v-if="selectedDevices.length > 0" variant="info" size="sm" class="font-mono tabular-nums">
                   已选 {{ selectedDevices.length }}
                 </Badge>
               </div>
-              <Button variant="link" size="sm" class="h-auto p-0 text-xs" @click="goToDevices">
-                管理资产
-              </Button>
+              <div class="flex shrink-0 items-center gap-2">
+                <Button variant="link" size="sm" class="h-auto p-0 text-xs" @click="goToDevices">
+                  管理资产
+                </Button>
+                <Button variant="outline" size="sm" @click="showDeviceSelector = true">
+                  <Plus class="size-3.5" aria-hidden="true" />
+                  选择设备
+                </Button>
+              </div>
             </div>
           </template>
           
           <div class="flex flex-col h-full flex-1 min-h-0">
-            <Button class="w-full mb-3 shadow-sm" @click="showDeviceSelector = true">
-              <Plus :size="16" />
-              选择目标设备
-            </Button>
-            
             <!-- 已选设备列表 -->
             <div v-if="selectedDevices.length > 0" class="flex-1 overflow-y-auto scrollbar-custom border border-border rounded-lg bg-bg-panel/20 p-2 min-h-0">
               <div class="space-y-1.5">

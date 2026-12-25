@@ -120,14 +120,14 @@
               <Badge
                 v-if="item.required"
                 variant="warning"
-                class="!px-1.5 !h-4.5 !line-height-4.5 "
+                size="sm"
               >
                 必填
               </Badge>
               <Badge
                 v-if="isRowDirty(item.fieldKey)"
                 variant="destructive"
-                class="!px-1.5 !h-4.5 !line-height-4.5 "
+                size="sm"
               >
                 已修改
               </Badge>

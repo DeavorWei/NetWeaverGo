@@ -374,8 +374,8 @@ const enabledFieldLabels = computed(() => {
 
 function fieldCardClass(active: boolean): string {
   return active
-    ? "space-y-2 rounded-lg border border-primary/40 bg-primary/5 p-3 transition-colors"
-    : "space-y-2 rounded-lg border border-border bg-muted/20 p-3 transition-colors";
+    ? "space-y-2 rounded-lg border border-primary/40 bg-primary/5 p-2.5 transition-colors"
+    : "space-y-2 rounded-lg border border-border bg-muted/20 p-2.5 transition-colors";
 }
 
 function resetState() {

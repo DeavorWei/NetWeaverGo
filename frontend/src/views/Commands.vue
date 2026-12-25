@@ -118,132 +118,123 @@
     <Dialog
       v-model:open="editModal.show"
       :title="editModal.isCreate ? '新建命令组' : '编辑命令组'"
-      size="lg"
+      size="xl"
+      class="h-[86vh]"
+      body-class="flex flex-col overflow-hidden"
     >
-      <div v-if="editModal.show" class="space-y-4">
-        <div class="space-y-2">
-          <label for="command-group-name" class="text-sm font-medium text-foreground">
-            名称 <span class="text-destructive" aria-hidden="true">*</span>
-          </label>
-          <Input id="command-group-name" v-model="editModal.form.name" placeholder="输入命令组名称" aria-required="true" />
-        </div>
-        <div class="space-y-2">
-          <label for="command-group-description" class="text-sm font-medium text-foreground">描述</label>
-          <Input id="command-group-description" v-model="editModal.form.description" placeholder="输入命令组描述（可选）" />
-        </div>
-        <div class="space-y-2">
-          <label for="command-group-tag" class="text-sm font-medium text-foreground">标签</label>
-          <div class="flex flex-col gap-2 w-full">
-            <div class="flex flex-wrap gap-2">
-              <Badge v-for="(tag, idx) in editModal.form.tags" :key="idx" class="gap-1">
-                {{ tag }}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="h-4 w-4 p-0"
-                  :aria-label="`移除标签 ${tag}`"
-                  @click="removeTag(idx)"
-                >
-                  <X class="h-3 w-3" />
-                </Button>
-              </Badge>
-            </div>
-            <div class="flex gap-2">
-              <Input
-                id="command-group-tag"
-                v-model="newTag"
-                placeholder="添加标签"
-                @keyup.enter="addTag"
-                class="flex-1"
-              />
-              <Button variant="secondary" @click="addTag">添加</Button>
-            </div>
+      <div v-if="editModal.show" class="flex min-h-0 flex-1 flex-col gap-3.5">
+        <div class="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2">
+          <div class="space-y-1">
+            <label for="command-group-name" class="block text-xs font-medium text-text-secondary">
+              名称 <span class="text-destructive" aria-hidden="true">*</span>
+            </label>
+            <Input id="command-group-name" v-model="editModal.form.name" placeholder="输入命令组名称" aria-required="true" />
+          </div>
+          <div class="space-y-1">
+            <label for="command-group-description" class="block text-xs font-medium text-text-secondary">描述</label>
+            <Input id="command-group-description" v-model="editModal.form.description" placeholder="输入命令组描述（可选）" />
           </div>
         </div>
-        <div class="space-y-2">
-          <label for="command-group-commands" class="text-sm font-medium text-foreground">
+        <div class="shrink-0 space-y-1.5">
+          <label for="command-group-tag" class="block text-xs font-medium text-text-secondary">标签</label>
+          <div v-if="editModal.form.tags.length > 0" class="flex flex-wrap gap-1.5">
+            <Badge v-for="(tag, idx) in editModal.form.tags" :key="idx" variant="secondary" size="sm" class="gap-1 pr-1">
+              {{ tag }}
+              <button
+                type="button"
+                class="rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
+                :aria-label="`移除标签 ${tag}`"
+                @click="removeTag(idx)"
+              >
+                <X class="size-3" />
+              </button>
+            </Badge>
+          </div>
+          <div class="flex gap-2">
+            <Input
+              id="command-group-tag"
+              v-model="newTag"
+              placeholder="添加标签"
+              class="flex-1"
+              @keyup.enter="addTag"
+            />
+            <Button variant="outline" @click="addTag">添加</Button>
+          </div>
+        </div>
+        <div class="flex min-h-0 flex-1 flex-col gap-1.5">
+          <label for="command-group-commands" class="shrink-0 text-xs font-medium text-text-secondary">
             命令列表 <span class="text-destructive" aria-hidden="true">*</span>
           </label>
           <Textarea
             id="command-group-commands"
             v-model="editModal.form.commandsText"
-            :rows="10"
-            class="font-mono text-sm"
+            class="min-h-0 flex-1 resize-none bg-terminal-bg/60 font-mono text-xs leading-relaxed text-terminal-text"
             aria-required="true"
             aria-describedby="command-group-commands-help"
           />
-          <p id="command-group-commands-help" class="text-xs text-muted-foreground">每行输入一条命令；以 # 开头的行为注释；空行将被忽略</p>
+          <p id="command-group-commands-help" class="shrink-0 text-[11px] text-muted-foreground">每行输入一条命令；以 # 开头的行为注释；空行将被忽略</p>
         </div>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-2">
-          <Button variant="secondary" @click="closeEditModal">取消</Button>
-          <Button :loading="editModal.saving" @click="saveGroup">
-            保存
-          </Button>
-        </div>
+        <Button variant="outline" @click="closeEditModal">取消</Button>
+        <Button :loading="editModal.saving" @click="saveGroup">
+          保存
+        </Button>
       </template>
     </Dialog>
 
     <!-- 命令预览弹窗 -->
     <Dialog
       v-model:open="previewModal.show"
-      title="命令组预览"
-      :description="previewModal.group?.name"
-      size="xl"
+      :title="previewModal.group?.name || '命令组预览'"
+      :description="previewModal.group?.description || '暂无描述'"
+      size="lg"
+      :padded="false"
+      class="max-h-[88vh]"
+      body-class="flex flex-col overflow-hidden"
     >
-      <div v-if="previewModal.show" class="space-y-4">
-        <div class="flex gap-4">
-          <div class="flex-1 space-y-1">
-            <span class="text-xs font-medium text-muted-foreground uppercase">描述</span>
-            <p class="text-sm text-foreground">{{ previewModal.group?.description || '暂无描述' }}</p>
-          </div>
-          <div class="flex-1 space-y-1">
-            <span class="text-xs font-medium text-muted-foreground uppercase">标签</span>
-            <div class="flex flex-wrap gap-1">
-              <Badge v-for="tag in previewModal.group?.tags" :key="tag" size="sm">{{ tag }}</Badge>
-              <span v-if="!previewModal.group?.tags || previewModal.group.tags.length === 0" class="text-xs text-muted-foreground">无标签</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="space-y-1 flex h-64 flex-col">
-          <span class="text-xs font-medium text-muted-foreground uppercase">命令列表 ({{ previewModal.group?.commands.length }} 条)</span>
-          <div class="min-h-0 flex-1 border border-border rounded-lg overflow-auto bg-background p-2 font-mono text-sm">
-            <div
-              v-for="(cmd, idx) in previewModal.group?.commands"
-              :key="idx"
-              class="group/cmd flex items-start gap-2 px-2 py-1.5 hover:bg-muted transition-colors"
+      <template #title-extra>
+        <Badge v-if="previewModal.group" size="sm" variant="info" class="font-mono tabular-nums">
+          {{ previewModal.group.commands.length }} 条
+        </Badge>
+      </template>
+      <div
+        v-if="previewModal.show && previewModal.group?.tags?.length"
+        class="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/70 bg-muted/20 px-5 py-2"
+      >
+        <Badge v-for="tag in previewModal.group.tags" :key="tag" variant="secondary" size="sm">{{ tag }}</Badge>
+      </div>
+      <div v-if="previewModal.show" class="scrollbar-custom min-h-0 flex-1 overflow-auto bg-terminal-bg p-3 font-mono text-xs text-terminal-text">
+        <div
+          v-for="(cmd, idx) in previewModal.group?.commands"
+          :key="idx"
+          class="group/cmd flex items-start gap-2.5 rounded px-2 py-1 hover:bg-bg-hover/30"
+        >
+          <span class="w-5 shrink-0 text-right text-text-muted select-none tabular-nums">{{ idx + 1 }}.</span>
+          <span class="flex-1 break-all">{{ cmd }}</span>
+          <Tooltip content="复制命令">
+            <Button
+              variant="ghost"
+              size="icon"
+              class="size-6 shrink-0 text-primary opacity-0 group-hover/cmd:opacity-100 focus-visible:opacity-100"
+              aria-label="复制命令"
+              @click="copyCommand(cmd)"
             >
-              <span class="text-muted-foreground/50 w-6 text-right select-none mt-0.5">{{ idx + 1 }}</span>
-              <span class="flex-1 text-foreground break-all mt-0.5">{{ cmd }}</span>
-              <Tooltip content="复制命令">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="h-7 w-7 shrink-0 p-0 text-primary opacity-0 group-hover/cmd:opacity-100 focus-visible:opacity-100"
-                  aria-label="复制命令"
-                  @click="copyCommand(cmd)"
-                >
-                  <Copy class="h-4 w-4" />
-                </Button>
-              </Tooltip>
-            </div>
-          </div>
+              <Copy class="size-3.5" />
+            </Button>
+          </Tooltip>
         </div>
       </div>
 
+      <template #footer-left>
+        <span>更新于 {{ formatDate(previewModal.group?.updatedAt || '') }}</span>
+      </template>
       <template #footer>
-        <div class="flex justify-between items-center w-full">
-          <span class="text-xs text-muted-foreground">更新于 {{ formatDate(previewModal.group?.updatedAt || '') }}</span>
-          <div class="flex gap-2">
-            <Button variant="secondary" @click="closePreviewModal">关闭</Button>
-            <Button @click="copyAllCommands">
-              <Copy class="h-4 w-4" />
-              复制全部
-            </Button>
-          </div>
-        </div>
+        <Button variant="outline" @click="closePreviewModal">关闭</Button>
+        <Button @click="copyAllCommands">
+          <Copy class="size-3.5" />
+          复制全部
+        </Button>
       </template>
     </Dialog>
 

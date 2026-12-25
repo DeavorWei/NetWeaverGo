@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Dialogs } from '@wailsio/runtime'
-import { Eye, EyeOff, FolderOpen } from '@lucide/vue'
-import { Button, PageHeader } from '@/shared/components/ui'
+import { FolderOpen } from '@lucide/vue'
+import { Button, Checkbox, Input, PageHeader, Select } from '@/shared/components/ui'
 import { onDesktopEvent, type DesktopEventMap } from '@/shared/api/events'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
@@ -21,7 +21,6 @@ interface LogEvent {
   file?: string
 }
 
-
 const activeProtocol = ref<string>('sftp')
 const configs = ref<Record<string, FileServerConfig>>({})
 const runningStatus = ref<Record<string, boolean>>({ sftp: false, ftp: false, tftp: false, http: false })
@@ -29,9 +28,6 @@ const logs = ref<LogEvent[]>([])
 const maxLogs = 1000
 const autoScroll = ref(true)
 const logsContainer = ref<HTMLElement | null>(null)
-
-// 密码显示状态
-const showPassword = ref(false)
 
 function getDefaultConfig(protocol: string): FileServerConfig {
   const cfg = new FileServerConfig({
@@ -52,16 +48,13 @@ function getDefaultConfig(protocol: string): FileServerConfig {
   return cfg
 }
 
-// 初始化配置，如果 homeDir 为空则填充默认目录
 async function initConfigs() {
   for (const p of ['sftp', 'ftp', 'tftp', 'http']) {
     configs.value[p] = getDefaultConfig(p)
   }
-  // 为所有协议填充默认根目录
   await fillDefaultHomeDirForAll()
 }
 
-// 为所有协议填充默认根目录
 async function fillDefaultHomeDirForAll() {
   try {
     const defaultDir = await FileServerService.GetDefaultHomeDir()
@@ -75,7 +68,6 @@ async function fillDefaultHomeDirForAll() {
   }
 }
 
-// 选择目录
 async function selectHomeDir() {
   if (isRunning.value) return
   try {
@@ -85,7 +77,7 @@ async function selectHomeDir() {
       CanCreateDirectories: true,
       Title: '选择文件服务器根目录',
       ButtonText: '选择',
-      Directory: currentConfig.value?.homeDir || ''
+      Directory: currentConfig.value?.homeDir || '',
     })
     if (result && typeof result === 'string' && result !== '') {
       currentConfig.value!.homeDir = result
@@ -100,6 +92,11 @@ const isRunning = computed(() => runningStatus.value[activeProtocol.value])
 const isFTP = computed(() => activeProtocol.value === 'ftp')
 const isHTTP = computed(() => activeProtocol.value === 'http')
 const httpAuthEnabled = ref(false)
+
+const httpAuthOptions = [
+  { label: '无认证', value: 'none' },
+  { label: '基本认证', value: 'basic' },
+]
 
 function syncHttpAuthEnabled() {
   const cfg = configs.value.http
@@ -119,14 +116,13 @@ async function loadConfigAndStatus() {
       const cfg = await FileServerService.GetServerConfig(p)
       if (cfg) {
         configs.value[p] = cfg
-        // 如果根目录为空，填充默认目录
         if (!cfg.homeDir || cfg.homeDir === '') {
           try {
             const defaultDir = await FileServerService.GetDefaultHomeDir()
             if (configs.value[p]) {
               configs.value[p].homeDir = defaultDir
             }
-          } catch { logger.warn(`获取默认目录失败`, 'FileServers') }
+          } catch { logger.warn('获取默认目录失败', 'FileServers') }
         }
       }
     } catch { logger.warn(`加载 ${p} 配置失败`, 'FileServers') }
@@ -152,13 +148,11 @@ async function toggleServer() {
   try {
     const start = !isRunning.value
     if (start) {
-      // 启动前先保存配置，确保认证信息等已持久化
       await FileServerService.SaveServerConfig(currentConfig.value)
     }
     await FileServerService.ToggleServer(activeProtocol.value, start)
     runningStatus.value[activeProtocol.value] = start
-    
-    // 启动成功后重新加载配置，确保认证信息正确显示
+
     if (start) {
       const cfg = await FileServerService.GetServerConfig(activeProtocol.value)
       if (cfg) {
@@ -168,7 +162,7 @@ async function toggleServer() {
         }
       }
     }
-    
+
     toast.success(start ? `${activeProtocol.value.toUpperCase()} 服务器已启动` : `${activeProtocol.value.toUpperCase()} 服务器已停止`)
   } catch (error) {
     toast.error(`操作失败: ${error}`)
@@ -184,24 +178,28 @@ async function disconnectAll() {
   }
 }
 
-// 是否启用认证（HTTP专用）
 const enableAuth = computed<boolean>({
   get: () => isHTTP.value && httpAuthEnabled.value,
   set: (val: boolean) => {
     if (!isHTTP.value || !currentConfig.value) return
     httpAuthEnabled.value = val
     if (val) {
-      // 启用认证时仅在用户名与密码均为空时填充默认凭据
       if (!currentConfig.value.username && !currentConfig.value.password) {
         currentConfig.value.username = 'huawei'
         currentConfig.value.password = 'Huawei@5tgb'
       }
     } else {
-      // 禁用认证时清空凭据
       currentConfig.value.username = ''
       currentConfig.value.password = ''
     }
-  }
+  },
+})
+
+const httpAuthMode = computed<string>({
+  get: () => (enableAuth.value ? 'basic' : 'none'),
+  set: (val: string) => {
+    enableAuth.value = val === 'basic'
+  },
 })
 
 function clearLogs() { logs.value = [] }
@@ -304,56 +302,39 @@ onUnmounted(() => {
       <div v-if="currentConfig" class="mb-4 grid grid-cols-1 gap-3 md:grid-cols-12">
         <div class="space-y-1.5" :class="activeProtocol === 'tftp' ? 'md:col-span-3' : 'md:col-span-2'">
           <label class="text-xs font-medium text-text-secondary">监听端口</label>
-          <input
+          <Input
             v-model.number="currentConfig.port"
             type="number"
-            class="h-8 w-full rounded-lg border border-input bg-card px-3 font-mono text-sm text-foreground tabular-nums outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+            class="font-mono tabular-nums"
             :disabled="isRunning"
           />
         </div>
 
         <div v-if="isHTTP" class="space-y-1.5 md:col-span-2">
           <label class="text-xs font-medium text-text-secondary">基本认证</label>
-          <select
-            v-model="enableAuth"
-            class="h-8 w-full rounded-lg border border-input bg-card px-2.5 text-sm text-foreground outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+          <Select
+            v-model="httpAuthMode"
+            :options="httpAuthOptions"
             :disabled="isRunning"
-          >
-            <option :value="false">无认证</option>
-            <option :value="true">基本认证</option>
-          </select>
+          />
         </div>
 
         <div v-if="activeProtocol !== 'tftp' && (!isHTTP || enableAuth)" class="space-y-1.5 md:col-span-2">
           <label class="text-xs font-medium text-text-secondary">用户名</label>
-          <input
+          <Input
             v-model="currentConfig.username"
-            type="text"
-            class="h-8 w-full rounded-lg border border-input bg-card px-3 text-sm text-foreground outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="isRunning || (isHTTP && !enableAuth)"
           />
         </div>
 
         <div v-if="activeProtocol !== 'tftp' && (!isHTTP || enableAuth)" class="space-y-1.5 md:col-span-2">
           <label class="text-xs font-medium text-text-secondary">密码</label>
-          <div class="relative">
-            <input
-              v-model="currentConfig.password"
-              :type="showPassword ? 'text' : 'password'"
-              class="h-8 w-full rounded-lg border border-input bg-card px-3 pr-9 text-sm text-foreground outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
-              :disabled="isRunning || (isHTTP && !enableAuth)"
-            />
-            <button
-              type="button"
-              :title="showPassword ? '隐藏密码' : '查看密码'"
-              class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
-              :disabled="isHTTP && !enableAuth"
-              @click="showPassword = !showPassword"
-            >
-              <EyeOff v-if="showPassword" class="size-3.5" aria-hidden="true" />
-              <Eye v-else class="size-3.5" aria-hidden="true" />
-            </button>
-          </div>
+          <Input
+            v-model="currentConfig.password"
+            type="password"
+            show-password
+            :disabled="isRunning || (isHTTP && !enableAuth)"
+          />
         </div>
 
         <div
@@ -362,10 +343,9 @@ onUnmounted(() => {
         >
           <label class="text-xs font-medium text-text-secondary">根目录</label>
           <div class="flex gap-2">
-            <input
+            <Input
               v-model="currentConfig.homeDir"
-              type="text"
-              class="h-8 flex-1 rounded-lg border border-input bg-card px-3 font-mono text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+              class="min-w-0 flex-1 font-mono text-xs"
               :disabled="isRunning"
               placeholder="文件服务根目录"
             />
@@ -378,46 +358,22 @@ onUnmounted(() => {
 
       <!-- FTP 权限控制 -->
       <div v-if="isFTP && currentConfig" class="mb-4 flex flex-wrap gap-5">
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
-          <input v-model="currentConfig.allowGet" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
-          允许下载 (GET)
-        </label>
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
-          <input v-model="currentConfig.allowPut" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
-          允许上传 (PUT)
-        </label>
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
-          <input v-model="currentConfig.allowDel" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
-          允许删除 (DEL)
-        </label>
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
-          <input v-model="currentConfig.allowRename" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
-          允许重命名 (RENAME)
-        </label>
+        <Checkbox v-model="currentConfig.allowGet" :disabled="isRunning" label="允许下载 (GET)" />
+        <Checkbox v-model="currentConfig.allowPut" :disabled="isRunning" label="允许上传 (PUT)" />
+        <Checkbox v-model="currentConfig.allowDel" :disabled="isRunning" label="允许删除 (DEL)" />
+        <Checkbox v-model="currentConfig.allowRename" :disabled="isRunning" label="允许重命名 (RENAME)" />
       </div>
 
       <!-- HTTP 权限控制 -->
       <div v-if="isHTTP && currentConfig" class="mb-4 flex flex-wrap gap-5">
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
-          <input v-model="currentConfig.allowGet" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
-          允许 GET（下载/浏览）
-        </label>
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
-          <input v-model="currentConfig.allowPut" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
-          允许 PUT/POST（上传）
-        </label>
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
-          <input v-model="currentConfig.allowDel" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
-          允许 DELETE（删除）
-        </label>
+        <Checkbox v-model="currentConfig.allowGet" :disabled="isRunning" label="允许 GET（下载/浏览）" />
+        <Checkbox v-model="currentConfig.allowPut" :disabled="isRunning" label="允许 PUT/POST（上传）" />
+        <Checkbox v-model="currentConfig.allowDel" :disabled="isRunning" label="允许 DELETE（删除）" />
       </div>
 
       <!-- 操作按钮 -->
       <div class="flex flex-wrap items-center gap-2">
-        <Button
-          :variant="isRunning ? 'destructive' : 'default'"
-          @click="toggleServer"
-        >
+        <Button :variant="isRunning ? 'destructive' : 'default'" @click="toggleServer">
           {{ isRunning ? '停止服务' : '启动服务' }}
         </Button>
         <Button variant="outline" :disabled="isRunning" @click="saveConfig">
@@ -434,10 +390,7 @@ onUnmounted(() => {
       <div class="flex items-center justify-between border-b border-border px-4 py-2.5">
         <span class="text-sm font-semibold text-foreground">服务日志</span>
         <div class="flex items-center gap-3">
-          <label class="flex cursor-pointer items-center gap-1.5 text-xs text-text-secondary">
-            <input v-model="autoScroll" type="checkbox" class="size-3.5 rounded border-border accent-accent" />
-            自动滚动
-          </label>
+          <Checkbox v-model="autoScroll" label="自动滚动" />
           <Button variant="ghost" size="sm" @click="clearLogs">清除日志</Button>
         </div>
       </div>
@@ -456,10 +409,3 @@ onUnmounted(() => {
     </div>
   </div>
 </template>
-
-<style scoped>
-.scrollbar-custom::-webkit-scrollbar { width: 6px; }
-.scrollbar-custom::-webkit-scrollbar-track { background: transparent; }
-.scrollbar-custom::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 3px; }
-.scrollbar-custom::-webkit-scrollbar-thumb:hover { background: var(--color-text-muted); }
-</style>

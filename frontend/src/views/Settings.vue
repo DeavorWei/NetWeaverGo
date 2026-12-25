@@ -289,79 +289,74 @@
     </div>
 
     <Dialog
-      v-if="showCustomAlgorithmModal"
       v-model:open="showCustomAlgorithmModal"
       title="自定义 SSH 算法"
-      class="custom-dialog algo-modal-dialog"
+      description="按算法类别进行筛选与多选"
+      size="xl"
+      class="h-[86vh]"
+      body-class="flex flex-col overflow-hidden"
     >
-      <!-- Subtitle -->
-      <div class="text-[0.75rem] text-text-muted mb-4 mt-[-10px]">
-        请按算法类别进行筛选与多选
-      </div>
-      
-      <div class="algo-modal-body">
-            <div class="algo-modal-grid">
-              <div
-                v-for="section in algorithmSections"
-                :key="section.key"
-                class="algo-section space-y-2"
+      <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-2 md:grid-rows-2">
+        <div
+          v-for="section in algorithmSections"
+          :key="section.key"
+          class="flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
+        >
+          <div class="flex shrink-0 items-center justify-between gap-2">
+            <label class="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              {{ section.label }}
+              <HelpTip :text="section.help" />
+            </label>
+            <span class="font-mono text-[11px] text-muted-foreground tabular-nums">
+              {{ getSelectedCount(section.key) }} / {{ getAlgorithmOptions(section.key).length }}
+            </span>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1.5">
+            <Input
+              v-model="sshAlgorithmSearch[section.key]"
+              :placeholder="section.searchPlaceholder"
+              clearable
+              size="sm"
+              class="min-w-0 flex-1"
+            />
+            <Button variant="ghost" size="sm" @click="selectAllAlgorithms(section.key)">
+              全选
+            </Button>
+            <Button variant="ghost" size="sm" @click="clearAllAlgorithms(section.key)">
+              清空
+            </Button>
+          </div>
+
+          <div class="scrollbar-custom min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card">
+            <label
+              v-for="option in getFilteredAlgorithmOptions(section.key)"
+              :key="option.name"
+              class="flex cursor-pointer items-center gap-2 border-b border-border/60 px-2.5 py-1.5 last:border-b-0 hover:bg-accent-bg/50"
+            >
+              <input
+                type="checkbox"
+                class="size-3.5 shrink-0 accent-primary"
+                :checked="isAlgorithmSelected(section.key, option.name)"
+                @change="toggleAlgorithm(section.key, option.name)"
+              />
+              <span class="min-w-0 flex-1 break-all font-mono text-xs text-foreground">{{ option.name }}</span>
+              <Badge
+                size="sm"
+                :variant="option.security === 'insecure' ? 'warning' : option.security === 'legacy' ? 'info' : 'success'"
               >
-                <label class="settings-label">{{ section.label }} <HelpTip :text="section.help" /></label>
+                {{ option.security === 'insecure' ? '不安全' : option.security === 'legacy' ? '历史' : '安全' }}
+              </Badge>
+            </label>
 
-                <div class="algo-toolbar">
-                  <Input
-                    v-model="sshAlgorithmSearch[section.key]"
-                    :placeholder="section.searchPlaceholder"
-                    clearable
-                    class="algo-search-input"
-                  />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    @click="selectAllAlgorithms(section.key)"
-                  >
-                    全选
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    @click="clearAllAlgorithms(section.key)"
-                  >
-                    清空
-                  </Button>
-                </div>
-
-                <div class="algo-count-line">
-                  已选 {{ getSelectedCount(section.key) }} / {{ getAlgorithmOptions(section.key).length }}
-                </div>
-
-                <div class="algo-options-list">
-                  <label
-                    v-for="option in getFilteredAlgorithmOptions(section.key)"
-                    :key="option.name"
-                    class="algo-option-item"
-                  >
-                    <input
-                      type="checkbox"
-                      class="algo-option-checkbox"
-                      :checked="isAlgorithmSelected(section.key, option.name)"
-                      @change="toggleAlgorithm(section.key, option.name)"
-                    />
-                    <span class="algo-option-name">{{ option.name }}</span>
-                    <span v-if="option.security === 'insecure'" class="algo-badge algo-badge-insecure">不安全</span>
-                    <span v-else-if="option.security === 'legacy'" class="algo-badge algo-badge-legacy">历史</span>
-                    <span v-else class="algo-badge algo-badge-secure">安全</span>
-                  </label>
-
-                  <div v-if="getFilteredAlgorithmOptions(section.key).length === 0" class="algo-empty">
-                    未匹配到算法
-                  </div>
-                </div>
-              </div>
+            <div v-if="getFilteredAlgorithmOptions(section.key).length === 0" class="p-4 text-center text-xs text-muted-foreground">
+              未匹配到算法
             </div>
+          </div>
+        </div>
       </div>
       <template #footer>
-        <Button variant="secondary" @click="closeCustomAlgorithmModal">关闭</Button>
+        <Button variant="outline" @click="closeCustomAlgorithmModal">关闭</Button>
       </template>
     </Dialog>
   </div>
@@ -377,7 +372,7 @@ import RuntimeConfigPanel from '../components/settings/RuntimeConfigPanel.vue'
 import HelpTip from '../components/common/HelpTip.vue'
 import TopologyCommandConfig from './TopologyCommandConfig.vue'
 import RiskCommandPanel from '../components/settings/RiskCommandPanel.vue'
-import { Button, Input, Select, Switch, Tabs, Dialog, PageHeader } from '@/shared/components/ui'
+import { Badge, Button, Input, Select, Switch, Tabs, Dialog, PageHeader } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 
@@ -850,23 +845,8 @@ onMounted(() => {
   @apply shadow-md border-border-focus;
 }
 
-/* 表单元素 */
-.settings-panel-card :is(input:not([type="checkbox"]):not([type="radio"]), select) {
-  @apply w-full min-h-[2.35rem] rounded-xl border border-border bg-bg-primary;
-  @apply px-3.5 transition-colors duration-200;
-}
-
-.settings-panel-card :is(input:not([type="checkbox"]):not([type="radio"]), select):focus {
-  @apply border-accent;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
-}
-
-.settings-panel-card :is(label) {
-  @apply text-[0.76rem] font-semibold text-text-secondary;
-}
-
 .settings-label {
-  @apply inline-flex items-center gap-1.5 text-[0.76rem] font-semibold text-text-secondary;
+  @apply inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary;
 }
 
 .settings-panel-card :is(p.text-xs) {
@@ -908,76 +888,6 @@ onMounted(() => {
   background: color-mix(in srgb, var(--color-accent) 24%, transparent);
 }
 
-/* 算法区块 */
-.algo-section {
-  @apply border border-border rounded-xl p-3;
-  background: color-mix(in srgb, var(--color-bg-secondary) 70%, transparent);
-}
-
-.algo-toolbar {
-  @apply flex gap-2 items-center;
-}
-
-.algo-search-input {
-  @apply flex-1;
-}
-
-.algo-count-line {
-  @apply text-[0.72rem] text-text-muted;
-}
-
-.algo-options-list {
-  @apply max-h-44 overflow-y-auto border border-border rounded-[0.65rem] bg-bg-primary;
-}
-
-.algo-option-item {
-  @apply flex items-center gap-2 px-2.5 py-1.5 cursor-pointer;
-  border-bottom: 1px solid color-mix(in srgb, var(--color-border-default) 70%, transparent);
-}
-
-.algo-option-item:last-child {
-  border-bottom: none;
-}
-
-.algo-option-item:hover {
-  background: color-mix(in srgb, var(--color-accent) 7%, transparent);
-}
-
-.algo-option-checkbox {
-  @apply w-3.5 h-3.5 flex-shrink-0;
-  accent-color: var(--color-accent);
-}
-
-.algo-option-name {
-  @apply flex-1 min-w-0 text-[0.78rem] text-text-primary font-mono;
-  @apply break-all;
-}
-
-.algo-badge {
-  @apply text-[0.65rem] rounded-full px-1.5 py-0.5 leading-tight;
-}
-
-.algo-badge-secure {
-  background: color-mix(in srgb, var(--color-success) 15%, transparent);
-  @apply text-success;
-}
-
-.algo-badge-insecure {
-  background: color-mix(in srgb, var(--color-warning) 20%, transparent);
-  @apply text-warning;
-}
-
-.algo-badge-legacy {
-  background: color-mix(in srgb, var(--color-info) 18%, transparent);
-  @apply text-info;
-}
-
-.algo-empty {
-  @apply p-3 text-center text-[0.75rem] text-text-muted;
-}
-
-
-
 /* 操作按钮区域 */
 .settings-actions {
   @apply sticky bottom-0 z-[5] flex justify-end gap-3 p-3;
@@ -1000,10 +910,6 @@ onMounted(() => {
 
   .settings-actions {
     @apply static flex-wrap justify-start;
-  }
-
-  .algo-modal-grid {
-    grid-template-columns: 1fr;
   }
 }
 </style>

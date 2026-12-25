@@ -1,115 +1,105 @@
 <template>
-  <Teleport to="body">
-    <div
-      v-if="drawerVisible"
-      class="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65"
-      @click.self="closeDrawer"
-    >
-      <aside class="flex h-full w-full max-w-[500px] flex-col border-l border-border bg-card text-foreground shadow-xl">
-        <header class="flex items-center justify-between border-b border-border px-5 py-4">
-          <div class="flex items-center gap-2">
-            <span class="text-base font-semibold text-foreground">执行历史记录</span>
-            <Badge v-if="taskGroupName" variant="info" size="sm">{{ taskGroupName }}</Badge>
-          </div>
-          <Button variant="ghost" size="icon" aria-label="关闭抽屉" @click="closeDrawer">
-            <X class="size-4" />
-          </Button>
-        </header>
+  <Drawer
+    v-model:open="drawerVisible"
+    title="执行历史记录"
+    size="md"
+    body-class="flex flex-col overflow-hidden"
+  >
+    <template #title-extra>
+      <Badge v-if="taskGroupName" variant="info" size="sm">{{ taskGroupName }}</Badge>
+    </template>
 
-        <div class="flex min-h-0 flex-1 flex-col p-5">
-          <!-- 筛选栏 -->
-          <div class="mb-4 flex items-center gap-3">
-            <Select
-              v-model="filterStatus"
-              :options="statusFilterOptions"
-              placeholder="全部状态"
-              size="sm"
-              class="flex-1"
-              @update:model-value="handleFilterChange"
-            />
-            <Button
-              v-if="records.length > 0"
-              variant="destructive"
-              size="sm"
-              @click="confirmClearAllOpen = true"
-            >
-              清空全部
-            </Button>
-          </div>
-
-          <!-- 列表内容 -->
-          <div class="relative min-h-0 flex-1 overflow-auto scrollbar-custom">
-            <div
-              v-if="loading"
-              class="absolute inset-0 z-10 flex items-center justify-center bg-card/70"
-            >
-              <Loader2 class="size-5 animate-spin text-primary" />
-            </div>
-
-            <div v-if="records.length === 0 && !loading" class="py-12">
-              <EmptyState title="暂无历史执行记录" />
-            </div>
-
-            <div v-else class="flex flex-col gap-3 pr-1">
-              <div
-                v-for="record in records"
-                :key="record.id"
-                class="group relative cursor-pointer rounded-xl border border-border bg-card p-3 transition-colors hover:border-text-muted/40"
-                @click="showDetail(record)"
-              >
-                <div class="mb-2 flex items-center justify-between">
-                  <Badge :variant="getStatusVariant(record.status)" size="sm">
-                    {{ getStatusText(record.status) }}
-                  </Badge>
-                  <span class="text-xs text-muted-foreground">{{ formatTime(record.startedAt) }}</span>
-                </div>
-                <div class="mb-2 text-sm font-medium text-foreground">{{ record.taskName }}</div>
-                <div class="flex items-center gap-3 text-xs text-muted-foreground">
-                  <span>设备: {{ record.totalDevices }}</span>
-                  <span class="text-success">成功: {{ record.successCount }}</span>
-                  <span v-if="record.errorCount > 0" class="text-destructive">失败: {{ record.errorCount }}</span>
-                  <span class="ml-auto">{{ formatDuration(record.durationMs) }}</span>
-                </div>
-                <Button
-                  variant="destructive"
-                  size="icon"
-                  class="absolute right-3 top-1/2 size-7 -translate-y-1/2 opacity-0 shadow-sm transition-opacity group-hover:opacity-100"
-                  title="删除此记录"
-                  @click.stop="requestDeleteRecord(record)"
-                >
-                  <Trash2 class="size-3.5" />
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 分页 -->
-          <div v-if="total > 0" class="mt-4 flex shrink-0 items-center justify-between border-t border-border pt-3 text-xs text-muted-foreground">
-            <span>共 {{ total }} 条</span>
-            <div class="flex items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="sm"
-                :disabled="currentPage <= 1"
-                @click="changePage(currentPage - 1)"
-              >
-                <ChevronLeft class="size-3.5" />
-              </Button>
-              <span class="px-2 font-mono text-foreground">{{ currentPage }} / {{ totalPages }}</span>
-              <Button
-                variant="outline"
-                size="sm"
-                :disabled="currentPage >= totalPages"
-                @click="changePage(currentPage + 1)"
-              >
-                <ChevronRight class="size-3.5" />
-              </Button>
-            </div>
-          </div>
-        </div>
-      </aside>
+    <!-- 筛选栏 -->
+    <div class="mb-3 flex shrink-0 items-center gap-2">
+      <Select
+        v-model="filterStatus"
+        :options="statusFilterOptions"
+        placeholder="全部状态"
+        size="sm"
+        class="flex-1"
+        @update:model-value="handleFilterChange"
+      />
+      <Button
+        v-if="records.length > 0"
+        variant="destructive"
+        size="sm"
+        @click="confirmClearAllOpen = true"
+      >
+        清空全部
+      </Button>
     </div>
-  </Teleport>
+
+    <!-- 列表内容 -->
+    <div class="scrollbar-custom relative min-h-0 flex-1 overflow-auto">
+      <div
+        v-if="loading"
+        class="absolute inset-0 z-10 flex items-center justify-center bg-card/70"
+      >
+        <Loader2 class="size-5 animate-spin text-primary" />
+      </div>
+
+      <div v-if="records.length === 0 && !loading" class="py-12">
+        <EmptyState title="暂无历史执行记录" />
+      </div>
+
+      <div v-else class="flex flex-col gap-2 pr-1">
+        <div
+          v-for="record in records"
+          :key="record.id"
+          class="group relative cursor-pointer rounded-lg border border-border bg-card p-3 transition-colors hover:border-text-muted/40"
+          @click="showDetail(record)"
+        >
+          <div class="mb-1.5 flex items-center justify-between">
+            <Badge :variant="getStatusVariant(record.status)" size="sm">
+              {{ getStatusText(record.status) }}
+            </Badge>
+            <span class="text-xs text-muted-foreground">{{ formatTime(record.startedAt) }}</span>
+          </div>
+          <div class="mb-1.5 text-sm font-medium text-foreground">{{ record.taskName }}</div>
+          <div class="flex items-center gap-3 text-xs text-muted-foreground">
+            <span>设备: {{ record.totalDevices }}</span>
+            <span class="text-success">成功: {{ record.successCount }}</span>
+            <span v-if="record.errorCount > 0" class="text-destructive">失败: {{ record.errorCount }}</span>
+            <span class="ml-auto font-mono tabular-nums">{{ formatDuration(record.durationMs) }}</span>
+          </div>
+          <Button
+            variant="destructive"
+            size="icon"
+            class="absolute right-3 top-1/2 size-7 -translate-y-1/2 opacity-0 shadow-sm transition-opacity group-hover:opacity-100"
+            title="删除此记录"
+            @click.stop="requestDeleteRecord(record)"
+          >
+            <Trash2 class="size-3.5" />
+          </Button>
+        </div>
+      </div>
+    </div>
+
+    <template v-if="total > 0" #footer-left>
+      <span>共 {{ total }} 条</span>
+    </template>
+    <template v-if="total > 0" #footer>
+      <div class="flex items-center gap-1.5">
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="currentPage <= 1"
+          @click="changePage(currentPage - 1)"
+        >
+          <ChevronLeft class="size-3.5" />
+        </Button>
+        <span class="px-2 font-mono text-xs text-foreground tabular-nums">{{ currentPage }} / {{ totalPages }}</span>
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="currentPage >= totalPages"
+          @click="changePage(currentPage + 1)"
+        >
+          <ChevronRight class="size-3.5" />
+        </Button>
+      </div>
+    </template>
+  </Drawer>
 
   <!-- 详情弹窗 -->
   <ExecutionRecordDetail
@@ -139,8 +129,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Loader2, Trash2, X } from '@lucide/vue'
-import { Badge, Button, ConfirmDialog, EmptyState, Select } from '@/shared/components/ui'
+import { ChevronLeft, ChevronRight, Loader2, Trash2 } from '@lucide/vue'
+import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Select } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
 import { ExecutionHistoryAPI } from '../../services/api'
 import { useTaskexecStore } from '../../stores/taskexecStore'
@@ -268,10 +258,6 @@ const changePage = (page: number): void => {
   if (page < 1 || page > totalPages.value) return
   currentPage.value = page
   void loadRecords()
-}
-
-const closeDrawer = (): void => {
-  emit('update:modelValue', false)
 }
 
 const requestDeleteRecord = (record: ExecutionHistoryRecord): void => {

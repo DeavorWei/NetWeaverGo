@@ -153,52 +153,52 @@ defineExpose({ resetForm });
   <Dialog
     v-model:open="dialogOpen"
     title="发送到任务执行"
-    size="xl"
+    size="md"
   >
-    <div class="space-y-5">
-      <!-- 无效 IP 警告 -->
+    <div class="space-y-3.5">
       <Alert
         v-if="hasInvalidIP"
         variant="destructive"
         title="检测到无效 IP 地址"
+        class="py-2 text-xs"
       >
         <p class="text-xs text-text-muted">
           以下 IP 格式无效，将被过滤：{{ invalidIPs.slice(0, 3).join(", ")
           }}{{ invalidIPs.length > 3 ? ` 等 ${invalidIPs.length} 个` : "" }}
         </p>
       </Alert>
-      <!-- 名称 -->
-      <div class="space-y-1.5">
-        <label class="text-sm font-medium text-text-primary">
+
+      <div class="space-y-1">
+        <label class="block text-xs font-medium text-text-secondary">
           任务名称 <span class="text-error">*</span>
         </label>
         <Input v-model="name" class="w-full" />
       </div>
-      <!-- 描述 -->
-      <div class="space-y-1.5">
-        <label class="text-sm font-medium text-text-primary">描述</label>
+
+      <div class="space-y-1">
+        <label class="block text-xs font-medium text-text-secondary">描述</label>
         <Input v-model="description" class="w-full" />
       </div>
-      <!-- 标签 -->
+
       <div class="space-y-1.5">
-        <label class="text-sm font-medium text-text-primary">标签</label>
-        <div class="mb-2 flex flex-wrap gap-2">
+        <label class="block text-xs font-medium text-text-secondary">标签</label>
+        <div v-if="tags.length > 0" class="flex flex-wrap gap-1.5">
           <Badge
             v-for="(tag, idx) in tags"
             :key="idx"
             size="sm"
-            class="gap-1 border-accent/20 bg-accent/10 text-accent"
+            variant="secondary"
+            class="gap-1 pr-1"
           >
             {{ tag }}
-            <Button
-              variant="ghost"
-              size="sm"
-              class="size-4 p-0 hover:text-error"
+            <button
+              type="button"
+              class="rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
               :aria-label="`移除标签 ${tag}`"
               @click="removeTag(idx)"
             >
               <X class="size-3" aria-hidden="true" />
-            </Button>
+            </button>
           </Badge>
         </div>
         <div class="flex gap-2">
@@ -208,44 +208,35 @@ defineExpose({ resetForm });
             placeholder="添加标签"
             @keyup.enter="addTag"
           />
-          <Button variant="secondary" @click="addTag">添加</Button>
+          <Button variant="outline" @click="addTag">添加</Button>
         </div>
       </div>
-      <!-- 绑定预览 -->
-      <div
-        class="flex items-start gap-3 rounded-xl border border-info/20 bg-info/10 p-4"
-      >
-        <Link2 class="mt-0.5 size-5 shrink-0 text-info" aria-hidden="true" />
-        <div class="min-w-0 flex-1">
-          <span class="text-sm text-text-secondary">
-            共
-            <strong class="text-warning">{{ bindingPreview.length }}</strong>
-            台设备的 IP 绑定任务
+
+      <div class="space-y-2 rounded-lg border border-info/20 bg-info-bg p-3">
+        <div class="flex items-center gap-2 text-xs text-text-secondary">
+          <Link2 class="size-3.5 shrink-0 text-info" aria-hidden="true" />
+          <span>
+            共 <strong class="font-mono text-foreground">{{ bindingPreview.length }}</strong> 台设备的 IP 绑定任务
           </span>
-          <div class="scrollbar-custom mt-2 max-h-32 space-y-1 overflow-auto">
-            <div
-              v-for="(b, i) in bindingPreview.slice(0, 5)"
-              :key="i"
-              class="flex items-center gap-2 text-xs"
-            >
-              <span class="font-mono text-warning">{{ b.ip }}</span>
-              <span class="text-text-muted">→</span>
-              <span class="truncate text-text-secondary">
-                {{ b.commands.split("\n").length }} 行命令
-              </span>
-            </div>
-            <div
-              v-if="bindingPreview.length > 5"
-              class="text-xs text-text-muted"
-            >
-              +{{ bindingPreview.length - 5 }} 台设备...
-            </div>
+        </div>
+        <div class="scrollbar-custom max-h-[32vh] space-y-1 overflow-auto">
+          <div
+            v-for="(b, i) in bindingPreview"
+            :key="i"
+            class="flex items-center gap-2 text-xs"
+          >
+            <span class="font-mono text-foreground">{{ b.ip }}</span>
+            <span class="text-muted-foreground">→</span>
+            <span class="truncate text-text-secondary">
+              {{ b.commands.split("\n").length }} 行命令
+            </span>
           </div>
         </div>
       </div>
     </div>
+
     <template #footer>
-      <Button variant="secondary" @click="emit('close')">取消</Button>
+      <Button variant="outline" @click="emit('close')">取消</Button>
       <Button variant="default" :loading="saving" @click="executeSend">
         {{ saving ? "发送中..." : "确认发送" }}
       </Button>

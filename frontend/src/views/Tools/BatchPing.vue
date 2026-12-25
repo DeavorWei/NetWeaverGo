@@ -6,8 +6,8 @@ import * as DeviceService from '@/bindings/github.com/NetWeaverGo/core/internal/
 import type { PingConfig, BatchPingProgress, HostPingUpdate } from '@/bindings/github.com/NetWeaverGo/core/internal/icmp/models'
 import type { PingRequest } from '@/bindings/github.com/NetWeaverGo/core/internal/ui/models'
 import type { DeviceAssetListItem } from '@/bindings/github.com/NetWeaverGo/core/internal/models/models'
-import { Loader2, Play, Settings, Square } from '@lucide/vue'
-import { Button, Dialog, PageHeader, Switch } from '@/shared/components/ui'
+import { Columns3, Download, Loader2, Play, Settings, Square, Trash2 } from '@lucide/vue'
+import { Button, Dialog, EmptyState, PageHeader, Switch } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 import PingSettingsModal from '@/components/tools/PingSettingsModal.vue'
@@ -748,31 +748,19 @@ onUnmounted(() => {
               </svg>
               检测结果
             </h2>
-            <div class="flex gap-2">
-              <button
-                @click="showColumnConfig = true"
-                :disabled="isRunning"
-                class="px-3 py-1.5 bg-bg-tertiary hover:bg-bg-hover border border-border rounded-lg text-sm text-text-primary transition-colors disabled:opacity-50"
-              >
+            <div class="flex items-center gap-2">
+              <Button variant="outline" size="sm" :disabled="isRunning" @click="showColumnConfig = true">
+                <Columns3 class="size-3.5" aria-hidden="true" />
                 列配置
-              </button>
-              <button
-                @click="exportCSV"
-                :disabled="!progress || progress.results.length === 0"
-                class="px-3 py-1.5 bg-bg-tertiary hover:bg-bg-hover border border-border rounded-lg text-sm text-text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
-              >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
+              </Button>
+              <Button variant="outline" size="sm" :disabled="!progress || progress.results.length === 0" @click="exportCSV">
+                <Download class="size-3.5" aria-hidden="true" />
                 导出 CSV
-              </button>
-              <button
-                @click="clearResults"
-                :disabled="isRunning"
-                class="px-3 py-1.5 bg-bg-tertiary hover:bg-bg-hover border border-border rounded-lg text-sm text-text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
+              </Button>
+              <Button variant="outline" size="sm" :disabled="isRunning" @click="clearResults">
+                <Trash2 class="size-3.5" aria-hidden="true" />
                 清空
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -858,14 +846,12 @@ onUnmounted(() => {
                 </tr>
               </tbody>
             </table>
-            <div v-else class="h-full flex items-center justify-center text-text-muted">
-              <div class="text-center">
-                <svg class="w-16 h-16 mx-auto mb-4 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                </svg>
-                <p>输入目标 IP 后点击"开始"进行检测</p>
-              </div>
-            </div>
+            <EmptyState
+              v-else
+              title="暂无检测结果"
+              description="输入目标 IP 后点击「开始」进行检测"
+              class="h-full"
+            />
           </div>
         </section>
     </div>
@@ -885,7 +871,7 @@ onUnmounted(() => {
 
     <!-- 列配置弹窗 -->
     <Dialog v-model:open="showColumnConfig" title="列配置" size="sm">
-      <div class="max-h-[60vh] space-y-2 overflow-auto">
+      <div class="space-y-2">
         <div
           v-for="col in columns"
           :key="col.key"

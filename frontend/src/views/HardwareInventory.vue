@@ -650,15 +650,16 @@
       v-model:open="collectModalVisible"
       title="新建 CEAS 电子标签硬件采集任务"
       size="lg"
-      class="max-w-[560px]"
+      class="h-[82vh] max-w-[600px]"
+      body-class="flex flex-col overflow-hidden"
     >
-      <div class="space-y-4">
-        <div class="text-xs text-text-muted leading-relaxed">
+      <div class="flex min-h-0 flex-1 flex-col gap-3">
+        <div class="shrink-0 text-xs text-text-muted leading-relaxed">
           将向选中的设备下发 <code class="font-mono bg-bg-panel px-1 py-0.5 rounded text-accent">display elabel</code>（必要时提权至 diagnose 视图）并抓取 ESN，结构化提取硬件树与匹配 BOM 批次安全隐患。
         </div>
 
-        <div>
-          <div class="flex items-center justify-between mb-2">
+        <div class="flex min-h-0 flex-1 flex-col">
+          <div class="mb-2 flex shrink-0 items-center justify-between">
             <span class="text-xs font-semibold text-text-primary">选择采集目标设备</span>
             <div class="flex items-center gap-1">
               <Button variant="link" size="sm" class="h-auto px-1.5 py-0.5" @click="selectAllDevices">全选</Button>
@@ -666,7 +667,7 @@
               <Button variant="ghost" size="sm" class="h-auto px-1.5 py-0.5 text-text-muted" @click="clearSelectedDevices">清空</Button>
             </div>
           </div>
-          <div class="max-h-56 overflow-y-auto border border-border rounded-lg p-2 divide-y divide-border/60 scrollbar-custom bg-bg-panel/40">
+          <div class="scrollbar-custom min-h-0 flex-1 divide-y divide-border/60 overflow-y-auto rounded-lg border border-border bg-bg-panel/40 p-2">
             <div
               v-for="d in devices"
               :key="d.ip"
@@ -689,12 +690,12 @@
               暂无可选设备
             </div>
           </div>
-          <div class="text-right text-[11px] text-text-muted mt-1">
-            已选择 {{ selectedCollectIPs.length }} 台设备
-          </div>
         </div>
       </div>
 
+      <template #footer-left>
+        <span class="tabular-nums">已选择 {{ selectedCollectIPs.length }} 台设备</span>
+      </template>
       <template #footer>
         <Button variant="outline" @click="collectModalVisible = false">取消</Button>
         <Button

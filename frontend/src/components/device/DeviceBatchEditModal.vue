@@ -24,28 +24,13 @@
           @blur="normalizePortValue"
         />
 
-        <div v-else-if="field === 'password'" class="relative">
-          <Input
-            v-model="inputValue"
-            :type="passwordVisible ? 'text' : 'password'"
-            :placeholder="`请输入${batchFieldLabel}`"
-            class="pr-10"
-          />
-          <Button
-            v-if="inputValue"
-            type="button"
-            variant="ghost"
-            size="sm"
-            class="absolute right-1 top-1/2 -translate-y-1/2 px-1.5 text-text-muted"
-            :aria-label="passwordVisible ? '隐藏密码' : '显示密码'"
-            :aria-pressed="passwordVisible"
-            @mousedown.prevent
-            @click="passwordVisible = !passwordVisible"
-          >
-            <EyeOff v-if="passwordVisible" class="size-4" aria-hidden="true" />
-            <Eye v-else class="size-4" aria-hidden="true" />
-          </Button>
-        </div>
+        <Input
+          v-else-if="field === 'password'"
+          v-model="inputValue"
+          type="password"
+          show-password
+          :placeholder="`请输入${batchFieldLabel}`"
+        />
 
         <div v-else-if="field === 'tag'" class="w-full">
           <Input
@@ -70,19 +55,16 @@
     </div>
 
     <template #footer>
-      <div v-if="show" class="flex justify-end gap-2">
-        <Button type="button" variant="secondary" @click="$emit('close')">取消</Button>
-        <Button type="button" variant="default" :loading="isSaving" @click="handleSubmit">
-          确定
-        </Button>
-      </div>
+      <Button type="button" variant="outline" @click="$emit('close')">取消</Button>
+      <Button type="button" variant="default" :loading="isSaving" @click="handleSubmit">
+        确定
+      </Button>
     </template>
   </Dialog>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
-import { Eye, EyeOff } from "@lucide/vue";
 import { Button, Dialog, Input, Select } from "@/shared/components/ui";
 
 // 批量编辑字段类型
@@ -118,7 +100,6 @@ const emit = defineEmits<Emits>();
 const localValue = ref<string | number>("");
 const errorMessage = ref("");
 const isSaving = ref(false);
-const passwordVisible = ref(false);
 
 // 字段标签映射
 const fieldLabels: Record<BatchField, string> = {
@@ -165,7 +146,6 @@ watch(
       localValue.value = "";
       errorMessage.value = "";
       isSaving.value = false;
-      passwordVisible.value = false;
     }
   },
 );

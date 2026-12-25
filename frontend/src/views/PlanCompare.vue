@@ -217,57 +217,65 @@
     </div>
 
     <!-- 管理弹窗 -->
-    <Dialog v-model:open="showManageDialog" title="规划文件管理" size="xl">
-      <div class="mb-4 flex items-center justify-between">
+    <Dialog
+      v-model:open="showManageDialog"
+      title="规划文件管理"
+      size="xl"
+      :padded="false"
+      class="h-[84vh]"
+      body-class="flex flex-1 flex-col overflow-hidden"
+    >
+      <div class="flex shrink-0 items-center justify-between border-b border-border/80 bg-muted/20 px-4 py-2.5">
         <Button variant="destructive" size="sm" :disabled="selectedFiles.length === 0" @click="batchDelete">
           批量删除
         </Button>
-        <span v-if="selectedFiles.length > 0" class="text-xs text-muted-foreground">
+        <span v-if="selectedFiles.length > 0" class="text-xs text-muted-foreground tabular-nums">
           已选择 {{ selectedFiles.length }} 项
         </span>
       </div>
-      <div class="max-h-[400px] overflow-auto rounded-md border border-border">
+      <div class="scrollbar-custom min-h-0 flex-1 overflow-auto">
         <EmptyState
           v-if="plans.length === 0"
           title="暂无规划文件"
           description="请先在主界面导入 CSV 规划文件"
+          class="h-full"
         />
-        <table v-else class="w-full border-collapse text-left text-sm">
+        <table v-else class="w-full border-collapse text-left text-xs">
           <thead class="sticky top-0 z-10 border-b border-border bg-muted text-xs font-medium text-text-secondary">
             <tr>
-              <th class="w-12 px-3 py-2.5">
+              <th class="w-11 px-3 py-2">
                 <Checkbox
                   :model-value="selectAllState"
                   aria-label="全选规划文件"
                   @update:model-value="toggleSelectAll"
                 />
               </th>
-              <th class="min-w-[200px] px-3 py-2.5 font-medium">文件名</th>
-              <th class="w-[100px] px-3 py-2.5 font-medium">链路数</th>
-              <th class="w-[180px] px-3 py-2.5 font-medium">导入时间</th>
-              <th class="w-[140px] px-3 py-2.5 font-medium">操作</th>
+              <th class="min-w-[200px] px-3 py-2 font-medium">文件名</th>
+              <th class="w-[90px] px-3 py-2 font-medium">链路数</th>
+              <th class="w-[170px] px-3 py-2 font-medium">导入时间</th>
+              <th class="w-[120px] px-3 py-2 font-medium">操作</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-border">
+          <tbody class="divide-y divide-border/70">
             <tr
               v-for="row in plans"
               :key="row.id"
               class="transition-colors hover:bg-muted/40"
             >
-              <td class="px-3 py-2.5">
+              <td class="px-3 py-2">
                 <Checkbox
                   :model-value="isFileSelected(row.id)"
                   :aria-label="`选择 ${row.fileName}`"
                   @update:model-value="(checked) => toggleFileSelection(row.id, checked)"
                 />
               </td>
-              <td class="px-3 py-2.5 break-all">{{ row.fileName }}</td>
-              <td class="px-3 py-2.5">{{ row.totalLinks }}</td>
-              <td class="px-3 py-2.5 whitespace-nowrap">{{ new Date(row.importedAt).toLocaleString() }}</td>
-              <td class="px-3 py-2.5 whitespace-nowrap">
+              <td class="px-3 py-2 break-all text-foreground">{{ row.fileName }}</td>
+              <td class="px-3 py-2 font-mono tabular-nums">{{ row.totalLinks }}</td>
+              <td class="px-3 py-2 whitespace-nowrap text-muted-foreground">{{ new Date(row.importedAt).toLocaleString() }}</td>
+              <td class="px-3 py-2 whitespace-nowrap">
                 <div class="flex items-center gap-2">
-                  <Button variant="link" size="sm" class="px-1" @click="previewPlan(row)">预览</Button>
-                  <Button variant="link" size="sm" class="px-1 text-destructive hover:text-destructive/80" @click="deletePlan(row)">删除</Button>
+                  <Button variant="link" size="sm" class="h-auto px-1 py-0" @click="previewPlan(row)">预览</Button>
+                  <Button variant="link" size="sm" class="h-auto px-1 py-0 text-destructive hover:text-destructive/80" @click="deletePlan(row)">删除</Button>
                 </div>
               </td>
             </tr>
@@ -277,10 +285,17 @@
     </Dialog>
 
     <!-- 预览弹窗 -->
-    <Dialog v-model:open="showPreviewDialog" :title="`预览: ${previewTitle}`" size="xl">
-      <div class="h-[400px] overflow-auto rounded-md border border-border">
-        <div v-if="previewLoading" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Loader2 class="size-5 animate-spin" aria-hidden="true" />
+    <Dialog
+      v-model:open="showPreviewDialog"
+      :title="`预览: ${previewTitle}`"
+      size="xl"
+      :padded="false"
+      class="h-[84vh]"
+      body-class="flex flex-1 flex-col overflow-hidden"
+    >
+      <div class="scrollbar-custom min-h-0 flex-1 overflow-auto">
+        <div v-if="previewLoading" class="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+          <Loader2 class="size-4 animate-spin" aria-hidden="true" />
           <span>正在加载预览数据...</span>
         </div>
         <EmptyState
@@ -288,17 +303,17 @@
           title="暂无预览数据"
           class="h-full"
         />
-        <table v-else class="w-full border-collapse text-left text-sm">
+        <table v-else class="w-full border-collapse text-left text-xs">
           <thead class="sticky top-0 z-10 border-b border-border bg-muted text-xs font-medium text-text-secondary">
             <tr>
-              <th class="min-w-[140px] px-3 py-2.5 font-medium">源设备IP</th>
-              <th class="min-w-[120px] px-3 py-2.5 font-medium">源接口</th>
-              <th class="min-w-[140px] px-3 py-2.5 font-medium">目标设备IP</th>
-              <th class="min-w-[120px] px-3 py-2.5 font-medium">目标接口</th>
-              <th class="w-[100px] px-3 py-2.5 font-medium">类型</th>
+              <th class="min-w-[140px] px-3 py-2 font-medium">源设备IP</th>
+              <th class="min-w-[120px] px-3 py-2 font-medium">源接口</th>
+              <th class="min-w-[140px] px-3 py-2 font-medium">目标设备IP</th>
+              <th class="min-w-[120px] px-3 py-2 font-medium">目标接口</th>
+              <th class="w-[100px] px-3 py-2 font-medium">类型</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-border">
+          <tbody class="divide-y divide-border/70">
             <tr
               v-for="(row, idx) in previewData"
               :key="`${row.aMgmtIp}-${row.aIf}-${row.bMgmtIp}-${row.bIf}-${idx}`"
