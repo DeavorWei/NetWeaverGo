@@ -2,9 +2,12 @@ package ui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/taskexec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -433,4 +436,40 @@ func TestDeleteAllRunRecords_RepositoryNil(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, "仓库未初始化", err.Error())
 	assert.Nil(t, result)
+}
+
+func TestCEASArtifactCleanupAndPathValidation(t *testing.T) {
+	pm := config.GetPathManager()
+	origRoot := pm.StorageRoot
+	tempRoot := t.TempDir()
+	pm.StorageRoot = tempRoot
+	t.Cleanup(func() {
+		pm.StorageRoot = origRoot
+	})
+
+	service := NewExecutionHistoryService(new(MockRepository))
+
+	// 准备两个 CEAS 运行产物目录
+	run1File := filepath.Join(tempRoot, "ceas", "run-ceas-1", "10.0.0.1", "display_elabel.txt")
+	run2File := filepath.Join(tempRoot, "ceas", "run-ceas-2", "10.0.0.1", "display_elabel.txt")
+	assert.NoError(t, os.MkdirAll(filepath.Dir(run1File), 0755))
+	assert.NoError(t, os.MkdirAll(filepath.Dir(run2File), 0755))
+	assert.NoError(t, os.WriteFile(run1File, []byte("elabel-1"), 0644))
+	assert.NoError(t, os.WriteFile(run2File, []byte("elabel-2"), 0644))
+
+	// 1. 允许访问 CEAS 目录下的文件，拒绝越权路径
+	assert.NoError(t, service.validatePathWithinAllowedDir(run1File))
+	assert.Error(t, service.validatePathWithinAllowedDir(filepath.Join(tempRoot, "ceas", "..", "outside.txt")))
+
+	// 2. 删除单条 CEAS 运行记录时仅清理该 runID 目录
+	service.deleteRunFiles("run-ceas-1", "ceas", nil, nil)
+	_, err1 := os.Stat(filepath.Join(tempRoot, "ceas", "run-ceas-1"))
+	assert.True(t, os.IsNotExist(err1))
+	_, err2 := os.Stat(run2File)
+	assert.NoError(t, err2)
+
+	// 3. 批量删除时清理剩余 CEAS 运行目录
+	service.deleteAllRunFiles([]taskexec.TaskRun{{ID: "run-ceas-2", RunKind: "ceas"}}, nil, nil)
+	_, err2After := os.Stat(filepath.Join(tempRoot, "ceas", "run-ceas-2"))
+	assert.True(t, os.IsNotExist(err2After))
 }

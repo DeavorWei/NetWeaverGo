@@ -356,9 +356,12 @@ const formatDuration = (ms: number): string => {
 
 const getStatusText = (status: string): string => {
   const statusMap: Record<string, string> = {
+    pending: '等待中',
+    running: '执行中',
     completed: '成功',
     partial: '部分成功',
     failed: '失败',
+    aborted: '已中止',
     cancelled: '已取消',
   }
   return statusMap[status] || status

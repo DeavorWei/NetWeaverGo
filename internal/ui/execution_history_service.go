@@ -349,7 +349,7 @@ func (s *ExecutionHistoryService) deleteRunFiles(runID, runKind string, units []
 
 	pm := config.GetPathManager()
 
-	// 1. 删除拓扑采集文件目录
+	// 1. 删除拓扑 / CEAS 采集文件目录
 	if runKind == "topology" {
 		rawDir := filepath.Join(pm.TopologyRawDir, runID)
 		normalizedDir := filepath.Join(pm.StorageRoot, "topology", "normalized", runID)
@@ -359,6 +359,14 @@ func (s *ExecutionHistoryService) deleteRunFiles(runID, runKind string, units []
 		}
 		if err := os.RemoveAll(normalizedDir); err != nil {
 			logger.Error("ExecutionHistoryService", runID, "删除标准化数据目录失败: %v", err)
+		}
+	} else if runKind == "ceas" {
+		ceasBaseDir := filepath.Join(pm.StorageRoot, "ceas")
+		ceasRunDir := filepath.Join(ceasBaseDir, runID)
+		if isStrictSubDir(ceasBaseDir, ceasRunDir) {
+			if err := os.RemoveAll(ceasRunDir); err != nil && !os.IsNotExist(err) {
+				logger.Error("ExecutionHistoryService", runID, "删除 CEAS 产物目录失败: %v", err)
+			}
 		}
 	}
 
@@ -421,11 +429,19 @@ func (s *ExecutionHistoryService) deleteAllRunFiles(runs []taskexec.TaskRun, art
 
 	pm := config.GetPathManager()
 	normalizedDir := filepath.Join(pm.StorageRoot, "topology", "normalized")
+	ceasBaseDir := filepath.Join(pm.StorageRoot, "ceas")
 
 	for _, run := range runs {
 		if run.RunKind == "topology" {
 			os.RemoveAll(filepath.Join(pm.TopologyRawDir, run.ID))
 			os.RemoveAll(filepath.Join(normalizedDir, run.ID))
+		} else if run.RunKind == "ceas" {
+			ceasRunDir := filepath.Join(ceasBaseDir, run.ID)
+			if isStrictSubDir(ceasBaseDir, ceasRunDir) {
+				if err := os.RemoveAll(ceasRunDir); err != nil && !os.IsNotExist(err) {
+					logger.Error("ExecutionHistoryService", run.ID, "删除 CEAS 产物目录失败: %v", err)
+				}
+			}
 		}
 	}
 
@@ -810,6 +826,7 @@ func (s *ExecutionHistoryService) validatePathWithinAllowedDir(filePath string) 
 		pm.TopologyRawDir,
 		filepath.Join(pm.StorageRoot, "topology", "normalized"),
 		filepath.Join(pm.StorageRoot, "execution"),
+		filepath.Join(pm.StorageRoot, "ceas"),
 	}
 
 	for _, allowedDir := range allowedDirs {

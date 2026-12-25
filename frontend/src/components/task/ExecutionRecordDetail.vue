@@ -8,71 +8,71 @@
       <!-- 基本信息 -->
       <Card>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div class="text-sm">
-          <span class="text-text-muted mr-2 inline-block w-16">任务名称</span>
-          <span class="text-text-primary font-medium">{{ record.taskName }}</span>
-        </div>
-        <div class="text-sm">
-          <span class="text-text-muted mr-2 inline-block w-16">执行模式</span>
-          <span class="text-text-primary">{{ getModeText(record.mode) }}</span>
-        </div>
-        <div class="text-sm flex items-center">
-          <span class="text-text-muted mr-2 inline-block w-16">执行状态</span>
-          <Badge size="sm" :variant="getStatusVariant(record.status)">
-            {{ getStatusText(record.status) }}
-          </Badge>
-        </div>
-        <div class="text-sm">
-          <span class="text-text-muted mr-2 inline-block w-16">执行时长</span>
-          <span class="text-text-primary">{{ formatDuration(record.durationMs) }}</span>
-        </div>
-        <div class="text-sm">
-          <span class="text-text-muted mr-2 inline-block w-16">开始时间</span>
-          <span class="text-text-primary">{{ formatTime(record.startedAt) }}</span>
-        </div>
-        <div class="text-sm">
-          <span class="text-text-muted mr-2 inline-block w-16">结束时间</span>
-          <span class="text-text-primary">{{ formatTime(record.finishedAt) }}</span>
-        </div>
-        <div class="flex min-w-0 items-center gap-2 text-sm sm:col-span-2" v-if="record.reportPath">
-          <span class="text-text-muted mr-2 inline-block w-16 shrink-0">报告文件</span>
-          <span class="font-mono text-[11px] text-text-primary truncate" :title="record.reportPath">
-            {{ record.reportPath }}
-          </span>
-          <Button size="sm" variant="secondary" @click="openReportFile" class="ml-2 shrink-0">
-            <ExternalLink class="size-3.5" aria-hidden="true" />
-            打开报告
-          </Button>
-        </div>
+          <div class="text-sm">
+            <span class="text-text-muted mr-2 inline-block w-16">任务名称</span>
+            <span class="text-text-primary font-medium">{{ record.taskName }}</span>
+          </div>
+          <div class="text-sm">
+            <span class="text-text-muted mr-2 inline-block w-16">执行模式</span>
+            <span class="text-text-primary">{{ getModeText(record.mode) }}</span>
+          </div>
+          <div class="text-sm flex items-center">
+            <span class="text-text-muted mr-2 inline-block w-16">执行状态</span>
+            <Badge size="sm" :variant="getStatusVariant(record.status)">
+              {{ getStatusText(record.status) }}
+            </Badge>
+          </div>
+          <div class="text-sm">
+            <span class="text-text-muted mr-2 inline-block w-16">执行时长</span>
+            <span class="text-text-primary">{{ formatDuration(record.durationMs) }}</span>
+          </div>
+          <div class="text-sm">
+            <span class="text-text-muted mr-2 inline-block w-16">开始时间</span>
+            <span class="text-text-primary">{{ formatTime(record.startedAt) }}</span>
+          </div>
+          <div class="text-sm">
+            <span class="text-text-muted mr-2 inline-block w-16">结束时间</span>
+            <span class="text-text-primary">{{ formatTime(record.finishedAt) }}</span>
+          </div>
+          <div class="flex min-w-0 items-center gap-2 text-sm sm:col-span-2" v-if="record.reportPath">
+            <span class="text-text-muted mr-2 inline-block w-16 shrink-0">报告文件</span>
+            <span class="font-mono text-[11px] text-text-primary truncate" :title="record.reportPath">
+              {{ record.reportPath }}
+            </span>
+            <Button size="sm" variant="secondary" @click="openReportFile" class="ml-2 shrink-0">
+              <ExternalLink class="size-3.5" aria-hidden="true" />
+              打开报告
+            </Button>
+          </div>
         </div>
       </Card>
 
       <!-- 统计信息 -->
       <Card>
         <div class="flex flex-wrap items-center gap-6">
-        <h4 class="text-sm font-semibold text-text-primary m-0 border-r border-border pr-6">执行统计</h4>
-        <div class="flex flex-wrap items-center gap-6">
-          <div class="flex items-baseline gap-2">
-            <span class="text-xs text-text-muted">设备总数</span>
-            <span class="text-base font-semibold text-text-primary">{{ record.totalDevices }}</span>
+          <h4 class="text-sm font-semibold text-text-primary m-0 border-r border-border pr-6">执行统计</h4>
+          <div class="flex flex-wrap items-center gap-6">
+            <div class="flex items-baseline gap-2">
+              <span class="text-xs text-text-muted">设备总数</span>
+              <span class="text-base font-semibold text-text-primary">{{ record.totalDevices }}</span>
+            </div>
+            <div class="flex items-baseline gap-2">
+              <span class="text-xs text-text-muted">成功</span>
+              <span class="text-base font-semibold text-success">{{ record.successCount }}</span>
+            </div>
+            <div class="flex items-baseline gap-2" v-if="record.errorCount > 0">
+              <span class="text-xs text-text-muted">失败</span>
+              <span class="text-base font-semibold text-error">{{ record.errorCount }}</span>
+            </div>
+            <div class="flex items-baseline gap-2" v-if="(record.abortedCount || 0) > 0">
+              <span class="text-xs text-text-muted">中止</span>
+              <span class="text-base font-semibold text-warning">{{ record.abortedCount || 0 }}</span>
+            </div>
+            <div class="flex items-baseline gap-2" v-if="(record.warningCount || 0) > 0">
+              <span class="text-xs text-text-muted">告警</span>
+              <span class="text-base font-semibold text-info">{{ record.warningCount || 0 }}</span>
+            </div>
           </div>
-          <div class="flex items-baseline gap-2">
-            <span class="text-xs text-text-muted">成功</span>
-            <span class="text-base font-semibold text-success">{{ record.successCount }}</span>
-          </div>
-          <div class="flex items-baseline gap-2" v-if="record.errorCount > 0">
-            <span class="text-xs text-text-muted">失败</span>
-            <span class="text-base font-semibold text-error">{{ record.errorCount }}</span>
-          </div>
-          <div class="flex items-baseline gap-2" v-if="(record.abortedCount || 0) > 0">
-            <span class="text-xs text-text-muted">中止</span>
-            <span class="text-base font-semibold text-warning">{{ record.abortedCount || 0 }}</span>
-          </div>
-          <div class="flex items-baseline gap-2" v-if="(record.warningCount || 0) > 0">
-            <span class="text-xs text-text-muted">告警</span>
-            <span class="text-base font-semibold text-info">{{ record.warningCount || 0 }}</span>
-          </div>
-        </div>
         </div>
       </Card>
 
@@ -152,15 +152,15 @@
       <!-- 报告文件操作 -->
       <Card v-if="reportPath">
         <div class="flex flex-wrap items-center justify-between gap-3">
-        <h4 class="text-sm font-semibold text-text-primary m-0">执行报告</h4>
-        <FileOperationButtons
-          :run-id="record.id"
-          file-type="report"
-          :has-file="true"
-          :exists="reportExists"
-          size="medium"
-          show-text
-        />
+          <h4 class="text-sm font-semibold text-text-primary m-0">执行报告</h4>
+          <FileOperationButtons
+            :run-id="record.id"
+            file-type="report"
+            :has-file="true"
+            :exists="reportExists"
+            size="medium"
+            show-text
+          />
         </div>
       </Card>
     </div>
@@ -321,9 +321,12 @@ const formatDuration = (ms: number) => {
 // 获取状态文本
 const getStatusText = (status: string) => {
   const statusMap: Record<string, string> = {
+    pending: "等待中",
+    running: "执行中",
     completed: "成功",
     partial: "部分成功",
     failed: "失败",
+    aborted: "已中止",
     cancelled: "已取消",
   };
   return statusMap[status] || status;
@@ -345,6 +348,10 @@ const getModeText = (mode: string) => {
     group: "任务组模式A",
     binding: "任务组模式B",
     manual: "普通执行",
+    normal: "常规执行",
+    topology: "拓扑采集",
+    ceas: "CEAS 硬件采集",
+    inspection: "智能巡检",
     backup: "备份执行",
   };
   return modeMap[mode] || mode;

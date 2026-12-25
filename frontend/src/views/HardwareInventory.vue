@@ -16,6 +16,10 @@
           <Play class="w-4 h-4" />
           新建采集任务
         </Button>
+        <Button variant="secondary" @click="showHistoryDrawer = true">
+          <History class="w-4 h-4" />
+          采集历史
+        </Button>
         <Button variant="secondary" @click="handleRefreshAll" :loading="loading">
           <RefreshCw class="w-4 h-4" />
           刷新
@@ -820,6 +824,13 @@
       @confirm="confirmDeleteWatchlist"
       @cancel="pendingDeleteWatchlist = null"
     />
+
+    <!-- CEAS 采集历史抽屉 -->
+    <ExecutionHistoryDrawer
+      v-model="showHistoryDrawer"
+      run-kind="ceas"
+      task-group-name="CEAS 硬件采集"
+    />
   </div>
 </template>
 
@@ -828,6 +839,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   Play,
+  History,
   RefreshCw,
   Search,
   Download,
@@ -860,6 +872,7 @@ import {
   type NodeVO,
   type BOMAlertVO,
 } from '@/services/hardwareInventoryApi';
+import ExecutionHistoryDrawer from '@/components/task/ExecutionHistoryDrawer.vue';
 
 type TabName = 'tree' | 'alerts' | 'watchlist';
 type BadgeVariant = 'default' | 'secondary' | 'outline' | 'success' | 'warning' | 'destructive' | 'info';
@@ -919,6 +932,7 @@ const router = useRouter();
 // 全局状态
 const activeTab = ref<TabName>('tree');
 const loading = ref(false);
+const showHistoryDrawer = ref(false);
 const devices = ref<CEASDeviceOverviewVO[]>([]);
 const selectedDeviceIP = ref('');
 const currentTree = ref<HardwareTreeVO | null>(null);
