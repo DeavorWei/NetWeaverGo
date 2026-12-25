@@ -121,6 +121,16 @@ func (s *TaskExecutionUIService) SubmitSuspendDecision(requestID string, action 
 	return mgr.Resolve(requestID, act)
 }
 
+// SubmitBatchSuspendDecision 批量提交挂起设备的用户决策（继续或中止），返回实际生效条数
+func (s *TaskExecutionUIService) SubmitBatchSuspendDecision(requestIDs []string, action string) int {
+	mgr := taskexec.GetGlobalSuspendManager()
+	act := executor.ActionAbort
+	if strings.ToLower(strings.TrimSpace(action)) == "continue" {
+		act = executor.ActionContinue
+	}
+	return mgr.ResolveBatch(requestIDs, act)
+}
+
 // ListPendingSuspendRequests 获取所有待处理的挂起请求列表
 func (s *TaskExecutionUIService) ListPendingSuspendRequests() []*taskexec.SuspendRequest {
 	return taskexec.GetGlobalSuspendManager().ListPending()

@@ -1,119 +1,111 @@
 <template>
-  <div class="device-progress-list">
+  <div class="flex flex-col gap-1.5">
     <!-- 加载状态 -->
-    <div v-if="loading" class="loading-state">
-      <div class="spinner"></div>
-      <span>加载设备执行详情...</span>
+    <div v-if="loading" class="flex flex-col items-center justify-center gap-2 py-12 text-text-muted">
+      <div class="size-6 animate-spin rounded-full border-2 border-border border-t-accent"></div>
+      <span class="text-xs">加载设备执行详情...</span>
     </div>
 
     <!-- 空状态 -->
-    <div v-else-if="devices.length === 0" class="empty-state">
-      <svg
-        viewBox="0 0 24 24"
-        width="48"
-        height="48"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-      >
-        <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-        <line x1="8" y1="21" x2="16" y2="21"></line>
-        <line x1="12" y1="17" x2="12" y2="21"></line>
-      </svg>
-      <p>暂无设备执行记录</p>
+    <div v-else-if="devices.length === 0" class="flex flex-col items-center justify-center gap-2 py-12 text-text-muted">
+      <Monitor class="size-8 opacity-40" aria-hidden="true" />
+      <p class="m-0 text-xs">暂无设备执行记录</p>
     </div>
 
-    <!-- 设备列表 -->
-    <div v-else class="devices-container">
+    <!-- 紧凑设备进度列表（由外层唯一滚动容器控制滚动，避免嵌套双滚动条） -->
+    <template v-else>
       <div
         v-for="device in devices"
         :key="device.unitId"
-        class="device-card"
-        :class="[
-          `status-${device.status}`,
-          { selected: selectedDevice?.unitId === device.unitId },
-        ]"
+        role="button"
+        tabindex="0"
+        class="cursor-pointer rounded-lg border px-3 py-2 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        :class="
+          isSelected(device)
+            ? 'border-accent bg-accent-bg/70'
+            : 'border-border/80 bg-bg-secondary/60 hover:border-accent/50 hover:bg-bg-tertiary/60'
+        "
         @click="selectDevice(device)"
+        @keydown.enter.prevent="selectDevice(device)"
+        @keydown.space.prevent="selectDevice(device)"
       >
-        <!-- 设备头部信息 -->
-        <div class="device-header">
-          <div class="device-info">
-            <span class="device-ip">{{ device.deviceIp }}</span>
+        <div class="flex items-center justify-between gap-3">
+          <!-- 左侧：状态点 + IP + 状态标签 -->
+          <div class="flex min-w-0 items-center gap-2">
+            <span class="size-2 shrink-0 rounded-full" :class="statusDotClass(device.status)"></span>
+            <span class="truncate font-mono text-sm font-semibold text-text-primary">
+              {{ device.deviceIp }}
+            </span>
             <span
-              class="device-status-badge"
-              :class="`status-${device.status}`"
+              class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
+              :class="statusBadgeClass(device.status)"
             >
               {{ getStatusText(device.status) }}
             </span>
           </div>
-          <div class="device-progress-text">
-            {{ device.doneSteps }}/{{ device.totalSteps }}
+
+          <!-- 右侧：步数 + 单条紧凑进度条 + 耗时 -->
+          <div class="flex shrink-0 items-center gap-3">
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-xs text-text-secondary tabular-nums">
+                {{ device.doneSteps }}/{{ device.totalSteps }}
+              </span>
+              <div class="h-1.5 w-20 overflow-hidden rounded-full bg-bg-tertiary">
+                <div
+                  class="h-full rounded-full transition-[width] duration-300"
+                  :class="progressBarClass(device.status)"
+                  :style="{ width: `${Math.min(100, Math.max(0, device.progress))}%` }"
+                ></div>
+              </div>
+            </div>
+            <span class="w-12 text-right font-mono text-[11px] text-text-muted tabular-nums">
+              {{ device.durationMs ? formatDuration(device.durationMs) : "-" }}
+            </span>
           </div>
         </div>
 
-        <!-- 进度条 -->
-        <div class="progress-bar-container">
-          <div
-            class="progress-bar"
-            :style="{ width: `${device.progress}%` }"
-            :class="`status-${device.status}`"
-          ></div>
-        </div>
-
-        <!-- 错误信息 -->
-        <div v-if="device.errorMessage" class="device-error">
-          <svg
-            viewBox="0 0 24 24"
-            width="12"
-            height="12"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="12" y1="8" x2="12" y2="12"></line>
-            <line x1="12" y1="16" x2="12.01" y2="16"></line>
-          </svg>
-          <span>{{ device.errorMessage }}</span>
-        </div>
-
-        <!-- 时间信息 -->
-        <div class="device-time-info">
-          <span v-if="device.startedAt"
-            >开始: {{ formatTime(device.startedAt) }}</span
-          >
-          <span v-if="device.durationMs"
-            >耗时: {{ formatDuration(device.durationMs) }}</span
-          >
+        <!-- 错误信息（仅出错时展示） -->
+        <div
+          v-if="device.errorMessage"
+          class="mt-1.5 flex items-start gap-1.5 rounded bg-error-bg px-2 py-1 text-xs text-error"
+          :title="device.errorMessage"
+        >
+          <AlertCircle class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span class="line-clamp-2 break-all">{{ device.errorMessage }}</span>
         </div>
       </div>
-    </div>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref } from "vue";
+import { AlertCircle, Monitor } from "@lucide/vue";
 import type { DeviceExecutionView } from "../../types/executionHistory";
 
-defineProps<{
+const props = defineProps<{
   runId: string;
   devices: DeviceExecutionView[];
   loading: boolean;
+  selectedUnitId?: string;
 }>();
 
 const emit = defineEmits<{
   (e: "select", device: DeviceExecutionView): void;
 }>();
 
-const selectedDevice = ref<DeviceExecutionView | null>(null);
+const internalSelectedId = ref<string>("");
 
-// 选中设备
+const isSelected = (device: DeviceExecutionView): boolean => {
+  const activeId = props.selectedUnitId ?? internalSelectedId.value;
+  return activeId === device.unitId;
+};
+
 const selectDevice = (device: DeviceExecutionView) => {
-  selectedDevice.value = device;
+  internalSelectedId.value = device.unitId;
   emit("select", device);
 };
 
-// 获取状态文本
 const getStatusText = (status: string): string => {
   const statusMap: Record<string, string> = {
     pending: "等待中",
@@ -126,19 +118,54 @@ const getStatusText = (status: string): string => {
   return statusMap[status] || status;
 };
 
-// 格式化时间
-const formatTime = (timeStr: string): string => {
-  if (!timeStr) return "-";
-  const date = new Date(timeStr);
-  return date.toLocaleString("zh-CN", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+const statusDotClass = (status: string): string => {
+  switch (status) {
+    case "running":
+      return "bg-accent animate-pulse";
+    case "completed":
+      return "bg-success";
+    case "partial":
+      return "bg-warning";
+    case "failed":
+    case "cancelled":
+      return "bg-error";
+    default:
+      return "bg-text-muted";
+  }
 };
 
-// 格式化时长
+const statusBadgeClass = (status: string): string => {
+  switch (status) {
+    case "running":
+      return "bg-accent-bg text-accent";
+    case "completed":
+      return "bg-success-bg text-success";
+    case "partial":
+      return "bg-warning-bg text-warning";
+    case "failed":
+    case "cancelled":
+      return "bg-error-bg text-error";
+    default:
+      return "bg-bg-hover text-text-muted";
+  }
+};
+
+const progressBarClass = (status: string): string => {
+  switch (status) {
+    case "running":
+      return "bg-accent";
+    case "completed":
+      return "bg-success";
+    case "partial":
+      return "bg-warning";
+    case "failed":
+    case "cancelled":
+      return "bg-error";
+    default:
+      return "bg-text-muted";
+  }
+};
+
 const formatDuration = (ms: number): string => {
   if (!ms || ms < 0) return "-";
   const seconds = Math.floor(ms / 1000);
@@ -146,153 +173,11 @@ const formatDuration = (ms: number): string => {
   const hours = Math.floor(minutes / 60);
 
   if (hours > 0) {
-    return `${hours}h ${minutes % 60}m`;
-  } else if (minutes > 0) {
-    return `${minutes}m ${seconds % 60}s`;
-  } else {
-    return `${seconds}s`;
+    return `${hours}h${minutes % 60}m`;
   }
+  if (minutes > 0) {
+    return `${minutes}m${seconds % 60}s`;
+  }
+  return `${seconds}s`;
 };
 </script>
-
-<style scoped lang="postcss">
-@reference "../../styles/index.css";
-
-/* 容器 */
-.device-progress-list {
-  @apply flex flex-col gap-3;
-}
-
-/* 加载/空状态 */
-.loading-state,
-.empty-state {
-  @apply flex flex-col items-center justify-center p-10 text-text-muted;
-}
-
-.empty-state svg {
-  @apply mb-3 opacity-50;
-}
-
-.empty-state p {
-  @apply m-0 text-sm;
-}
-
-/* 加载动画 */
-.spinner {
-  @apply w-8 h-8 mb-3 rounded-full animate-spin;
-  border: 3px solid var(--color-border-default);
-  border-top-color: var(--color-accent-primary);
-}
-
-/* 设备列表容器 */
-.devices-container {
-  @apply flex flex-col gap-2 max-h-[400px] overflow-y-auto;
-}
-
-/* 设备卡片 */
-.device-card {
-  @apply p-3 bg-bg-secondary border border-border rounded-lg cursor-pointer;
-  @apply transition-all duration-200;
-}
-
-.device-card:hover {
-  @apply border-accent bg-bg-tertiary;
-}
-
-.device-card.selected {
-  @apply border-accent;
-  background: var(--color-accent-bg);
-  box-shadow: 0 0 0 2px var(--color-accent-glow);
-}
-
-/* 设备头部 */
-.device-header {
-  @apply flex justify-between items-center mb-2;
-}
-
-.device-info {
-  @apply flex items-center gap-2;
-}
-
-.device-ip {
-  @apply font-semibold text-text-primary font-mono;
-}
-
-/* 状态徽章 */
-.device-status-badge {
-  @apply px-2 py-0.5 rounded text-[11px] font-medium;
-}
-
-.device-status-badge.status-pending {
-  background: var(--color-bg-hover);
-  @apply text-text-muted;
-}
-
-.device-status-badge.status-running {
-  background: var(--color-accent-bg);
-  @apply text-accent;
-}
-
-.device-status-badge.status-completed {
-  background: var(--color-success-bg);
-  @apply text-success;
-}
-
-.device-status-badge.status-failed,
-.device-status-badge.status-cancelled {
-  background: var(--color-error-bg);
-  @apply text-error;
-}
-
-.device-status-badge.status-partial {
-  background: var(--color-warning-bg);
-  @apply text-warning;
-}
-
-/* 进度文本 */
-.device-progress-text {
-  @apply text-xs text-text-secondary font-mono;
-}
-
-/* 进度条容器 */
-.progress-bar-container {
-  @apply h-1.5 bg-bg-tertiary rounded overflow-hidden mb-2;
-}
-
-/* 进度条 */
-.progress-bar {
-  @apply h-full rounded transition-[width] duration-300;
-}
-
-.progress-bar.status-pending {
-  @apply bg-text-muted;
-}
-
-.progress-bar.status-running {
-  @apply bg-accent;
-}
-
-.progress-bar.status-completed {
-  @apply bg-success;
-}
-
-.progress-bar.status-failed,
-.progress-bar.status-cancelled {
-  @apply bg-error;
-}
-
-.progress-bar.status-partial {
-  @apply bg-warning;
-}
-
-/* 错误信息 */
-.device-error {
-  @apply flex items-center gap-1.5 p-2 rounded mt-2 text-xs text-error;
-  background: var(--color-error-bg);
-}
-
-/* 时间信息 */
-.device-time-info {
-  @apply flex gap-4 mt-2 text-[11px] text-text-secondary;
-}
-</style>

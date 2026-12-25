@@ -3,104 +3,127 @@
     v-model:open="dialogVisible"
     title="执行详情"
     size="xl"
+    class="h-[85vh] overflow-hidden"
+    body-class="flex flex-1 flex-col overflow-hidden"
   >
-    <div v-if="dialogVisible && record" class="flex flex-col gap-4">
-      <!-- 基本信息 -->
-      <Card>
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div class="text-sm">
-            <span class="text-text-muted mr-2 inline-block w-16">任务名称</span>
-            <span class="text-text-primary font-medium">{{ record.taskName }}</span>
-          </div>
-          <div class="text-sm">
-            <span class="text-text-muted mr-2 inline-block w-16">执行模式</span>
-            <span class="text-text-primary">{{ getModeText(record.mode) }}</span>
-          </div>
-          <div class="text-sm flex items-center">
-            <span class="text-text-muted mr-2 inline-block w-16">执行状态</span>
+    <div v-if="dialogVisible && record" class="flex min-h-0 flex-1 flex-col gap-3">
+      <!-- 紧凑顶部概要条（任务信息 + 统计 + 快捷打开回显/报告） -->
+      <div class="shrink-0 rounded-xl border border-border bg-bg-secondary/50 px-3.5 py-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <span class="truncate text-sm font-semibold text-text-primary">
+              {{ record.taskName }}
+            </span>
             <Badge size="sm" :variant="getStatusVariant(record.status)">
               {{ getStatusText(record.status) }}
             </Badge>
+            <Badge size="sm" variant="secondary">
+              {{ getModeText(record.mode) }}
+            </Badge>
           </div>
-          <div class="text-sm">
-            <span class="text-text-muted mr-2 inline-block w-16">执行时长</span>
-            <span class="text-text-primary">{{ formatDuration(record.durationMs) }}</span>
-          </div>
-          <div class="text-sm">
-            <span class="text-text-muted mr-2 inline-block w-16">开始时间</span>
-            <span class="text-text-primary">{{ formatTime(record.startedAt) }}</span>
-          </div>
-          <div class="text-sm">
-            <span class="text-text-muted mr-2 inline-block w-16">结束时间</span>
-            <span class="text-text-primary">{{ formatTime(record.finishedAt) }}</span>
-          </div>
-          <div class="flex min-w-0 items-center gap-2 text-sm sm:col-span-2" v-if="record.reportPath">
-            <span class="text-text-muted mr-2 inline-block w-16 shrink-0">报告文件</span>
-            <span class="font-mono text-[11px] text-text-primary truncate" :title="record.reportPath">
-              {{ record.reportPath }}
-            </span>
-            <Button size="sm" variant="secondary" @click="openReportFile" class="ml-2 shrink-0">
+          <div class="flex shrink-0 items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              :loading="openingOutputFolder"
+              @click="openOutputFolder"
+            >
+              <FolderOpen class="size-3.5" aria-hidden="true" />
+              打开回显文件夹
+            </Button>
+            <Button
+              v-if="reportPath && reportExists"
+              size="sm"
+              variant="outline"
+              @click="openReportFile"
+            >
               <ExternalLink class="size-3.5" aria-hidden="true" />
               打开报告
             </Button>
           </div>
         </div>
-      </Card>
 
-      <!-- 统计信息 -->
-      <Card>
-        <div class="flex flex-wrap items-center gap-6">
-          <h4 class="text-sm font-semibold text-text-primary m-0 border-r border-border pr-6">执行统计</h4>
-          <div class="flex flex-wrap items-center gap-6">
-            <div class="flex items-baseline gap-2">
-              <span class="text-xs text-text-muted">设备总数</span>
-              <span class="text-base font-semibold text-text-primary">{{ record.totalDevices }}</span>
-            </div>
-            <div class="flex items-baseline gap-2">
-              <span class="text-xs text-text-muted">成功</span>
-              <span class="text-base font-semibold text-success">{{ record.successCount }}</span>
-            </div>
-            <div class="flex items-baseline gap-2" v-if="record.errorCount > 0">
-              <span class="text-xs text-text-muted">失败</span>
-              <span class="text-base font-semibold text-error">{{ record.errorCount }}</span>
-            </div>
-            <div class="flex items-baseline gap-2" v-if="(record.abortedCount || 0) > 0">
-              <span class="text-xs text-text-muted">中止</span>
-              <span class="text-base font-semibold text-warning">{{ record.abortedCount || 0 }}</span>
-            </div>
-            <div class="flex items-baseline gap-2" v-if="(record.warningCount || 0) > 0">
-              <span class="text-xs text-text-muted">告警</span>
-              <span class="text-base font-semibold text-info">{{ record.warningCount || 0 }}</span>
-            </div>
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border/60 pt-2 text-xs text-text-muted">
+          <div class="flex flex-wrap items-center gap-3 tabular-nums">
+            <span>
+              设备 <strong class="font-semibold text-text-primary">{{ record.totalDevices }}</strong>
+            </span>
+            <span>
+              成功 <strong class="font-semibold text-success">{{ record.successCount }}</strong>
+            </span>
+            <span v-if="record.errorCount > 0">
+              失败 <strong class="font-semibold text-error">{{ record.errorCount }}</strong>
+            </span>
+            <span v-if="(record.abortedCount || 0) > 0">
+              中止 <strong class="font-semibold text-warning">{{ record.abortedCount }}</strong>
+            </span>
+            <span v-if="(record.warningCount || 0) > 0">
+              告警 <strong class="font-semibold text-info">{{ record.warningCount }}</strong>
+            </span>
+          </div>
+          <div
+            class="flex flex-wrap items-center gap-2 text-[11px] tabular-nums"
+            :title="`开始: ${formatTime(record.startedAt)} / 结束: ${formatTime(record.finishedAt)}`"
+          >
+            <span>耗时 {{ formatDuration(record.durationMs) }}</span>
+            <span aria-hidden="true">·</span>
+            <span>{{ formatTime(record.startedAt) }} ~ {{ formatShortTime(record.finishedAt) }}</span>
           </div>
         </div>
-      </Card>
+      </div>
 
-      <!-- 设备执行进度列表 -->
-      <div class="min-h-0 flex flex-col h-[400px]">
-        <div class="flex justify-between items-center mb-3 shrink-0">
-          <h4 class="text-sm font-semibold text-text-primary">设备执行进度</h4>
-          <span class="text-xs text-text-secondary">{{ deviceDetails.length }} 台设备</span>
+      <!-- 主体：设备执行进度（占据弹窗绝大部分高度，唯一滚动容器） -->
+      <div class="flex min-h-0 flex-1 flex-col gap-2">
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <h4 class="m-0 text-xs font-semibold text-text-secondary">设备执行进度</h4>
+            <div v-if="deviceDetails.length > 0" class="flex items-center gap-1">
+              <button
+                v-for="tab in deviceFilterTabs"
+                :key="tab.value"
+                type="button"
+                class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
+                :class="
+                  deviceFilter === tab.value
+                    ? 'bg-accent-bg font-medium text-accent'
+                    : 'text-text-muted hover:bg-bg-hover hover:text-text-primary'
+                "
+                @click="deviceFilter = tab.value"
+              >
+                {{ tab.label }} ({{ tab.count }})
+              </button>
+            </div>
+          </div>
+          <span class="text-xs text-text-muted tabular-nums">
+            共 {{ filteredDeviceDetails.length }} 台设备
+          </span>
         </div>
-        <Card :padded="false" class="min-h-0 flex-1 overflow-auto">
+
+        <div class="min-h-0 flex-1 overflow-y-auto scrollbar-custom rounded-xl border border-border bg-bg-primary/40 p-2">
           <DeviceExecutionProgressList
             :run-id="record.id"
-            :devices="deviceDetails"
+            :devices="filteredDeviceDetails"
+            :selected-unit-id="selectedDevice?.unitId"
             :loading="loadingDevices"
             @select="handleDeviceSelect"
           />
-        </Card>
+        </div>
       </div>
 
-      <!-- 选中设备的文件操作 -->
-      <Card v-if="selectedDevice">
-        <template #header>
-          <h4 class="text-sm font-semibold text-text-primary">{{ selectedDevice.deviceIp }} - 文件操作</h4>
-        </template>
-        <div class="flex flex-wrap gap-4">
-          <!-- 详细日志 -->
-          <div class="flex items-center gap-2">
-            <span class="text-xs text-text-muted">详细日志</span>
+      <!-- 底部固定条：当前选中设备的日志文件操作 -->
+      <div
+        v-if="selectedDevice"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-secondary/50 px-3.5 py-2"
+      >
+        <div class="flex items-center gap-2">
+          <span class="font-mono text-xs font-semibold text-text-primary">
+            {{ selectedDevice.deviceIp }}
+          </span>
+          <span class="text-xs text-text-muted">日志文件</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="flex items-center gap-1.5">
+            <span class="text-xs text-text-muted">详细</span>
             <FileOperationButtons
               :run-id="record.id"
               :unit-id="selectedDevice.unitId"
@@ -110,9 +133,8 @@
               size="small"
             />
           </div>
-          <!-- 原始日志 -->
-          <div v-if="selectedDevice.rawLogPath" class="flex items-center gap-2">
-            <span class="text-xs text-text-muted">原始日志</span>
+          <div v-if="selectedDevice.rawLogPath" class="flex items-center gap-1.5">
+            <span class="text-xs text-text-muted">原始</span>
             <FileOperationButtons
               :run-id="record.id"
               :unit-id="selectedDevice.unitId"
@@ -122,9 +144,8 @@
               size="small"
             />
           </div>
-          <!-- 摘要日志 -->
-          <div v-if="selectedDevice.summaryLogPath" class="flex items-center gap-2">
-            <span class="text-xs text-text-muted">摘要日志</span>
+          <div v-if="selectedDevice.summaryLogPath" class="flex items-center gap-1.5">
+            <span class="text-xs text-text-muted">摘要</span>
             <FileOperationButtons
               :run-id="record.id"
               :unit-id="selectedDevice.unitId"
@@ -134,9 +155,8 @@
               size="small"
             />
           </div>
-          <!-- 流水日志 -->
-          <div v-if="selectedDevice.journalLogPath" class="flex items-center gap-2">
-            <span class="text-xs text-text-muted">流水日志</span>
+          <div v-if="selectedDevice.journalLogPath" class="flex items-center gap-1.5">
+            <span class="text-xs text-text-muted">流水</span>
             <FileOperationButtons
               :run-id="record.id"
               :unit-id="selectedDevice.unitId"
@@ -147,22 +167,7 @@
             />
           </div>
         </div>
-      </Card>
-
-      <!-- 报告文件操作 -->
-      <Card v-if="reportPath">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <h4 class="text-sm font-semibold text-text-primary m-0">执行报告</h4>
-          <FileOperationButtons
-            :run-id="record.id"
-            file-type="report"
-            :has-file="true"
-            :exists="reportExists"
-            size="medium"
-            show-text
-          />
-        </div>
-      </Card>
+      </div>
     </div>
     <EmptyState
       v-else-if="dialogVisible"
@@ -174,8 +179,8 @@
 
 <script setup lang="ts">
 import { ref, watch, computed } from "vue";
-import { ExternalLink } from "@lucide/vue";
-import { Badge, Button, Card, Dialog, EmptyState } from "@/shared/components/ui";
+import { ExternalLink, FolderOpen } from "@lucide/vue";
+import { Badge, Button, Dialog, EmptyState } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import { ExecutionHistoryAPI } from "../../services/api";
 import type {
@@ -184,9 +189,9 @@ import type {
 } from "../../types/executionHistory";
 import DeviceExecutionProgressList from "./DeviceExecutionProgressList.vue";
 import FileOperationButtons from "./FileOperationButtons.vue";
-import { getLogger } from '@/utils/logger'
+import { getLogger } from "@/utils/logger";
 
-const logger = getLogger()
+const logger = getLogger();
 
 const props = defineProps<{
   modelValue: boolean;
@@ -200,29 +205,51 @@ const emit = defineEmits<{
 
 const dialogVisible = computed({
   get: () => props.modelValue,
-  set: (val) => emit("update:modelValue", val)
+  set: (val) => emit("update:modelValue", val),
 });
 
 // 设备详情相关
 const deviceDetails = ref<DeviceExecutionView[]>([]);
 const loadingDevices = ref(false);
 const selectedDevice = ref<DeviceExecutionView | null>(null);
+const deviceFilter = ref<"all" | "issue" | "completed">("all");
 const reportPath = ref("");
 const reportExists = ref(false);
+const openingOutputFolder = ref(false);
+
+const isIssueStatus = (status: string) =>
+  ["failed", "partial", "cancelled", "aborted"].includes(status);
+
+const deviceFilterTabs = computed(() => {
+  const total = deviceDetails.value.length;
+  const issue = deviceDetails.value.filter((d) => isIssueStatus(d.status)).length;
+  const completed = deviceDetails.value.filter((d) => d.status === "completed").length;
+  const tabs: Array<{ value: "all" | "issue" | "completed"; label: string; count: number }> = [
+    { value: "all", label: "全部", count: total },
+  ];
+  if (issue > 0) {
+    tabs.push({ value: "issue", label: "异常", count: issue });
+  }
+  if (completed > 0) {
+    tabs.push({ value: "completed", label: "成功", count: completed });
+  }
+  return tabs;
+});
+
+const filteredDeviceDetails = computed(() => {
+  if (deviceFilter.value === "issue") {
+    return deviceDetails.value.filter((d) => isIssueStatus(d.status));
+  }
+  if (deviceFilter.value === "completed") {
+    return deviceDetails.value.filter((d) => d.status === "completed");
+  }
+  return deviceDetails.value;
+});
 
 const closeModal = () => {
   emit("update:modelValue", false);
   emit("close");
 };
-
-watch(
-  () => props.modelValue,
-  (visible, wasVisible) => {
-    if (wasVisible && !visible) {
-      closeModal();
-    }
-  },
-);
 
 // 加载设备详情
 const loadDeviceDetails = async () => {
@@ -234,9 +261,11 @@ const loadDeviceDetails = async () => {
       runId: props.record.id,
     });
     deviceDetails.value = response?.devices || [];
+    selectedDevice.value = deviceDetails.value[0] ?? null;
   } catch (error) {
-    logger.error("加载设备详情失败", 'ExecutionRecordDetail', error);
+    logger.error("加载设备详情失败", "ExecutionRecordDetail", error);
     deviceDetails.value = [];
+    selectedDevice.value = null;
   } finally {
     loadingDevices.value = false;
   }
@@ -253,29 +282,53 @@ const loadReportPath = async () => {
     reportPath.value = response?.reportPath || "";
     reportExists.value = response?.exists || false;
   } catch (error) {
-    logger.error("加载报告路径失败", 'ExecutionRecordDetail', error);
+    logger.error("加载报告路径失败", "ExecutionRecordDetail", error);
     reportPath.value = "";
     reportExists.value = false;
   }
 };
+
+watch(
+  () => [props.modelValue, props.record?.id] as const,
+  ([visible, recordId], prev) => {
+    const wasVisible = prev?.[0] ?? false;
+    const prevRecordId = prev?.[1];
+    if (visible && recordId && (!wasVisible || recordId !== prevRecordId)) {
+      deviceFilter.value = "all";
+      selectedDevice.value = null;
+      void loadDeviceDetails();
+      void loadReportPath();
+    } else if (wasVisible && !visible) {
+      closeModal();
+    }
+  },
+  { immediate: true },
+);
 
 // 处理设备选择
 const handleDeviceSelect = (device: DeviceExecutionView) => {
   selectedDevice.value = device;
 };
 
-// 监听记录变化，重新加载数据
-watch(
-  () => props.record?.id,
-  () => {
-    if (props.modelValue && props.record) {
-      loadDeviceDetails();
-      loadReportPath();
-      selectedDevice.value = null;
+// 打开回显文件夹
+const openOutputFolder = async () => {
+  if (!props.record?.id) return;
+
+  openingOutputFolder.value = true;
+  try {
+    const result = await ExecutionHistoryAPI.openRunOutputFolder({
+      runId: props.record.id,
+    });
+    if (result && !result.success) {
+      toast.error(result.message || "打开回显文件夹失败");
     }
-  },
-  { immediate: true },
-);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    toast.error(`打开回显文件夹失败: ${msg}`);
+  } finally {
+    openingOutputFolder.value = false;
+  }
+};
 
 // 打开报告文件
 const openReportFile = async () => {
@@ -290,8 +343,9 @@ const openReportFile = async () => {
     if (result && !result.success) {
       toast.error(result.message || "打开报告文件失败");
     }
-  } catch (error) {
-    toast.error(`打开报告文件失败: ${error}`);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    toast.error(`打开报告文件失败: ${msg}`);
   }
 };
 
@@ -299,7 +353,15 @@ const openReportFile = async () => {
 const formatTime = (timeStr: string) => {
   if (!timeStr) return "-";
   const date = new Date(timeStr);
+  if (Number.isNaN(date.getTime())) return timeStr;
   return date.toLocaleString("zh-CN");
+};
+
+const formatShortTime = (timeStr: string) => {
+  if (!timeStr) return "-";
+  const date = new Date(timeStr);
+  if (Number.isNaN(date.getTime())) return timeStr;
+  return date.toLocaleTimeString("zh-CN", { hour12: false });
 };
 
 // 格式化时长
@@ -311,11 +373,11 @@ const formatDuration = (ms: number) => {
 
   if (hours > 0) {
     return `${hours}小时${minutes % 60}分${seconds % 60}秒`;
-  } else if (minutes > 0) {
-    return `${minutes}分${seconds % 60}秒`;
-  } else {
-    return `${seconds}秒`;
   }
+  if (minutes > 0) {
+    return `${minutes}分${seconds % 60}秒`;
+  }
+  return `${seconds}秒`;
 };
 
 // 获取状态文本
@@ -337,6 +399,7 @@ const getStatusVariant = (status: string) => {
     completed: "success",
     partial: "warning",
     failed: "destructive",
+    aborted: "destructive",
     cancelled: "info",
   };
   return typeMap[status] || "info";

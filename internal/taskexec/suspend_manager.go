@@ -3,6 +3,7 @@ package taskexec
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -96,7 +97,21 @@ func (m *SuspendManager) Resolve(requestID string, action executor.ErrorAction) 
 	}
 }
 
-// ListPending 获取所有待处理的挂起请求
+// ResolveBatch 批量响应挂起请求，返回实际生效的请求数量
+func (m *SuspendManager) ResolveBatch(requestIDs []string, action executor.ErrorAction) int {
+	if m == nil || len(requestIDs) == 0 {
+		return 0
+	}
+	resolved := 0
+	for _, requestID := range requestIDs {
+		if m.Resolve(requestID, action) {
+			resolved++
+		}
+	}
+	return resolved
+}
+
+// ListPending 获取所有待处理的挂起请求（按创建时间与设备IP稳定排序）
 func (m *SuspendManager) ListPending() []*SuspendRequest {
 	if m == nil {
 		return nil
@@ -108,6 +123,15 @@ func (m *SuspendManager) ListPending() []*SuspendRequest {
 	for _, req := range m.requests {
 		list = append(list, req)
 	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].CreatedAt.Before(list[j].CreatedAt)
+		}
+		if list[i].DeviceIP != list[j].DeviceIP {
+			return list[i].DeviceIP < list[j].DeviceIP
+		}
+		return list[i].ID < list[j].ID
+	})
 	return list
 }
 

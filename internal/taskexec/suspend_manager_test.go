@@ -184,3 +184,98 @@ func TestBuildDefaultDecisionHandler_SkipCannotBypassSecurityGuards(t *testing.T
 		t.Fatal("DecisionInteractiveConfirm did not honor context cancel")
 	}
 }
+
+func TestSuspendManager_ResolveBatchAndStableOrder(t *testing.T) {
+	mgr := &SuspendManager{
+		requests: make(map[string]*SuspendRequest),
+	}
+
+	baseTime := time.Date(2026, 12, 25, 16, 0, 0, 0, time.UTC)
+	req1 := &SuspendRequest{
+		ID:        "req-1",
+		RunID:     "run-batch",
+		DeviceIP:  "10.0.0.2",
+		Prompt:    "err 1",
+		Command:   "cmd1",
+		CreatedAt: baseTime.Add(2 * time.Second),
+	}
+	req2 := &SuspendRequest{
+		ID:        "req-2",
+		RunID:     "run-batch",
+		DeviceIP:  "10.0.0.1",
+		Prompt:    "err 2",
+		Command:   "cmd2",
+		CreatedAt: baseTime.Add(1 * time.Second),
+	}
+	req3 := &SuspendRequest{
+		ID:        "req-3",
+		RunID:     "run-batch",
+		DeviceIP:  "10.0.0.3",
+		Prompt:    "err 3",
+		Command:   "cmd3",
+		CreatedAt: baseTime.Add(3 * time.Second),
+	}
+
+	mgr.Register(req1)
+	mgr.Register(req2)
+	mgr.Register(req3)
+
+	// 验证 ListPending 按创建时间稳定排序
+	pending := mgr.ListPending()
+	if len(pending) != 3 {
+		t.Fatalf("期望待处理请求为 3，实际为 %d", len(pending))
+	}
+	if pending[0].ID != "req-2" || pending[1].ID != "req-1" || pending[2].ID != "req-3" {
+		t.Fatalf("期望稳定排序 [req-2, req-1, req-3]，实际为 [%s, %s, %s]", pending[0].ID, pending[1].ID, pending[2].ID)
+	}
+
+	res1 := make(chan executor.ErrorAction, 1)
+	res2 := make(chan executor.ErrorAction, 1)
+	res3 := make(chan executor.ErrorAction, 1)
+	go func() { res1 <- mgr.WaitDecision(context.Background(), req1, 2*time.Second) }()
+	go func() { res2 <- mgr.WaitDecision(context.Background(), req2, 2*time.Second) }()
+	go func() { res3 <- mgr.WaitDecision(context.Background(), req3, 2*time.Second) }()
+
+	time.Sleep(30 * time.Millisecond)
+
+	// 批量通过前两个（含重复/不存在 ID 应安全忽略）
+	count := mgr.ResolveBatch([]string{"req-1", "req-2", "req-1", "non-existent"}, executor.ActionContinue)
+	if count != 2 {
+		t.Fatalf("期望批量生效 2 条，实际为 %d", count)
+	}
+
+	for idx, ch := range []chan executor.ErrorAction{res1, res2} {
+		select {
+		case act := <-ch:
+			if act != executor.ActionContinue {
+				t.Errorf("请求 %d 期望 ActionContinue，实际为 %v", idx+1, act)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("等待请求 %d 批量决议超时", idx+1)
+		}
+	}
+
+	// req-3 仍应保持挂起
+	remaining := mgr.ListPending()
+	if len(remaining) != 1 || remaining[0].ID != "req-3" {
+		t.Fatalf("期望剩余 [req-3]，实际为 %d 条", len(remaining))
+	}
+
+	// 批量拒绝剩余请求
+	abortCount := mgr.ResolveBatch([]string{"req-3"}, executor.ActionAbort)
+	if abortCount != 1 {
+		t.Fatalf("期望批量拒绝生效 1 条，实际为 %d", abortCount)
+	}
+	select {
+	case act := <-res3:
+		if act != executor.ActionAbort {
+			t.Errorf("req-3 期望 ActionAbort，实际为 %v", act)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("等待 req-3 拒绝决议超时")
+	}
+
+	if len(mgr.ListPending()) != 0 {
+		t.Errorf("全部决议后待处理列表应为空，实际为 %d", len(mgr.ListPending()))
+	}
+}

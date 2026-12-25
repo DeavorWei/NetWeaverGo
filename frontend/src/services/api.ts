@@ -189,6 +189,8 @@ export const TaskExecutionAPI = {
   listPendingSuspendRequests: TaskExecutionUIServiceBinding.ListPendingSuspendRequests,
   /** 提交挂起设备的用户决策（continue 或 abort） */
   submitSuspendDecision: TaskExecutionUIServiceBinding.SubmitSuspendDecision,
+  /** 批量提交挂起设备的用户决策（continue 或 abort） */
+  submitBatchSuspendDecision: TaskExecutionUIServiceBinding.SubmitBatchSuspendDecision,
 } as const
 
 // ==================== 拓扑命令 API ====================
@@ -307,6 +309,8 @@ export const ExecutionHistoryAPI = {
   getReportPath: ExecutionHistoryServiceBinding.GetReportPath,
   /** 打开文件所在文件夹并选中文件（安全版：通过 RunID+UnitID+FileType 解析路径） */
   openFileLocation: ExecutionHistoryServiceBinding.OpenFileLocation,
+  /** 打开本次运行对应的回显/日志输出文件夹 */
+  openRunOutputFolder: ExecutionHistoryServiceBinding.OpenRunOutputFolder,
 } as const
 
 // 导出历史执行记录相关类型
@@ -322,6 +326,7 @@ export type {
   OpenFileWithDefaultAppRequest,
   ReportPathRequest,
   ReportPathResponse,
+  RunOutputFolderRequest,
 } from '../bindings/github.com/NetWeaverGo/core/internal/ui/models.js'
 
 // ==================== 查询服务 API ====================

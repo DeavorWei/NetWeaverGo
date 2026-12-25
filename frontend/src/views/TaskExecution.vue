@@ -1,88 +1,155 @@
 <template>
   <div class="animate-slide-in flex h-full flex-col gap-4">
     <PageHeader
-      title="任务执行"
-      description="管理和调度已创建的任务组合，实时监控执行进度与日志"
+      :compact="shouldShowExecutionView"
+      :title="shouldShowExecutionView ? (executionView.taskName || '任务执行') : '任务执行'"
+      :description="shouldShowExecutionView ? executionHeaderDescription : '管理和调度已创建的任务组合，实时监控执行进度与日志'"
     >
+      <template v-if="shouldShowExecutionView" #badge>
+        <span
+          class="flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium"
+          :class="taskStatusBadge(executionRunStatus)"
+        >
+          <span
+            class="size-1.5 rounded-full"
+            :class="taskStatusDot(executionRunStatus)"
+          ></span>
+          {{ taskStatusLabel(executionRunStatus) }}
+        </span>
+        <Badge v-if="executionTaskTypeLabel" variant="info" size="sm">
+          {{ executionTaskTypeLabel }}
+        </Badge>
+        <span
+          v-if="currentExecutionRunId"
+          class="max-w-[220px] truncate rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-text-muted"
+          :title="currentExecutionRunId"
+        >
+          {{ currentExecutionRunId }}
+        </span>
+      </template>
       <template #actions>
-        <Button
-          v-if="executionView.active && isRunning"
-          variant="destructive"
-          @click="stopExecution"
-        >
-          停止任务
-        </Button>
-        <Button
-          variant="default"
-          @click="goToTaskCreate"
-        >
-          <Plus class="size-4" aria-hidden="true" />
-          创建新任务
-        </Button>
-        <Button
-          v-if="shouldShowExecutionView"
-          variant="outline"
-          @click="closeExecutionView"
-        >
-          <ArrowLeft class="size-4" aria-hidden="true" />
-          返回任务列表
-        </Button>
-        <Button
-          v-else
-          variant="outline"
-          @click="refreshTaskList"
-        >
-          <RefreshCw class="size-4" aria-hidden="true" />
-          刷新
-        </Button>
+        <template v-if="shouldShowExecutionView">
+          <Button
+            v-if="executionView.active && isRunning"
+            variant="destructive"
+            @click="stopExecution"
+          >
+            停止任务
+          </Button>
+          <Button
+            v-if="executionView.taskType === 'topology' && isExecutionTerminal"
+            variant="outline"
+            @click="router.push('/topology')"
+          >
+            查看拓扑图谱
+          </Button>
+          <Button
+            v-if="isExecutionTerminal && currentExecutionRunId"
+            variant="outline"
+            :loading="openingOutputFolder"
+            @click="handleOpenOutputFolder"
+          >
+            <FolderOpen class="size-4" aria-hidden="true" />
+            打开回显文件夹
+          </Button>
+          <Button
+            variant="outline"
+            :disabled="isRunning || awaitingSnapshot"
+            @click="closeExecutionView"
+          >
+            <ArrowLeft class="size-4" aria-hidden="true" />
+            返回任务列表
+          </Button>
+        </template>
+        <template v-else>
+          <Button
+            variant="default"
+            @click="goToTaskCreate"
+          >
+            <Plus class="size-4" aria-hidden="true" />
+            创建新任务
+          </Button>
+          <Button
+            variant="outline"
+            @click="refreshTaskList"
+          >
+            <RefreshCw class="size-4" aria-hidden="true" />
+            刷新
+          </Button>
+        </template>
       </template>
     </PageHeader>
 
     <!-- ==================== 任务执行内容 ==================== -->
-    <div class="flex min-h-0 flex-1 flex-col gap-4">
-      <!-- 搜索和筛选 -->
-      <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2.5">
-          <div class="w-64">
-            <Input
-              :model-value="searchQuery"
-              placeholder="搜索任务..."
-              clearable
-              @update:model-value="searchQuery = String($event)"
-            >
-              <template #prefix>
-                <Search class="size-3.5" aria-hidden="true" />
-              </template>
-            </Input>
-          </div>
-          <Select
-            :model-value="filterStatus"
-            :options="statusFilterOptions"
-            placeholder="全部状态"
-            class="w-32"
-            @update:model-value="filterStatus = String($event)"
-          />
-          <Select
-            :model-value="filterMode"
-            :options="modeFilterOptions"
-            placeholder="全部模式"
-            class="w-44"
-            @update:model-value="filterMode = String($event)"
-          />
-        </div>
-        <div class="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
-          <span v-if="!shouldShowExecutionView">
-            共 <strong class="font-medium text-foreground">{{ filteredTasks.length }}</strong> 个任务
-          </span>
-          <span v-else-if="executionView.runId || taskexecStore.currentRunId" class="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-text-secondary">
-            Run: {{ executionView.runId || taskexecStore.currentRunId }}
-          </span>
-        </div>
-      </div>
-
-      <!-- 执行视图（正在运行时显示） -->
+    <div class="flex min-h-0 flex-1 flex-col gap-3">
+      <!-- 执行视图（正在运行或查看执行结果时显示） -->
       <template v-if="shouldShowExecutionView">
-        <div class="flex-1 flex flex-col gap-4">
+        <div class="flex min-h-0 flex-1 flex-col gap-3">
+          <!-- 统一执行进度面板（单一进度条 + 实时设备状态统计/筛选 + 多阶段流程条） -->
+          <div class="shrink-0 rounded-xl border border-border bg-card/80 px-4 py-3 shadow-card">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="chip in executionStatusChips"
+                  :key="chip.key"
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors"
+                  :class="
+                    deviceStatusFilter === chip.key
+                      ? 'border-accent/50 bg-accent-bg font-medium text-accent'
+                      : 'border-border/70 bg-bg-secondary/50 text-text-secondary hover:border-border hover:text-text-primary'
+                  "
+                  @click="deviceStatusFilter = chip.key"
+                >
+                  <span v-if="chip.dotClass" class="size-1.5 rounded-full" :class="chip.dotClass"></span>
+                  <span>{{ chip.label }}</span>
+                  <span class="font-mono text-[11px] tabular-nums">{{ chip.count }}</span>
+                </button>
+              </div>
+
+              <div class="flex items-center gap-3">
+                <div v-if="deviceCardUnits.length > 6" class="w-44">
+                  <Input
+                    :model-value="deviceSearchQuery"
+                    placeholder="筛选设备 IP..."
+                    clearable
+                    size="sm"
+                    @update:model-value="deviceSearchQuery = String($event)"
+                  >
+                    <template #prefix>
+                      <Search class="size-3.5" aria-hidden="true" />
+                    </template>
+                  </Input>
+                </div>
+                <span v-if="deviceCardUnits.length > 0" class="text-xs text-text-muted tabular-nums">
+                  {{ finishedDeviceUnitCount }}/{{ deviceCardUnits.length }} 台完成
+                </span>
+                <span class="font-mono text-sm font-semibold text-text-primary tabular-nums">
+                  {{ progressPercent }}%
+                </span>
+              </div>
+            </div>
+
+            <div
+              role="progressbar"
+              :aria-valuenow="progressPercent"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              class="mt-2 h-2 w-full overflow-hidden rounded-full bg-bg-panel"
+            >
+              <div
+                class="h-full rounded-full transition-all duration-300"
+                :class="executionProgressBarClass"
+                :style="{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }"
+              />
+            </div>
+
+            <!-- 仅多阶段任务（如拓扑采集）展示紧凑流程条，避免单阶段重复进度条 -->
+            <div v-if="executionStages.length > 1" class="mt-2.5 border-t border-border/60 pt-2.5">
+              <StageProgress :stages="executionStages" :units="executionUnits" />
+            </div>
+          </div>
+
           <!-- 批量重置 SSH 密钥提示条 -->
           <Alert
             v-if="sshKeyMismatchUnits.length > 0 && !hideSshMismatchBanner"
@@ -111,7 +178,7 @@
                   存在 {{ pendingSuspendRequests.length }} 个设备挂起审批待处理
                 </span>
                 <span class="text-xs text-amber-700 dark:text-amber-300">
-                  （遇到交互确认或风险命令拦截，设备暂停等待工程师审批决策）
+                  （遇到执行报错、交互确认或风险命令拦截，设备暂停等待工程师审批决策）
                 </span>
               </div>
               <div class="flex items-center gap-2">
@@ -125,74 +192,8 @@
             </div>
           </Alert>
 
-          <Card>
-            <div class="flex items-start justify-between gap-4">
-              <div class="space-y-2">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-sm font-semibold text-text-primary">
-                    {{ executionView.taskName || "任务执行" }}
-                  </span>
-                  <span
-                    class="px-2.5 py-1 rounded-full text-xs border flex items-center gap-1.5"
-                    :class="taskStatusBadge(executionRunStatus)"
-                  >
-                    <span
-                      class="w-1.5 h-1.5 rounded-full"
-                      :class="taskStatusDot(executionRunStatus)"
-                    ></span>
-                    {{ taskStatusLabel(executionRunStatus) }}
-                  </span>
-                  <Badge v-if="executionView.taskType === 'topology'" variant="info" size="sm">
-                    拓扑采集
-                  </Badge>
-                </div>
-                <p class="text-sm text-text-primary">
-                  {{ executionStatusSummary }}
-                </p>
-                <p v-if="executionStatusDetail" class="text-xs" :class="executionStatusDetailClass">
-                  {{ executionStatusDetail }}
-                </p>
-              </div>
-              <Button
-                v-if="executionView.taskType === 'topology' && isExecutionTerminal"
-                variant="outline"
-                @click="router.push('/topology')"
-              >
-                查看拓扑图谱
-              </Button>
-            </div>
-          </Card>
-
-          <!-- 进度条 -->
-          <div class="flex-shrink-0 space-y-1.5">
-            <div class="flex items-center justify-between text-xs text-text-muted">
-              <span>{{ executionView.taskName || "任务执行" }} - 总体进度</span>
-              <span class="font-mono">{{ progressPercent }}%</span>
-            </div>
-            <div
-              role="progressbar"
-              :aria-valuenow="progressPercent"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              class="h-2 w-full overflow-hidden rounded-full bg-bg-panel"
-            >
-              <div
-                class="h-full rounded-full transition-all duration-300"
-                :class="progressPercent === 100 ? 'bg-success' : 'bg-primary'"
-                :style="{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }"
-              />
-            </div>
-          </div>
-
           <!-- 本次运行指标（读取快照 metricsJson，无数据自动隐藏） -->
           <MetricsSummaryCard :metrics-json="executionSnapshot?.metricsJson" />
-
-          <!-- Stage 进度展示 -->
-          <div v-if="executionStages.length > 0" class="flex-shrink-0">
-            <StageProgress :stages="executionStages" :units="executionUnits" />
-          </div>
-
-
 
           <!-- 设备卡片网格 -->
           <div class="flex-1 overflow-auto scrollbar-custom min-h-0 relative" ref="devicesContainer">
@@ -200,43 +201,61 @@
               <div class="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
               <p class="text-sm">正在初始化任务...</p>
             </div>
+            <EmptyState
+              v-else-if="filteredDeviceCardUnits.length === 0 && deviceCardUnits.length > 0"
+              title="无匹配设备"
+              description="当前筛选条件下没有设备，可切换为「全部」查看"
+            >
+              <template #action>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  @click="deviceStatusFilter = 'all'; deviceSearchQuery = ''"
+                >
+                  重置筛选
+                </Button>
+              </template>
+            </EmptyState>
             <div v-else>
-              <div v-if="deviceCardUnits.length > 50" class="text-xs text-text-muted mb-2 px-1">
-                共 {{ deviceCardUnits.length }} 台设备，显示前 {{ visibleUnitCount }} 台活跃设备
-                <Button v-if="deviceCardUnits.length > visibleUnitCount" variant="link" size="sm" class="ml-2 h-auto p-0" @click="showAllDevices = !showAllDevices">
+              <div v-if="filteredDeviceCardUnits.length > VISIBLE_DEVICE_LIMIT" class="text-xs text-text-muted mb-2 px-1">
+                共 {{ filteredDeviceCardUnits.length }} 台设备，当前展示 {{ visibleUnits.length }} 台
+                <Button variant="link" size="sm" class="ml-2 h-auto p-0" @click="showAllDevices = !showAllDevices">
                   {{ showAllDevices ? "收起" : "显示全部" }}
                 </Button>
               </div>
 
-              <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                 <div
                   v-for="unit in visibleUnits"
                   :key="unit.targetKey"
                   class="overflow-hidden rounded-xl border bg-card shadow-card transition-colors"
                   :class="statusBorder(unit.status)"
                 >
-                  <div class="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-2.5">
-                    <span class="font-mono text-sm font-semibold">{{ unit.targetKey }}</span>
-                    <span class="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border" :class="statusBadge(unit.status)">
-                      <span class="w-1.5 h-1.5 rounded-full" :class="statusDot(unit.status)"></span>
-                      {{ statusLabel(unit.status) }}
-                    </span>
+                  <div class="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3.5 py-2">
+                    <span class="truncate font-mono text-sm font-semibold">{{ unit.targetKey }}</span>
+                    <div class="flex shrink-0 items-center gap-2">
+                      <span class="font-mono text-xs text-text-muted tabular-nums" title="命令步骤进度">
+                        {{ unit.doneSteps }}/{{ unit.totalSteps }}
+                      </span>
+                      <span class="flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium" :class="statusBadge(unit.status)">
+                        <span class="size-1.5 rounded-full" :class="statusDot(unit.status)"></span>
+                        {{ statusLabel(unit.status) }}
+                      </span>
+                    </div>
                   </div>
-                  <div class="px-4 py-2 border-b border-border bg-bg-card/50 space-y-1">
-                    <div class="flex items-center justify-between gap-3 text-xs">
-                      <span class="text-text-muted">步骤进度</span>
-                      <span class="font-mono text-text-primary">{{ unit.doneSteps }}/{{ unit.totalSteps }}</span>
-                    </div>
-                    <div v-if="unit.errorMessage" class="text-xs text-error break-all">
-                      {{ unit.errorMessage }}
-                    </div>
+                  <div
+                    v-if="unit.errorMessage"
+                    class="border-b border-error/20 bg-error-bg px-3.5 py-1.5 text-xs text-error"
+                    :title="unit.errorMessage"
+                  >
+                    <p class="m-0 line-clamp-2 break-all">{{ unit.errorMessage }}</p>
                   </div>
                   <VirtualLogTerminal :logs="unit.logs || []" :total-count="unit.logCount || 0" :truncated="unit.truncated || false" :device-ip="unit.targetKey" />
                 </div>
               </div>
 
-              <div v-if="!showAllDevices && deviceCardUnits.length > visibleUnitCount" class="text-center py-4 text-text-muted text-sm">
-                还有 {{ deviceCardUnits.length - visibleUnitCount }} 台设备已完成或等待中
+              <div v-if="!showAllDevices && filteredDeviceCardUnits.length > visibleUnits.length" class="text-center py-4 text-text-muted text-sm">
+                还有 {{ filteredDeviceCardUnits.length - visibleUnits.length }} 台设备未展开
                 <Button variant="link" size="sm" class="ml-2 h-auto p-0" @click="showAllDevices = true">显示全部</Button>
               </div>
             </div>
@@ -246,6 +265,43 @@
 
       <!-- 任务列表视图 -->
       <template v-else>
+        <!-- 搜索和筛选（仅在任务列表视图展示） -->
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <div class="w-64">
+              <Input
+                :model-value="searchQuery"
+                placeholder="搜索任务..."
+                clearable
+                @update:model-value="searchQuery = String($event)"
+              >
+                <template #prefix>
+                  <Search class="size-3.5" aria-hidden="true" />
+                </template>
+              </Input>
+            </div>
+            <Select
+              :model-value="filterStatus"
+              :options="statusFilterOptions"
+              placeholder="全部状态"
+              class="w-32"
+              @update:model-value="filterStatus = String($event)"
+            />
+            <Select
+              :model-value="filterMode"
+              :options="modeFilterOptions"
+              placeholder="全部模式"
+              class="w-44"
+              @update:model-value="filterMode = String($event)"
+            />
+          </div>
+          <div class="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+            <span>
+              共 <strong class="font-medium text-foreground">{{ filteredTasks.length }}</strong> 个任务
+            </span>
+          </div>
+        </div>
+
         <div class="flex-1 overflow-auto scrollbar-custom min-h-0 space-y-4">
           <div v-if="loading" class="flex items-center justify-center h-48">
             <div class="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
@@ -415,8 +471,37 @@
     >
       <div class="space-y-4">
         <Alert variant="info">
-          以下设备在执行过程中遇到交互确认提示或命中高危风险策略，已局部挂起等待处理。单机等待决策超时默认为 5 分钟。
+          以下设备在执行过程中遇到命令报错、交互确认提示或命中高危风险策略，已局部挂起等待处理。单机等待决策超时默认为 5 分钟。
         </Alert>
+        <div
+          v-if="pendingSuspendRequests.length > 0"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2"
+        >
+          <span class="text-xs text-text-secondary">
+            当前共有 <strong class="font-semibold text-text-primary">{{ pendingSuspendRequests.length }}</strong> 台设备等待审批
+          </span>
+          <div class="flex items-center gap-2">
+            <Button
+              size="sm"
+              :loading="suspendDialog.batchSubmittingAction === 'continue'"
+              :disabled="isSuspendSubmitting"
+              @click="handleBatchResolveSuspend('continue')"
+            >
+              <CheckCheck class="size-3.5" aria-hidden="true" />
+              一键通过 ({{ pendingSuspendRequests.length }})
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              :loading="suspendDialog.batchSubmittingAction === 'abort'"
+              :disabled="isSuspendSubmitting"
+              @click="handleBatchResolveSuspend('abort')"
+            >
+              <XCircle class="size-3.5" aria-hidden="true" />
+              一键拒绝 ({{ pendingSuspendRequests.length }})
+            </Button>
+          </div>
+        </div>
         <div class="space-y-3 max-h-96 overflow-y-auto scrollbar-custom">
           <div
             v-for="req in pendingSuspendRequests"
@@ -432,6 +517,7 @@
                 <Button
                   size="sm"
                   :loading="suspendDialog.submittingId === req.id"
+                  :disabled="isSuspendSubmitting"
                   @click="handleResolveSuspend(req.id, 'continue')"
                 >
                   批准放行 (Continue)
@@ -440,6 +526,7 @@
                   size="sm"
                   variant="destructive"
                   :loading="suspendDialog.submittingId === req.id"
+                  :disabled="isSuspendSubmitting"
                   @click="handleResolveSuspend(req.id, 'abort')"
                 >
                   终止执行 (Abort)
@@ -463,6 +550,7 @@
         <Button
           v-if="pendingSuspendRequests.length > 0"
           variant="secondary"
+          :disabled="isSuspendSubmitting"
           @click="fetchPendingSuspendRequests"
         >
           刷新列表
@@ -530,17 +618,21 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  CheckCheck,
   FileText,
+  FolderOpen,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Search,
   Trash2,
+  XCircle,
 } from "@lucide/vue";
 import {
   CommandGroupAPI,
   DeviceAPI,
+  ExecutionHistoryAPI,
   TaskExecutionAPI,
   TaskGroupAPI,
 } from "../services/api";
@@ -646,6 +738,8 @@ const editReferences = ref({
 // 虚拟滚动优化状态
 const showAllDevices = ref(false);
 const VISIBLE_DEVICE_LIMIT = 30;
+const deviceStatusFilter = ref<"all" | "running" | "completed" | "partial" | "failed" | "pending">("all");
+const deviceSearchQuery = ref("");
 
 // SSH 主机密钥不匹配处理状态
 const hideSshMismatchBanner = ref(false);
@@ -659,7 +753,14 @@ const pendingSuspendRequests = ref<any[]>([]);
 const suspendDialog = ref({
   show: false,
   submittingId: "",
+  batchSubmittingAction: "" as "" | "continue" | "abort",
 });
+const isSuspendSubmitting = computed(
+  () =>
+    suspendDialog.value.submittingId !== "" ||
+    suspendDialog.value.batchSubmittingAction !== "",
+);
+const openingOutputFolder = ref(false);
 
 function triggerToast(msg: string, type: "success" | "error" = "success") {
   if (type === "success") {
@@ -671,6 +772,9 @@ function triggerToast(msg: string, type: "success" | "error" = "success") {
 
 // ================== 计算属性 - 从 Store 获取 ==================
 const executionSnapshot = computed(() => taskexecStore.currentSnapshot);
+const currentExecutionRunId = computed(
+  () => executionView.value.runId || taskexecStore.currentRunId || "",
+);
 const isRunning = computed(() => taskexecStore.isRunning);
 const shouldShowExecutionView = computed(() => {
   return (
@@ -872,94 +976,127 @@ const isExecutionTerminal = computed(() => {
   );
 });
 
-const executionStatusSummary = computed(() => {
-  const isTopology = executionView.value.taskType === "topology";
-  switch (executionRunStatus.value) {
-    case "pending":
-      return isTopology
-        ? "拓扑采集任务正在初始化，等待首个快照返回。"
-        : "任务正在初始化，等待首个快照返回。";
-    case "running":
-      return isTopology
-        ? "拓扑采集正在执行，页面将实时刷新采集、解析与构建进度。"
-        : "任务正在执行，页面将实时刷新设备日志与阶段进度。";
-    case "completed":
-      return isTopology
-        ? "拓扑采集已完成，所有阶段执行成功。"
-        : "任务执行完成，所有设备均已成功结束。";
-    case "partial":
-      return isTopology
-        ? "拓扑采集部分完成，存在失败设备或失败阶段。"
-        : "任务部分完成，存在失败设备或未完全成功的单元。";
-    case "failed":
-      return isTopology
-        ? "拓扑采集失败，未能完成必要执行阶段。"
-        : "任务执行失败。";
-    case "aborted":
-      return isTopology
-        ? "拓扑采集已中止，关键阶段失败导致后续阶段跳过。"
-        : "任务已中止。";
-    case "cancelled":
-      return isTopology ? "拓扑采集已取消。" : "任务已取消。";
-    default:
-      return isTopology ? "拓扑采集状态未知。" : "任务状态未知。";
-  }
-});
-
-const executionStatusDetail = computed(() => {
-  if (
-    executionRunStatus.value === "running" ||
-    executionRunStatus.value === "pending"
-  ) {
-    return executionView.value.taskType === "topology"
-      ? "执行链路：设备采集 → 数据解析 → 拓扑构建。任一设备失败都会在下方设备卡片中显示。"
-      : "执行链路会按快照持续更新，下方设备卡片与阶段条目会实时反映最新状态。";
-  }
-
-  const failedCount = failedExecutionUnitCount.value;
-  const firstError = normalizeString(firstExecutionError.value);
-  switch (executionRunStatus.value) {
-    case "completed":
-      return executionView.value.taskType === "topology"
-        ? "可以直接前往拓扑图谱页面查看本次采集结果。"
-        : "可以返回任务列表查看执行结果。";
-    case "partial":
-      return failedCount > 0
-        ? `共有 ${failedCount} 个执行单元未成功完成，请优先检查失败设备的错误信息。`
-        : "部分阶段未完全成功，请检查阶段与设备详情。";
-    case "failed":
-    case "aborted":
-      return firstError || "请检查失败设备的日志和错误原因。";
-    case "cancelled":
-      return "任务已停止，未完成的阶段不会继续执行。";
+const executionTaskTypeLabel = computed(() => {
+  switch (executionView.value.taskType) {
+    case "topology":
+      return "拓扑采集";
+    case "inspection":
+      return "智能巡检";
+    case "ceas":
+      return "CEAS 硬件采集";
     default:
       return "";
   }
 });
 
-const executionStatusDetailClass = computed(() => {
+const executionHeaderDescription = computed(() => {
+  const failedCount = failedExecutionUnitCount.value;
+  const firstError = normalizeString(firstExecutionError.value);
   switch (executionRunStatus.value) {
+    case "pending":
+      return "正在初始化执行环境并等待首个快照返回...";
+    case "running":
+      return executionView.value.taskType === "topology"
+        ? "执行链路：设备采集 → 数据解析 → 拓扑构建"
+        : "实时同步各设备执行进度与回显日志";
+    case "completed":
+      return executionView.value.taskType === "topology"
+        ? "拓扑采集已完成，可查看拓扑图谱或打开回显文件夹。"
+        : "所有设备已执行完成，可在右上角打开回显文件夹查看完整日志。";
     case "partial":
-      return "text-warning";
+      return failedCount > 0
+        ? `任务部分完成，共有 ${failedCount} 台设备存在异常，请检查设备错误信息。`
+        : "任务部分完成，请检查异常设备与阶段详情。";
     case "failed":
     case "aborted":
-      return "text-error";
-    case "completed":
-      return "text-success";
+      return firstError || "任务执行失败，请检查设备错误日志。";
+    case "cancelled":
+      return "任务已停止，未完成的步骤不会继续执行。";
     default:
-      return "text-text-muted";
+      return "";
   }
 });
 
+const executionProgressBarClass = computed(() => {
+  switch (executionRunStatus.value) {
+    case "completed":
+      return "bg-success";
+    case "partial":
+      return "bg-warning";
+    case "failed":
+    case "aborted":
+      return "bg-error";
+    case "cancelled":
+      return "bg-text-muted/50";
+    default:
+      return "bg-primary";
+  }
+});
 
+const finishedDeviceUnitCount = computed(() => {
+  return deviceCardUnits.value.filter((unit) =>
+    ["completed", "partial", "failed", "cancelled"].includes(unit.status),
+  ).length;
+});
+
+const executionStatusChips = computed(() => {
+  const units = deviceCardUnits.value;
+  const running = units.filter((u) => u.status === "running").length;
+  const completed = units.filter((u) => u.status === "completed").length;
+  const partial = units.filter((u) => u.status === "partial").length;
+  const failed = units.filter((u) => u.status === "failed" || u.status === "cancelled").length;
+  const pending = units.filter((u) => u.status === "pending").length;
+
+  const chips: Array<{
+    key: "all" | "running" | "completed" | "partial" | "failed" | "pending";
+    label: string;
+    count: number;
+    dotClass?: string;
+  }> = [{ key: "all", label: "全部", count: units.length }];
+
+  if (running > 0) chips.push({ key: "running", label: "执行中", count: running, dotClass: "bg-accent animate-pulse" });
+  if (completed > 0) chips.push({ key: "completed", label: "成功", count: completed, dotClass: "bg-success" });
+  if (partial > 0) chips.push({ key: "partial", label: "部分完成", count: partial, dotClass: "bg-warning" });
+  if (failed > 0) chips.push({ key: "failed", label: "失败", count: failed, dotClass: "bg-error" });
+  if (pending > 0) chips.push({ key: "pending", label: "等待中", count: pending, dotClass: "bg-text-muted" });
+
+  return chips;
+});
+
+watch(executionStatusChips, (chips) => {
+  if (
+    deviceStatusFilter.value !== "all" &&
+    !chips.some((chip) => chip.key === deviceStatusFilter.value)
+  ) {
+    deviceStatusFilter.value = "all";
+  }
+});
+
+const filteredDeviceCardUnits = computed<UnitSnapshot[]>(() => {
+  let units = deviceCardUnits.value;
+  const statusFilter = deviceStatusFilter.value;
+  if (statusFilter !== "all") {
+    units = units.filter((u) => {
+      if (statusFilter === "failed") {
+        return u.status === "failed" || u.status === "cancelled";
+      }
+      return u.status === statusFilter;
+    });
+  }
+  const q = deviceSearchQuery.value.trim().toLowerCase();
+  if (q) {
+    units = units.filter(
+      (u) =>
+        normalizeString(u.targetKey).toLowerCase().includes(q) ||
+        normalizeString(u.errorMessage).toLowerCase().includes(q),
+    );
+  }
+  return units;
+});
 
 // ================== 虚拟滚动优化计算属性 ==================
-const visibleUnitCount = computed(() =>
-  showAllDevices.value ? deviceCardUnits.value.length : VISIBLE_DEVICE_LIMIT,
-);
-
 const visibleUnits = computed(() => {
-  const units = deviceCardUnits.value;
+  const units = filteredDeviceCardUnits.value;
 
   if (showAllDevices.value) {
     return units;
@@ -995,6 +1132,7 @@ onUnmounted(() => {
 watch(isRunning, (running, wasRunning) => {
   if (!running && wasRunning && executionView.value.active) {
     stopSnapshotPolling();
+    void fetchPendingSuspendRequests();
     void taskexecStore.loadRunHistory(50);
     void loadTasks("run-finished");
   }
@@ -1138,6 +1276,11 @@ function resetExecutionViewState(reason: string) {
   stopSnapshotPolling();
   taskexecStore.setCurrentRunId(null);
   hideSshMismatchBanner.value = false;
+  pendingSuspendRequests.value = [];
+  suspendDialog.value.show = false;
+  deviceStatusFilter.value = "all";
+  deviceSearchQuery.value = "";
+  showAllDevices.value = false;
 }
 
 // 加载任务列表
@@ -1532,6 +1675,60 @@ async function handleResolveSuspend(requestId: string, action: "continue" | "abo
     triggerToast("提交决议失败: " + (err?.message || err), "error");
   } finally {
     suspendDialog.value.submittingId = "";
+  }
+}
+
+async function handleBatchResolveSuspend(action: "continue" | "abort") {
+  const requestIds = pendingSuspendRequests.value
+    .map((req) => (req as { id?: unknown })?.id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  if (requestIds.length === 0) return;
+
+  try {
+    suspendDialog.value.batchSubmittingAction = action;
+    const resolvedCount = await TaskExecutionAPI.submitBatchSuspendDecision(
+      requestIds,
+      action,
+    );
+    if (resolvedCount > 0) {
+      triggerToast(
+        action === "continue"
+          ? `已一键通过 ${resolvedCount} 台设备继续执行`
+          : `已一键拒绝并终止 ${resolvedCount} 台设备执行`,
+      );
+    } else {
+      triggerToast("批量决议未生效，请求可能已超时或已决议", "error");
+    }
+    await fetchPendingSuspendRequests();
+    if (pendingSuspendRequests.value.length === 0) {
+      suspendDialog.value.show = false;
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    triggerToast("批量提交决议失败: " + message, "error");
+  } finally {
+    suspendDialog.value.batchSubmittingAction = "";
+  }
+}
+
+async function handleOpenOutputFolder() {
+  const runId = currentExecutionRunId.value;
+  if (!runId) {
+    triggerToast("未找到当前任务的运行记录", "error");
+    return;
+  }
+
+  openingOutputFolder.value = true;
+  try {
+    const result = await ExecutionHistoryAPI.openRunOutputFolder({ runId });
+    if (result && !result.success) {
+      triggerToast(result.message || "打开回显文件夹失败", "error");
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    triggerToast(`打开回显文件夹失败: ${message}`, "error");
+  } finally {
+    openingOutputFolder.value = false;
   }
 }
 

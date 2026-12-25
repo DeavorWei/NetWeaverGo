@@ -473,3 +473,122 @@ func TestCEASArtifactCleanupAndPathValidation(t *testing.T) {
 	_, err2After := os.Stat(filepath.Join(tempRoot, "ceas", "run-ceas-2"))
 	assert.True(t, os.IsNotExist(err2After))
 }
+
+func TestOpenRunOutputFolder_ResolveAndValidation(t *testing.T) {
+	pm := config.GetPathManager()
+	origRoot := pm.StorageRoot
+	origTopoRaw := pm.TopologyRawDir
+	tempRoot := t.TempDir()
+	pm.StorageRoot = tempRoot
+	pm.TopologyRawDir = filepath.Join(tempRoot, "topology", "raw")
+	t.Cleanup(func() {
+		pm.StorageRoot = origRoot
+		pm.TopologyRawDir = origTopoRaw
+	})
+
+	t.Run("空 runId 返回失败提示", func(t *testing.T) {
+		service := NewExecutionHistoryService(new(MockRepository))
+		resp, err := service.OpenRunOutputFolder(RunOutputFolderRequest{RunID: "   "})
+		assert.NoError(t, err)
+		assert.NotNil(t, resp)
+		assert.False(t, resp.Success)
+		assert.Equal(t, "runID 不能为空", resp.Message)
+	})
+
+	t.Run("优先从 Unit 日志路径解析回显目录", func(t *testing.T) {
+		mockRepo := new(MockRepository)
+		service := NewExecutionHistoryService(mockRepo)
+
+		runDir := filepath.Join(tempRoot, "execution", "20261225_160000-demo_task")
+		detailFile := filepath.Join(runDir, "10.0.0.1_detail.log")
+		assert.NoError(t, os.MkdirAll(runDir, 0755))
+		assert.NoError(t, os.WriteFile(detailFile, []byte("echo"), 0644))
+
+		runID := "run-normal-1"
+		mockRepo.On("GetRun", context.Background(), runID).Return(&taskexec.TaskRun{
+			ID:      runID,
+			RunKind: "normal",
+			Status:  "completed",
+		}, nil)
+		mockRepo.On("GetUnitsByRun", context.Background(), runID).Return([]taskexec.TaskRunUnit{
+			{ID: "u1", TaskRunID: runID, DetailLogPath: detailFile},
+		}, nil)
+
+		resolved, err := service.resolveRunOutputFolder(runID)
+		assert.NoError(t, err)
+		assert.Equal(t, runDir, resolved)
+		assert.NoError(t, service.validatePathWithinAllowedDir(resolved))
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Unit 无日志路径时回退到 report 产物所在目录", func(t *testing.T) {
+		mockRepo := new(MockRepository)
+		service := NewExecutionHistoryService(mockRepo)
+
+		runDir := filepath.Join(tempRoot, "execution", "20261225_160500-report_only")
+		reportFile := filepath.Join(runDir, "report.csv")
+		assert.NoError(t, os.MkdirAll(runDir, 0755))
+		assert.NoError(t, os.WriteFile(reportFile, []byte("ip,status\n"), 0644))
+
+		runID := "run-report-1"
+		mockRepo.On("GetRun", context.Background(), runID).Return(&taskexec.TaskRun{
+			ID:      runID,
+			RunKind: "normal",
+			Status:  "completed",
+		}, nil)
+		mockRepo.On("GetUnitsByRun", context.Background(), runID).Return([]taskexec.TaskRunUnit{}, nil)
+		mockRepo.On("GetArtifactsByRun", context.Background(), runID).Return([]taskexec.TaskArtifact{
+			{ID: "a1", TaskRunID: runID, ArtifactType: FileTypeReport, FilePath: reportFile},
+		}, nil)
+
+		resolved, err := service.resolveRunOutputFolder(runID)
+		assert.NoError(t, err)
+		assert.Equal(t, runDir, resolved)
+		assert.NoError(t, service.validatePathWithinAllowedDir(resolved))
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("巡检任务可回退到 inspection 输出目录并通过安全校验", func(t *testing.T) {
+		mockRepo := new(MockRepository)
+		service := NewExecutionHistoryService(mockRepo)
+
+		runID := "run-insp-1"
+		inspDir := filepath.Join(tempRoot, "inspection", runID)
+		assert.NoError(t, os.MkdirAll(inspDir, 0755))
+
+		mockRepo.On("GetRun", context.Background(), runID).Return(&taskexec.TaskRun{
+			ID:      runID,
+			RunKind: "inspection",
+			Status:  "completed",
+		}, nil)
+		mockRepo.On("GetUnitsByRun", context.Background(), runID).Return([]taskexec.TaskRunUnit{}, nil)
+		mockRepo.On("GetArtifactsByRun", context.Background(), runID).Return([]taskexec.TaskArtifact{}, nil)
+
+		resolved, err := service.resolveRunOutputFolder(runID)
+		assert.NoError(t, err)
+		assert.Equal(t, inspDir, resolved)
+		assert.NoError(t, service.validatePathWithinAllowedDir(resolved))
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("目录不存在时 OpenRunOutputFolder 返回明确失败信息", func(t *testing.T) {
+		mockRepo := new(MockRepository)
+		service := NewExecutionHistoryService(mockRepo)
+
+		runID := "run-missing-1"
+		mockRepo.On("GetRun", context.Background(), runID).Return(&taskexec.TaskRun{
+			ID:      runID,
+			RunKind: "normal",
+			Status:  "cancelled",
+		}, nil)
+		mockRepo.On("GetUnitsByRun", context.Background(), runID).Return([]taskexec.TaskRunUnit{}, nil)
+		mockRepo.On("GetArtifactsByRun", context.Background(), runID).Return([]taskexec.TaskArtifact{}, nil)
+
+		resp, err := service.OpenRunOutputFolder(RunOutputFolderRequest{RunID: runID})
+		assert.NoError(t, err)
+		assert.NotNil(t, resp)
+		assert.False(t, resp.Success)
+		assert.Equal(t, "未找到本次运行的回显文件夹", resp.Message)
+		mockRepo.AssertExpectations(t)
+	})
+}

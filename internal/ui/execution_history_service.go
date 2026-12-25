@@ -570,6 +570,11 @@ type ReportPathResponse struct {
 	Exists     bool   `json:"exists"`     // 文件是否存在
 }
 
+// RunOutputFolderRequest 打开任务回显文件夹请求
+type RunOutputFolderRequest struct {
+	RunID string `json:"runId"` // 任务运行ID
+}
+
 // ==================== 设备执行详情 API ====================
 
 // GetDeviceDetails 获取任务设备执行详情
@@ -674,6 +679,15 @@ func fileExists(path string) bool {
 	}
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// dirExists 检查目录是否存在
+func dirExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // calculateUnitProgress 计算单元进度
@@ -809,6 +823,108 @@ func (s *ExecutionHistoryService) GetReportPath(req ReportPathRequest) (*ReportP
 	}, nil
 }
 
+// OpenRunOutputFolder 使用系统资源管理器打开指定运行实例的回显/日志输出文件夹
+func (s *ExecutionHistoryService) OpenRunOutputFolder(req RunOutputFolderRequest) (*FileLocationResponse, error) {
+	runID := strings.TrimSpace(req.RunID)
+	logger.Info("ExecutionHistoryService", runID, "打开任务回显文件夹")
+
+	if runID == "" {
+		return &FileLocationResponse{Success: false, Message: "runID 不能为空"}, nil
+	}
+
+	folderPath, err := s.resolveRunOutputFolder(runID)
+	if err != nil {
+		return &FileLocationResponse{Success: false, Message: err.Error()}, nil
+	}
+
+	if err := s.validatePathWithinAllowedDir(folderPath); err != nil {
+		logger.Error("ExecutionHistoryService", runID, "回显文件夹路径安全验证失败: %v", err)
+		return &FileLocationResponse{Success: false, Message: "回显文件夹路径不合法"}, nil
+	}
+
+	if !dirExists(folderPath) {
+		return &FileLocationResponse{Success: false, Message: "回显文件夹不存在"}, nil
+	}
+
+	if err := s.getOSBridge().OpenFileLocation(folderPath); err != nil {
+		logger.Error("ExecutionHistoryService", runID, "打开回显文件夹失败: %v", err)
+		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("打开回显文件夹失败: %v", err)}, nil
+	}
+
+	return &FileLocationResponse{Success: true, Message: "已打开回显文件夹"}, nil
+}
+
+// resolveRunOutputFolder 根据 RunID 从数据库和约定存储路径解析本次运行的回显文件夹
+func (s *ExecutionHistoryService) resolveRunOutputFolder(runID string) (string, error) {
+	if s.repo == nil {
+		return "", fmt.Errorf("仓库未初始化")
+	}
+
+	ctx := context.Background()
+	run, err := s.repo.GetRun(ctx, runID)
+	if err != nil {
+		return "", fmt.Errorf("未找到运行记录: %v", err)
+	}
+
+	// 1. 优先从执行单元的日志路径解析（同一 run 的所有设备回显和报告均在同一目录下）
+	if units, err := s.repo.GetUnitsByRun(ctx, runID); err == nil {
+		for _, unit := range units {
+			candidates := []string{
+				unit.DetailLogPath,
+				unit.RawLogPath,
+				unit.SummaryLogPath,
+				unit.JournalLogPath,
+			}
+			for _, p := range candidates {
+				if strings.TrimSpace(p) == "" {
+					continue
+				}
+				dir := filepath.Dir(p)
+				if dirExists(dir) {
+					return dir, nil
+				}
+			}
+		}
+	}
+
+	// 2. 其次从产物索引（优先报告文件所在目录）解析
+	if artifacts, err := s.repo.GetArtifactsByRun(ctx, runID); err == nil {
+		for _, artifact := range artifacts {
+			if artifact.ArtifactType == FileTypeReport && strings.TrimSpace(artifact.FilePath) != "" {
+				dir := filepath.Dir(artifact.FilePath)
+				if dirExists(dir) {
+					return dir, nil
+				}
+			}
+		}
+		for _, artifact := range artifacts {
+			if strings.TrimSpace(artifact.FilePath) != "" {
+				dir := filepath.Dir(artifact.FilePath)
+				if dirExists(dir) {
+					return dir, nil
+				}
+			}
+		}
+	}
+
+	// 3. 按运行类型回退到专用采集输出目录
+	pm := config.GetPathManager()
+	var fallbackDir string
+	switch run.RunKind {
+	case "topology":
+		fallbackDir = filepath.Join(pm.TopologyRawDir, runID)
+	case "ceas":
+		fallbackDir = filepath.Join(pm.StorageRoot, "ceas", runID)
+	case "inspection":
+		fallbackDir = filepath.Join(pm.StorageRoot, "inspection", runID)
+	}
+	if dirExists(fallbackDir) {
+		return fallbackDir, nil
+	}
+
+	return "", fmt.Errorf("未找到本次运行的回显文件夹")
+}
+
 // ==================== 安全辅助方法 ====================
 
 // validatePathWithinAllowedDir 验证路径是否在允许的目录范围内
@@ -827,6 +943,7 @@ func (s *ExecutionHistoryService) validatePathWithinAllowedDir(filePath string) 
 		filepath.Join(pm.StorageRoot, "topology", "normalized"),
 		filepath.Join(pm.StorageRoot, "execution"),
 		filepath.Join(pm.StorageRoot, "ceas"),
+		filepath.Join(pm.StorageRoot, "inspection"),
 	}
 
 	for _, allowedDir := range allowedDirs {
