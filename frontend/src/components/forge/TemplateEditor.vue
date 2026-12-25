@@ -15,7 +15,7 @@ const updateValue = (event: Event) => {
 
 <template>
   <div
-    class="min-h-[300px] md:h-full md:min-h-[700px] glass-panel border border-border flex flex-col overflow-hidden"
+    class="flex min-h-[280px] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card md:h-full md:min-h-0"
   >
     <div class="card-header">
       <h2 class="card-header-title">

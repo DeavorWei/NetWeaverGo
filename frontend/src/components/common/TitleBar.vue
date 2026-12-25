@@ -1,64 +1,90 @@
 <template>
-  <div 
-    class="titlebar" 
+  <div
+    class="flex h-10 shrink-0 cursor-default select-none items-center justify-between border-b border-border bg-bg-secondary pl-3"
     :style="{ '--wails-draggable': isMaximized ? 'no-drag' : 'drag' }"
-    @dblclick="toggleMaximize" 
+    @dblclick="toggleMaximize"
     @mousedown="handleDragStart"
   >
-    <!-- 左侧：Logo 和标题 -->
-    <div class="titlebar-left">
-      <div class="titlebar-logo">
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <circle cx="12" cy="12" r="3" />
-          <path
-            d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12"
-          />
-        </svg>
+    <!-- 左侧：品牌与当前页面面包屑 -->
+    <div class="flex min-w-0 items-center gap-2.5">
+      <div class="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-white">
+        <Network class="size-3.5" aria-hidden="true" />
       </div>
-      <span class="titlebar-title">NetWeaverGo Control Center</span>
+      <span class="shrink-0 text-[13px] font-semibold tracking-tight text-text-primary">
+        NetWeaverGo
+      </span>
+      <template v-if="currentMeta">
+        <span class="h-3.5 w-px shrink-0 bg-border" aria-hidden="true" />
+        <nav aria-label="当前位置" class="flex min-w-0 items-center gap-1.5 text-xs">
+          <span class="hidden truncate text-text-muted sm:inline">{{ currentMeta.group }}</span>
+          <ChevronRight class="hidden size-3 shrink-0 text-text-muted/70 sm:inline" aria-hidden="true" />
+          <span class="truncate font-medium text-text-secondary">{{ currentMeta.label }}</span>
+        </nav>
+      </template>
     </div>
 
-    <!-- 右侧：窗口控制按钮 -->
-    <div class="titlebar-controls">
-      <button class="titlebar-btn" @click.stop="minimize" title="最小化">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M5 12h14" />
-        </svg>
+    <!-- 右侧：主题切换与窗口控制按钮 -->
+    <div class="titlebar-controls flex h-full shrink-0 items-stretch">
+      <button
+        type="button"
+        class="flex h-full w-10 items-center justify-center text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        :title="isDark ? '切换到浅色模式' : '切换到深色模式'"
+        :aria-label="isDark ? '切换到浅色模式' : '切换到深色模式'"
+        @click.stop="toggleTheme"
+      >
+        <Sun v-if="isDark" class="size-4" aria-hidden="true" />
+        <Moon v-else class="size-4" aria-hidden="true" />
       </button>
-      <button class="titlebar-btn" @click.stop="toggleMaximize" :title="isMaximized ? '还原' : '最大化'">
-        <svg v-if="isMaximized" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <rect x="5" y="9" width="10" height="10" rx="1" />
-          <path d="M9 9V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-4" />
-        </svg>
-        <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <rect x="4" y="4" width="16" height="16" rx="1" />
-        </svg>
+
+      <span class="my-2.5 w-px bg-border" aria-hidden="true" />
+
+      <button
+        type="button"
+        class="flex h-full w-[44px] items-center justify-center text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+        title="最小化"
+        aria-label="最小化"
+        @click.stop="minimize"
+      >
+        <Minus class="size-3.5" aria-hidden="true" />
       </button>
-      <button class="titlebar-btn titlebar-btn-close" @click.stop="close" title="关闭">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M18 6L6 18M6 6l12 12" />
-        </svg>
+      <button
+        type="button"
+        class="flex h-full w-[44px] items-center justify-center text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+        :title="isMaximized ? '还原' : '最大化'"
+        :aria-label="isMaximized ? '还原' : '最大化'"
+        @click.stop="toggleMaximize"
+      >
+        <Copy v-if="isMaximized" class="size-3 rotate-90" aria-hidden="true" />
+        <Square v-else class="size-3" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="flex h-full w-[44px] items-center justify-center text-text-secondary transition-colors hover:bg-window-close hover:text-white"
+        title="关闭"
+        aria-label="关闭"
+        @click.stop="close"
+      >
+        <X class="size-4" aria-hidden="true" />
       </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from "vue";
+import { computed, ref, onMounted, onUnmounted } from "vue";
+import { useRoute } from "vue-router";
 import { Window } from "@wailsio/runtime";
+import { ChevronRight, Copy, Minus, Moon, Network, Square, Sun, X } from "@lucide/vue";
+import { findNavMeta } from "@/config/navigation";
+import { useTheme } from "@/composables/useTheme";
 import logger from "@/utils/logger";
+
+const route = useRoute();
+const { isDark, toggleTheme } = useTheme();
+const currentMeta = computed(() => findNavMeta(route.name));
 
 const isMaximized = ref(false);
 
-// 保存窗口还原时的尺寸和位置
 interface WindowState {
   width: number;
   height: number;
@@ -69,11 +95,9 @@ interface WindowState {
 const normalWindowState = ref<WindowState | null>(null);
 let windowCheckInterval: ReturnType<typeof setInterval> | null = null;
 
-// 检查窗口是否已最大化
 onMounted(async () => {
   try {
     isMaximized.value = await Window.IsMaximised();
-    // 如果窗口不是最大化状态，保存当前窗口状态
     if (!isMaximized.value) {
       await saveWindowState();
     }
@@ -82,7 +106,6 @@ onMounted(async () => {
   }
 });
 
-// 保存当前窗口状态（尺寸和位置）
 async function saveWindowState() {
   try {
     const size = await Window.Size();
@@ -98,7 +121,6 @@ async function saveWindowState() {
   }
 }
 
-// 最小化窗口
 async function minimize() {
   try {
     await Window.Minimise();
@@ -107,14 +129,12 @@ async function minimize() {
   }
 }
 
-// 切换最大化状态
 async function toggleMaximize() {
   try {
     if (isMaximized.value) {
       await Window.UnMaximise();
       isMaximized.value = false;
     } else {
-      // 最大化前保存当前窗口状态
       await saveWindowState();
       await Window.Maximise();
       isMaximized.value = true;
@@ -124,7 +144,6 @@ async function toggleMaximize() {
   }
 }
 
-// 关闭窗口
 async function close() {
   try {
     await Window.Close();
@@ -133,66 +152,45 @@ async function close() {
   }
 }
 
-// 处理拖拽开始 - 实现从最大化状态拖拽时自动还原
 async function handleDragStart(event: MouseEvent) {
-  // 如果点击的是控制按钮区域，不处理
   if ((event.target as HTMLElement).closest(".titlebar-controls")) {
     return;
   }
 
   try {
     const maximised = await Window.IsMaximised();
-    
+
     if (maximised) {
-      // 阻止默认拖拽行为
       event.preventDefault();
-      
-      // 窗口处于最大化状态，需要还原
       isMaximized.value = false;
-      
-      // 先还原窗口
       await Window.UnMaximise();
-      
-      // 获取当前窗口尺寸
+
       const currentSize = await Window.Size();
       const windowWidth = currentSize.width;
       const windowHeight = currentSize.height;
-      
-      // 获取屏幕尺寸
       const screenWidth = window.screen.width;
-      
-      // 计算新的窗口位置，使窗口水平居中于鼠标
       const mouseX = event.screenX;
       const mouseY = event.screenY;
-      
+
       const newX = Math.max(0, Math.min(screenWidth - windowWidth, mouseX - windowWidth / 2));
-      const newY = Math.max(0, mouseY - 16); // 稍微偏移，让标题栏在鼠标下方
-      
-      // 设置窗口位置和大小
+      const newY = Math.max(0, mouseY - 16);
+
       await Window.SetSize(windowWidth, windowHeight);
       await Window.SetPosition(newX, newY);
-      
-      // 更新保存的状态
+
       normalWindowState.value = {
         width: windowWidth,
         height: windowHeight,
         x: newX,
         y: newY,
       };
-      
-      // 还原后，标题栏的 CSS 会自动变为可拖拽
-      // 由于我们已经处理了 mousedown，需要手动触发拖拽
-      // 使用 Restore 方法可以让系统继续处理拖拽
     }
-    // 如果不是最大化状态，CSS --wails-draggable: drag 会自动处理拖拽
   } catch (e) {
     logger.warn(`Failed to handle drag start: ${e}`, "TitleBar");
   }
 }
 
-// 监听窗口状态变化（用户通过其他方式还原窗口）
 onMounted(() => {
-  // 定期检查窗口状态
   windowCheckInterval = setInterval(async () => {
     try {
       const currentMaximized = await Window.IsMaximised();
@@ -216,52 +214,8 @@ onUnmounted(() => {
 });
 </script>
 
-<style scoped lang="postcss">
-@reference "../../styles/index.css";
-
-.titlebar {
-  @apply flex items-center justify-between h-8 pl-3;
-  @apply bg-bg-secondary border-b border-border-muted;
-  @apply select-none shrink-0 cursor-default;
-}
-
-.titlebar-left {
-  @apply flex items-center gap-2;
-}
-
-.titlebar-logo {
-  @apply flex items-center justify-center w-5 h-5 rounded;
-  @apply bg-accent text-white;
-}
-
-.titlebar-logo svg {
-  @apply w-3 h-3;
-}
-
-.titlebar-title {
-  @apply text-xs font-medium text-text-secondary tracking-wide;
-}
-
+<style scoped>
 .titlebar-controls {
-  @apply flex items-stretch h-full;
   --wails-draggable: no-drag;
-}
-
-.titlebar-btn {
-  @apply flex items-center justify-center w-[46px] h-full p-0;
-  @apply border-none bg-transparent text-text-secondary;
-  @apply cursor-pointer transition-colors duration-150;
-}
-
-.titlebar-btn svg {
-  @apply w-4 h-4;
-}
-
-.titlebar-btn:hover {
-  @apply bg-bg-hover text-text-primary;
-}
-
-.titlebar-btn-close:hover {
-  @apply bg-window-close text-white;
 }
 </style>

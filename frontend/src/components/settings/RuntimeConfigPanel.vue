@@ -850,7 +850,7 @@ onUnmounted(() => {
   @apply sticky bottom-0 z-[5] flex justify-end gap-3 p-3;
   @apply border border-border rounded-xl;
   background: color-mix(in srgb, var(--color-bg-primary) 84%, transparent);
-  @apply backdrop-blur-sm;
+  @apply border border-border rounded-xl bg-card shadow-card;
 }
 
 @media (max-width: 960px) {

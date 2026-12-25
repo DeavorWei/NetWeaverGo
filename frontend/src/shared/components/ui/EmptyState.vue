@@ -13,7 +13,9 @@ const props = withDefaults(defineProps<{
 
 <template>
   <div :class="cn('flex flex-col items-center justify-center gap-2 px-4 py-10 text-center', props.class)">
-    <component :is="icon ?? Inbox" class="mb-1 size-8 text-muted-foreground" aria-hidden="true" />
+    <div class="mb-1 flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+      <component :is="icon ?? Inbox" class="size-5" aria-hidden="true" />
+    </div>
     <h3 class="text-sm font-medium text-foreground">{{ title }}</h3>
     <p v-if="description" class="max-w-sm text-xs text-muted-foreground">{{ description }}</p>
     <div v-if="$slots.action" class="mt-2"><slot name="action" /></div>

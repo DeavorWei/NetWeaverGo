@@ -17,7 +17,7 @@ const emit = defineEmits<{
 
 <template>
   <div
-    class="min-h-[400px] md:h-full md:min-h-[700px] glass-panel border border-border relative flex flex-col overflow-hidden"
+    class="relative flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card md:h-full md:min-h-0"
   >
     <div class="card-header">
       <h2 class="card-header-title shrink-0">
@@ -178,7 +178,7 @@ const emit = defineEmits<{
         <div
           v-for="(block, idx) in outputBlocks"
           :key="idx"
-          class="p-4 mb-4 bg-bg-tertiary/60 backdrop-blur-sm border border-border rounded-xl font-mono text-sm whitespace-pre-wrap text-text-primary shadow-sm transition-all hover:shadow-md"
+          class="mb-3 whitespace-pre-wrap rounded-lg border border-border bg-muted/50 p-3.5 font-mono text-xs text-foreground"
         >
           {{ block }}
         </div>

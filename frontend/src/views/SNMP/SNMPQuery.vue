@@ -10,7 +10,7 @@
  * 刻意不提供周期性轮询与 Trap 值守能力。
  */
 import { computed, onMounted, ref } from "vue";
-import { Button, Input, Textarea, Select, Checkbox, Tabs, Dialog, ConfirmDialog } from "@/shared/components/ui";
+import { Button, Input, Textarea, Select, Checkbox, Tabs, Dialog, ConfirmDialog, PageHeader } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import { getLogger } from "@/utils/logger";
 import { SNMPQueryAPI } from "@/services/snmpApi";
@@ -270,20 +270,13 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="h-full w-full flex flex-col relative bg-transparent">
-    <!-- 标题栏 -->
-    <div class="w-full flex items-center justify-between mb-4 shrink-0">
-      <div>
-        <h1 class="text-xl font-bold text-text-primary">SNMP 查询</h1>
-        <p class="text-xs text-text-muted mt-1">
-          交付现场的设备上线确认与资产信息采集，支持 v1 / v2c / v3
-        </p>
-      </div>
-    </div>
+  <div class="animate-slide-in flex h-full w-full flex-col gap-4">
+    <PageHeader title="SNMP 查询" description="交付现场的设备上线确认与资产信息采集，支持 v1 / v2c / v3" />
 
     <div class="snmp-tabs flex-1 min-h-0 flex flex-col">
       <Tabs
         v-model="activeTab"
+        variant="underline"
         :tabs="[
           { label: '设备查询', value: 'query' },
           { label: '批量上线确认', value: 'batch' },
@@ -294,7 +287,7 @@ onMounted(async () => {
       <!-- ==================== 单台设备查询 ==================== -->
       <div v-show="activeTab === 'query'" class="flex-1 min-h-0">
         <div class="flex flex-col gap-4 h-full">
-          <section class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4">
+          <section class="bg-card border border-border rounded-xl shadow-card p-4">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label class="block text-xs text-text-secondary mb-1">目标地址</label>
@@ -432,7 +425,7 @@ onMounted(async () => {
 
           <!-- 查询结果 -->
           <section
-            class="flex-1 min-h-0 bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md overflow-hidden flex flex-col"
+            class="flex-1 min-h-0 bg-card border border-border rounded-xl shadow-card overflow-hidden flex flex-col"
           >
             <div class="px-4 py-2 border-b border-border">
               <h2 class="text-sm font-semibold text-text-primary">
@@ -477,7 +470,7 @@ onMounted(async () => {
       <!-- ==================== 批量上线确认 ==================== -->
       <div v-show="activeTab === 'batch'" class="flex-1 min-h-0">
         <div class="flex flex-col gap-4 h-full">
-          <section class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4">
+          <section class="bg-card border border-border rounded-xl shadow-card p-4">
             <label class="block text-xs text-text-secondary mb-1">
               目标地址列表（换行 / 逗号 / 空格分隔，共 {{ batchAddressList.length }} 个）
             </label>
@@ -554,7 +547,7 @@ onMounted(async () => {
           </section>
 
           <section
-            class="flex-1 min-h-0 bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md overflow-hidden flex flex-col"
+            class="flex-1 min-h-0 bg-card border border-border rounded-xl shadow-card overflow-hidden flex flex-col"
           >
             <div class="flex-1 overflow-auto scrollbar-custom">
               <table v-if="batchResults.length > 0" class="w-full text-sm">
@@ -606,7 +599,7 @@ onMounted(async () => {
 
       <!-- ==================== 凭据管理 ==================== -->
       <div v-show="activeTab === 'credential'" class="flex-1 min-h-0 overflow-auto">
-        <section class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4">
+        <section class="bg-card border border-border rounded-xl shadow-card p-4">
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-sm font-semibold text-text-primary">SNMP 查询凭据</h2>
             <button

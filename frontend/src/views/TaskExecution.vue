@@ -1,13 +1,10 @@
 <template>
-  <div class="animate-slide-in space-y-5 h-full flex flex-col">
-    <!-- 标题栏 -->
-    <div class="flex items-center justify-between flex-shrink-0">
-      <div class="flex items-center gap-4">
-        <p class="text-sm text-text-muted">管理和执行已创建的任务绑定组合</p>
-      </div>
-
-      <!-- 操作按钮区域 -->
-      <div class="flex gap-3">
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="任务执行"
+      description="管理和调度已创建的任务组合，实时监控执行进度与日志"
+    >
+      <template #actions>
         <Button
           v-if="executionView.active && isRunning"
           variant="destructive"
@@ -16,19 +13,18 @@
           停止任务
         </Button>
         <Button
-          variant="outline"
+          variant="default"
           @click="goToTaskCreate"
         >
-          <Plus class="size-4" />
+          <Plus class="size-4" aria-hidden="true" />
           创建新任务
         </Button>
-        <!-- 执行详情视图时显示返回按钮，否则显示刷新按钮 -->
         <Button
           v-if="shouldShowExecutionView"
           variant="outline"
           @click="closeExecutionView"
         >
-          <ArrowLeft class="size-4" />
+          <ArrowLeft class="size-4" aria-hidden="true" />
           返回任务列表
         </Button>
         <Button
@@ -36,45 +32,52 @@
           variant="outline"
           @click="refreshTaskList"
         >
-          <RefreshCw class="size-4" />
+          <RefreshCw class="size-4" aria-hidden="true" />
           刷新
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- ==================== 任务执行内容 ==================== -->
-    <div class="flex-1 min-h-0 flex flex-col gap-4">
+    <div class="flex min-h-0 flex-1 flex-col gap-4">
       <!-- 搜索和筛选 -->
-      <div class="flex items-center gap-4 flex-shrink-0">
-        <div class="relative w-64">
-          <Search class="pointer-events-none absolute left-2.5 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            :model-value="searchQuery"
-            placeholder="搜索任务..."
-            clearable
-            class="pl-8"
-            @update:model-value="searchQuery = String($event)"
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="w-64">
+            <Input
+              :model-value="searchQuery"
+              placeholder="搜索任务..."
+              clearable
+              @update:model-value="searchQuery = String($event)"
+            >
+              <template #prefix>
+                <Search class="size-3.5" aria-hidden="true" />
+              </template>
+            </Input>
+          </div>
+          <Select
+            :model-value="filterStatus"
+            :options="statusFilterOptions"
+            placeholder="全部状态"
+            class="w-32"
+            @update:model-value="filterStatus = String($event)"
+          />
+          <Select
+            :model-value="filterMode"
+            :options="modeFilterOptions"
+            placeholder="全部模式"
+            class="w-44"
+            @update:model-value="filterMode = String($event)"
           />
         </div>
-        <Select
-          :model-value="filterStatus"
-          :options="statusFilterOptions"
-          placeholder="全部状态"
-          class="w-36"
-          @update:model-value="filterStatus = String($event)"
-        />
-        <Select
-          :model-value="filterMode"
-          :options="modeFilterOptions"
-          placeholder="全部模式"
-          class="w-52"
-          @update:model-value="filterMode = String($event)"
-        />
-      </div>
-
-      <div class="flex items-center justify-between gap-3 flex-shrink-0 px-3 py-2 rounded-lg border border-border bg-bg-card/70 text-xs text-text-muted">
-        <span>状态：tasks={{ tasks.length }} / filtered={{ filteredTasks.length }} / active={{ shouldShowExecutionView ? "true" : "false" }} / running={{ isRunning ? "true" : "false" }} / awaiting={{ awaitingSnapshot ? "true" : "false" }}</span>
-        <span class="font-mono">run={{ executionView.runId || taskexecStore.currentRunId || "-" }}</span>
+        <div class="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+          <span v-if="!shouldShowExecutionView">
+            共 <strong class="font-medium text-foreground">{{ filteredTasks.length }}</strong> 个任务
+          </span>
+          <span v-else-if="executionView.runId || taskexecStore.currentRunId" class="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-text-secondary">
+            Run: {{ executionView.runId || taskexecStore.currentRunId }}
+          </span>
+        </div>
       </div>
 
       <!-- 执行视图（正在运行时显示） -->
@@ -205,14 +208,14 @@
                 </Button>
               </div>
 
-              <div class="grid grid-cols-3 gap-4">
+              <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                 <div
                   v-for="unit in visibleUnits"
                   :key="unit.targetKey"
-                  class="bg-bg-card border rounded-xl overflow-hidden shadow-card transition-all duration-300"
+                  class="overflow-hidden rounded-xl border bg-card shadow-card transition-colors"
                   :class="statusBorder(unit.status)"
                 >
-                  <div class="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-panel">
+                  <div class="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-2.5">
                     <span class="font-mono text-sm font-semibold">{{ unit.targetKey }}</span>
                     <span class="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border" :class="statusBadge(unit.status)">
                       <span class="w-1.5 h-1.5 rounded-full" :class="statusDot(unit.status)"></span>
@@ -261,58 +264,58 @@
             title="暂无任务"
             description="请前往「任务创建」页面创建"
           />
-          <div v-else class="grid grid-cols-2 gap-4">
+          <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card
               v-for="task in filteredTasks"
               :key="task.id"
               :padded="false"
-              class="overflow-hidden rounded-xl transition-shadow hover:shadow-md group/card"
+              class="group/card overflow-hidden transition-colors hover:border-text-muted/40"
             >
               <!-- 卡片头部 -->
-              <div class="flex items-start justify-between px-4 py-3 border-b border-border bg-bg-panel">
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2">
-                    <h3 class="text-sm font-semibold truncate">{{ task.name }}</h3>
+              <div class="flex items-start justify-between border-b border-border/80 px-4 py-3">
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="truncate text-sm font-semibold text-foreground">{{ task.name }}</h3>
                     <Badge size="sm" :variant="isTopologyTask(task) ? 'info' : 'secondary'">{{ isTopologyTask(task) ? "拓扑采集" : "普通任务" }}</Badge>
                     <Badge size="sm" :variant="task.mode === 'group' ? 'success' : 'warning'">{{ task.mode === "group" ? "模式A" : "模式B" }}</Badge>
                     <span
-                      class="flex-shrink-0 flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border font-medium"
+                      class="flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
                       :class="taskStatusBadge(task.latestRunStatus || task.status)"
                     >
-                      <span class="w-1.5 h-1.5 rounded-full" :class="taskStatusDot(task.latestRunStatus || task.status)"></span>
+                      <span class="size-1.5 rounded-full" :class="taskStatusDot(task.latestRunStatus || task.status)"></span>
                       {{ taskStatusLabel(task.latestRunStatus || task.status) }}
                     </span>
                   </div>
-                  <p class="text-xs text-text-muted line-clamp-1 mt-1">{{ task.description || "暂无描述" }}</p>
+                  <p class="mt-1 line-clamp-1 text-xs text-muted-foreground">{{ task.description || "暂无描述" }}</p>
                 </div>
                 <!-- 操作按钮 -->
-                <div class="flex items-center gap-1 ml-2">
+                <div class="ml-2 flex shrink-0 items-center gap-0.5">
                   <Tooltip content="查看详情">
-                    <Button variant="outline" size="icon" class="size-7 rounded-full" aria-label="查看详情" @click="openTaskDetail(task)">
+                    <Button variant="ghost" size="icon" class="size-7 text-text-secondary hover:text-foreground" aria-label="查看详情" @click="openTaskDetail(task)">
                       <FileText class="size-3.5" />
                     </Button>
                   </Tooltip>
                   <Tooltip :content="!task.canEdit ? '任务存在活跃运行，不可编辑' : isTopologyTask(task) ? '编辑拓扑任务（支持字段级覆盖）' : '编辑任务'">
                     <span class="inline-flex">
-                      <Button variant="outline" size="icon" class="size-7 rounded-full" aria-label="编辑任务" :disabled="!task.canEdit" @click="openTaskEdit(task)">
+                      <Button variant="ghost" size="icon" class="size-7 text-text-secondary hover:text-foreground" aria-label="编辑任务" :disabled="!task.canEdit" @click="openTaskEdit(task)">
                         <Pencil class="size-3.5" />
                       </Button>
                     </span>
                   </Tooltip>
                   <Tooltip content="查看执行历史">
-                    <Button variant="outline" size="icon" class="size-7 rounded-full" aria-label="查看执行历史" @click="showExecutionHistory(task)">
+                    <Button variant="ghost" size="icon" class="size-7 text-text-secondary hover:text-foreground" aria-label="查看执行历史" @click="showExecutionHistory(task)">
                       <ArrowUpRight class="size-3.5" />
                     </Button>
                   </Tooltip>
                   <Tooltip content="执行">
                     <span class="inline-flex">
-                      <Button variant="outline" size="icon" class="size-7 rounded-full border-primary/40 text-primary hover:bg-primary/10 hover:text-primary" aria-label="执行任务" :disabled="isRunning || awaitingSnapshot" @click="executeTask(task)">
+                      <Button variant="ghost" size="icon" class="size-7 bg-accent-bg text-accent hover:bg-accent/20 hover:text-accent" aria-label="执行任务" :disabled="isRunning || awaitingSnapshot" @click="executeTask(task)">
                         <Play class="size-3.5" />
                       </Button>
                     </span>
                   </Tooltip>
                   <Tooltip content="删除">
-                    <Button variant="outline" size="icon" class="size-7 rounded-full border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label="删除任务" @click="confirmDelete(task)">
+                    <Button variant="ghost" size="icon" class="size-7 text-text-secondary hover:bg-error-bg hover:text-destructive" aria-label="删除任务" @click="confirmDelete(task)">
                       <Trash2 class="size-3.5" />
                     </Button>
                   </Tooltip>
@@ -520,6 +523,7 @@ import {
   Input,
   Select,
   Tooltip,
+  PageHeader,
 } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import {

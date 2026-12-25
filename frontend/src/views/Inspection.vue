@@ -1,22 +1,14 @@
 <template>
-  <div class="h-full flex flex-col space-y-4 animate-slide-in">
-    <!-- 顶部标题栏与全局动作 -->
-    <div class="flex items-center justify-between bg-bg-panel border border-border px-6 py-4 rounded-xl shadow-card">
-      <div>
-        <div class="flex items-center gap-3">
-          <h1 class="text-xl font-bold text-text-primary tracking-tight">自动化设备巡检与合流工作台</h1>
-          <Badge variant="info" size="sm" class="font-mono">P4 Complete</Badge>
-        </div>
-        <p class="text-xs text-text-muted mt-1">
-          指标采集与外置阈值判定 · 前置项优先编排 · 专家处置指导 · 统一交付合流矩阵
-        </p>
-      </div>
-      <div class="flex items-center gap-3">
-        <!-- 运行实例切换 -->
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="设备巡检"
+      description="自动化指标采集、阈值判定与处置建议"
+    >
+      <template #actions>
         <Select
           :model-value="selectedRunID"
           placeholder="选择巡检执行记录"
-          class="w-[260px]"
+          class="w-[240px]"
           :options="runOptions"
           @update:model-value="handleRunSelect"
         />
@@ -27,18 +19,18 @@
         </Button>
 
         <details class="relative" @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false">
-          <summary class="list-none cursor-pointer inline-flex h-8 items-center gap-2 rounded-md border border-border bg-bg-panel px-3 text-sm font-medium text-text-primary hover:bg-bg-hover focus-visible:outline focus-visible:outline-accent">
+          <summary class="list-none cursor-pointer inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
             <Download class="size-4" aria-hidden="true" />
-            导出报告 <ChevronDown class="size-4" aria-hidden="true" />
+            导出报告 <ChevronDown class="size-3.5 text-muted-foreground" aria-hidden="true" />
           </summary>
           <div
-            class="absolute right-0 top-full z-30 mt-2 min-w-max rounded-lg border border-border bg-bg-panel p-1 shadow-card"
+            class="absolute right-0 top-full z-30 mt-1.5 min-w-max rounded-xl border border-border bg-popover p-1 shadow-lg"
             @click="($event.currentTarget as HTMLElement).closest('details')?.removeAttribute('open')"
           >
-            <button type="button" class="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover" @click="handleExportCommand('csv:zh')">导出为 CSV（中文，含 UTF-8 BOM）</button>
-            <button type="button" class="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover" @click="handleExportCommand('csv:en')">Export as CSV (English)</button>
-            <button type="button" class="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover" @click="handleExportCommand('json:zh')">导出为 JSON（中文结构化数据）</button>
-            <button type="button" class="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover" @click="handleExportCommand('json:en')">Export as JSON (English)</button>
+            <button type="button" class="block w-full rounded-lg px-3 py-1.5 text-left text-[13px] text-foreground hover:bg-bg-hover" @click="handleExportCommand('csv:zh')">导出为 CSV（中文，含 UTF-8 BOM）</button>
+            <button type="button" class="block w-full rounded-lg px-3 py-1.5 text-left text-[13px] text-foreground hover:bg-bg-hover" @click="handleExportCommand('csv:en')">Export as CSV (English)</button>
+            <button type="button" class="block w-full rounded-lg px-3 py-1.5 text-left text-[13px] text-foreground hover:bg-bg-hover" @click="handleExportCommand('json:zh')">导出为 JSON（中文结构化数据）</button>
+            <button type="button" class="block w-full rounded-lg px-3 py-1.5 text-left text-[13px] text-foreground hover:bg-bg-hover" @click="handleExportCommand('json:en')">Export as JSON (English)</button>
           </div>
         </details>
 
@@ -46,71 +38,79 @@
           <RefreshCw v-if="!loading" class="size-4" aria-hidden="true" />
           刷新
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 顶部指标统计看板 -->
-    <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
-      <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-text-muted">总巡检设备</div>
-        <div class="text-lg font-bold font-mono text-text-primary mt-1">{{ summary.totalDevices }}</div>
+    <div class="grid shrink-0 grid-cols-2 gap-2.5 md:grid-cols-4 lg:grid-cols-8">
+      <div class="rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-card">
+        <div class="text-[11px] text-muted-foreground">总巡检设备</div>
+        <div class="mt-1 font-mono text-lg font-semibold text-foreground tabular-nums">{{ summary.totalDevices }}</div>
       </div>
-      <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-success">正常设备</div>
-        <div class="text-lg font-bold font-mono text-success mt-1">{{ summary.passDevices }}</div>
+      <div class="rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-card">
+        <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <span class="size-1.5 rounded-full bg-success" aria-hidden="true" />正常设备
+        </div>
+        <div class="mt-1 font-mono text-lg font-semibold text-success tabular-nums">{{ summary.passDevices }}</div>
       </div>
-      <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-warning">告警设备</div>
-        <div class="text-lg font-bold font-mono text-warning mt-1">{{ summary.warnDevices }}</div>
+      <div class="rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-card">
+        <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />告警设备
+        </div>
+        <div class="mt-1 font-mono text-lg font-semibold text-warning tabular-nums">{{ summary.warnDevices }}</div>
       </div>
-      <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-destructive">异常设备</div>
-        <div class="text-lg font-bold font-mono text-destructive mt-1">{{ summary.failDevices + summary.exceptDevices }}</div>
+      <div class="rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-card">
+        <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <span class="size-1.5 rounded-full bg-destructive" aria-hidden="true" />异常设备
+        </div>
+        <div class="mt-1 font-mono text-lg font-semibold text-destructive tabular-nums">{{ summary.failDevices + summary.exceptDevices }}</div>
       </div>
-      <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-text-muted">总检查项</div>
-        <div class="text-lg font-bold font-mono text-text-primary mt-1">{{ summary.totalItems }}</div>
+      <div class="rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-card">
+        <div class="text-[11px] text-muted-foreground">总检查项</div>
+        <div class="mt-1 font-mono text-lg font-semibold text-foreground tabular-nums">{{ summary.totalItems }}</div>
       </div>
-      <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-destructive">Blocker (致命)</div>
-        <div class="text-lg font-bold font-mono text-destructive mt-1">{{ summary.blockerCount }}</div>
+      <div class="rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-card">
+        <div class="text-[11px] text-muted-foreground">Blocker (致命)</div>
+        <div class="mt-1 font-mono text-lg font-semibold text-destructive tabular-nums">{{ summary.blockerCount }}</div>
       </div>
-      <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-orange-500">Major (严重)</div>
-        <div class="text-lg font-bold font-mono text-orange-500 mt-1">{{ summary.majorCount }}</div>
+      <div class="rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-card">
+        <div class="text-[11px] text-muted-foreground">Major (严重)</div>
+        <div class="mt-1 font-mono text-lg font-semibold text-orange-500 tabular-nums">{{ summary.majorCount }}</div>
       </div>
-      <div class="bg-bg-panel border border-border rounded-lg p-3 shadow-sm">
-        <div class="text-[11px] text-warning">Minor (一般)</div>
-        <div class="text-lg font-bold font-mono text-warning mt-1">{{ summary.minorCount }}</div>
+      <div class="rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-card">
+        <div class="text-[11px] text-muted-foreground">Minor (一般)</div>
+        <div class="mt-1 font-mono text-lg font-semibold text-warning tabular-nums">{{ summary.minorCount }}</div>
       </div>
     </div>
 
     <!-- 核心标签页区域 -->
-    <div class="flex-1 min-h-0 bg-bg-panel border border-border rounded-xl shadow-card flex flex-col overflow-hidden">
-      <div class="h-full flex flex-col min-h-0">
-        <div class="flex shrink-0 items-center gap-2 px-6 py-3 border-b border-border" role="tablist" aria-label="巡检工作区">
-          <Button
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card">
+      <div class="flex h-full min-h-0 flex-col">
+        <div class="flex shrink-0 items-center gap-5 border-b border-border px-5" role="tablist" aria-label="巡检工作区">
+          <button
             id="inspection-matrix-tab"
+            type="button"
             role="tab"
             :aria-selected="activeTab === 'matrix'"
             aria-controls="inspection-matrix-panel"
-            :variant="activeTab === 'matrix' ? 'default' : 'ghost'"
-            size="sm"
+            class="-mb-px border-b-2 px-0.5 py-2.5 text-[13px] font-medium transition-colors"
+            :class="activeTab === 'matrix' ? 'border-accent text-foreground' : 'border-transparent text-text-secondary hover:text-foreground'"
             @click="switchTab('matrix')"
           >
             巡检报告与明细矩阵
-          </Button>
-          <Button
+          </button>
+          <button
             id="inspection-templates-tab"
+            type="button"
             role="tab"
             :aria-selected="activeTab === 'templates'"
             aria-controls="inspection-templates-panel"
-            :variant="activeTab === 'templates' ? 'default' : 'ghost'"
-            size="sm"
+            class="-mb-px border-b-2 px-0.5 py-2.5 text-[13px] font-medium transition-colors"
+            :class="activeTab === 'templates' ? 'border-accent text-foreground' : 'border-transparent text-text-secondary hover:text-foreground'"
             @click="switchTab('templates')"
           >
             巡检模板与规则库
-          </Button>
+          </button>
         </div>
 
         <!-- 标签页 1: 巡检结果与矩阵 -->
@@ -179,7 +179,7 @@
             <div class="relative flex-1 min-h-0 overflow-auto border border-border rounded-lg scrollbar-custom">
               <div
                 v-if="loading"
-                class="absolute inset-0 z-20 flex items-center justify-center bg-background/70 backdrop-blur-[1px]"
+                class="absolute inset-0 z-20 flex items-center justify-center bg-card/80"
               >
                 <div class="flex items-center gap-2 text-xs text-text-muted">
                   <Loader2 class="size-4 animate-spin text-accent" aria-hidden="true" />
@@ -379,7 +379,7 @@
                 <div class="relative flex-1 min-h-0 overflow-auto border border-border rounded-lg scrollbar-custom">
                   <div
                     v-if="itemsLoading"
-                    class="absolute inset-0 z-20 flex items-center justify-center bg-background/70 backdrop-blur-[1px]"
+                    class="absolute inset-0 z-20 flex items-center justify-center bg-card/80"
                   >
                     <div class="flex items-center gap-2 text-xs text-text-muted">
                       <Loader2 class="size-4 animate-spin text-accent" aria-hidden="true" />
@@ -873,6 +873,7 @@ import {
   Select,
   Switch,
   Textarea,
+  PageHeader,
 } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
 import { InspectionTemplate, InspectionItem } from '@/bindings/github.com/NetWeaverGo/core/internal/models/models'

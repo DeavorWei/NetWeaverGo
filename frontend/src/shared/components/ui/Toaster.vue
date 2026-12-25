@@ -24,8 +24,8 @@ async function copyTrace(id: number, traceId: string): Promise<void> {
 
 <template>
   <Teleport to="body">
-    <section aria-label="通知" tabindex="-1" class="pointer-events-none fixed right-4 top-4 z-100 flex max-h-[calc(100vh-2rem)] w-88 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto">
-      <div v-for="item in items" :key="item.id" :role="item.type === 'error' ? 'alert' : 'status'" aria-atomic="true" class="pointer-events-auto flex items-start gap-2 rounded-md border border-border bg-popover p-3 text-sm text-popover-foreground shadow-md">
+    <section aria-label="通知" tabindex="-1" class="pointer-events-none fixed right-4 top-12 z-100 flex max-h-[calc(100vh-3.5rem)] w-88 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto">
+      <div v-for="item in items" :key="item.id" :role="item.type === 'error' ? 'alert' : 'status'" aria-atomic="true" class="pointer-events-auto flex items-start gap-2 rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-lg">
         <component :is="icons[item.type]" :class="cn('mt-0.5 size-4 shrink-0', colors[item.type])" aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="whitespace-pre-wrap break-words">{{ item.message }}</p>

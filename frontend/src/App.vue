@@ -6,53 +6,89 @@
 
     <div class="flex min-h-0 flex-1">
       <aside
-        class="flex shrink-0 flex-col overflow-hidden border-r border-border bg-bg-secondary transition-[width] duration-300 ease-in-out"
-        :class="collapsed ? 'w-[68px]' : 'w-[150px]'"
+        class="flex shrink-0 flex-col overflow-hidden border-r border-border bg-bg-secondary transition-[width] duration-200 ease-out"
+        :class="collapsed ? 'w-[56px]' : 'w-[216px]'"
       >
         <nav
           id="app-sidebar-navigation"
           aria-label="主导航"
-          class="scrollbar-custom min-h-0 flex-1 space-y-1 overflow-y-auto p-2"
+          class="scrollbar-custom min-h-0 flex-1 overflow-y-auto px-2 py-2"
         >
+          <div
+            v-for="(group, groupIdx) in NAV_GROUPS"
+            :key="group.id"
+            :class="groupIdx > 0 ? (collapsed ? 'mt-2 border-t border-border/80 pt-2' : 'mt-3') : ''"
+          >
+            <div
+              v-if="!collapsed"
+              class="px-2.5 pb-1 pt-0.5 text-[11px] font-medium tracking-wide text-text-muted"
+            >
+              {{ group.label }}
+            </div>
+            <div class="space-y-0.5">
+              <button
+                v-for="item in group.items"
+                :key="item.key"
+                type="button"
+                :aria-label="item.label"
+                :aria-current="activeKey === item.key ? 'page' : undefined"
+                :title="collapsed ? item.label : undefined"
+                class="flex h-8 w-full items-center rounded-lg text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
+                :class="[
+                  collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5',
+                  activeKey === item.key
+                    ? 'bg-accent-bg font-medium text-accent'
+                    : 'text-text-secondary hover:bg-bg-hover/70 hover:text-text-primary',
+                ]"
+                @click="handleNav(item.key)"
+              >
+                <component :is="item.icon" class="size-4 shrink-0" aria-hidden="true" />
+                <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
+              </button>
+            </div>
+          </div>
+        </nav>
+
+        <!-- 底部固定区：系统设置与折叠控制 -->
+        <div class="shrink-0 space-y-0.5 border-t border-border p-2">
           <button
-            v-for="item in menuItems"
+            v-for="item in SYSTEM_NAV_ITEMS"
             :key="item.key"
             type="button"
             :aria-label="item.label"
             :aria-current="activeKey === item.key ? 'page' : undefined"
             :title="collapsed ? item.label : undefined"
-            class="flex h-11 w-full items-center rounded-lg border text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            class="flex h-8 w-full items-center rounded-lg text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
             :class="[
-              collapsed ? 'justify-center px-0' : 'gap-3 px-3',
+              collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5',
               activeKey === item.key
-                ? 'border-accent/30 bg-accent-bg text-accent shadow-glow'
-                : 'border-transparent text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                ? 'bg-accent-bg font-medium text-accent'
+                : 'text-text-secondary hover:bg-bg-hover/70 hover:text-text-primary',
             ]"
             @click="handleNav(item.key)"
           >
-            <component :is="item.icon" class="size-5 shrink-0" aria-hidden="true" />
-            <span v-if="!collapsed" class="truncate font-medium">{{ item.label }}</span>
+            <component :is="item.icon" class="size-4 shrink-0" aria-hidden="true" />
+            <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
           </button>
-        </nav>
 
-        <button
-          type="button"
-          aria-controls="app-sidebar-navigation"
-          :aria-expanded="!collapsed"
-          :aria-label="collapsed ? '展开侧边栏' : '折叠侧边栏'"
-          :title="collapsed ? '展开侧边栏' : '折叠侧边栏'"
-          class="flex h-12 w-full shrink-0 items-center justify-center border-t border-border text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          @click="collapsed = !collapsed"
-        >
-          <ChevronsLeft
-            class="size-[18px] transition-transform duration-300"
-            :class="collapsed ? 'rotate-180' : ''"
-            aria-hidden="true"
-          />
-        </button>
+          <button
+            type="button"
+            aria-controls="app-sidebar-navigation"
+            :aria-expanded="!collapsed"
+            :aria-label="collapsed ? '展开侧边栏' : '折叠侧边栏'"
+            :title="collapsed ? '展开侧边栏' : '折叠侧边栏'"
+            class="flex h-8 w-full items-center rounded-lg text-[13px] text-text-muted transition-colors hover:bg-bg-hover/70 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
+            :class="collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'"
+            @click="collapsed = !collapsed"
+          >
+            <PanelLeftOpen v-if="collapsed" class="size-4 shrink-0" aria-hidden="true" />
+            <PanelLeftClose v-else class="size-4 shrink-0" aria-hidden="true" />
+            <span v-if="!collapsed" class="truncate">收起导航</span>
+          </button>
+        </div>
       </aside>
 
-      <main class="scrollbar-custom relative min-h-0 min-w-0 flex-1 overflow-auto bg-bg-primary p-6">
+      <main class="scrollbar-custom relative min-h-0 min-w-0 flex-1 overflow-auto bg-bg-primary p-5">
         <router-view v-slot="{ Component }">
           <Suspense>
             <template #default>
@@ -75,29 +111,11 @@
 <script setup lang="ts">
 import { ref, onMounted, watch, onUnmounted } from "vue";
 import { useRouter, useRoute } from "vue-router";
-import {
-  Activity,
-  BookOpen,
-  ChevronsLeft,
-  ClipboardCheck,
-  Cpu,
-  Crosshair,
-  FileDiff,
-  FolderOpen,
-  Globe,
-  LayoutTemplate,
-  Network,
-  Play,
-  Plus,
-  Search,
-  Server,
-  Settings,
-  Terminal,
-  Wrench,
-} from "@lucide/vue";
+import { PanelLeftClose, PanelLeftOpen } from "@lucide/vue";
 import TitleBar from "@/components/common/TitleBar.vue";
 import RouteLoading from "@/components/common/RouteLoading.vue";
 import { Toaster } from "@/shared/components/ui";
+import { NAV_GROUPS, SYSTEM_NAV_ITEMS } from "@/config/navigation";
 import { useTheme } from "@/composables/useTheme";
 import { useTaskexecStore } from "@/stores/taskexecStore";
 
@@ -110,26 +128,6 @@ useTheme();
 
 const collapsed = ref(false);
 const activeKey = ref("Devices");
-
-const menuItems = [
-  { key: "Devices", label: "设备资产", icon: Server },
-  { key: "HardwareInventory", label: "硬件清单", icon: Cpu },
-  { key: "Inspection", label: "设备巡检", icon: ClipboardCheck },
-  { key: "Commands", label: "命令管理", icon: Terminal },
-  { key: "ParseTemplates", label: "解析模板", icon: LayoutTemplate },
-  { key: "Tasks", label: "任务创建", icon: Plus },
-  { key: "TaskExecution", label: "任务执行", icon: Play },
-  { key: "Topology", label: "拓扑图谱", icon: Network },
-  { key: "PlanCompare", label: "规划比对", icon: FileDiff },
-  { key: "NetworkCalc", label: "子网计算", icon: Globe },
-  { key: "ConfigForge", label: "配置生成", icon: Wrench },
-  { key: "ProtocolRef", label: "端口速查", icon: BookOpen },
-  { key: "BatchPing", label: "批量 Ping", icon: Crosshair },
-  { key: "Tracert", label: "路径探测", icon: Activity },
-  { key: "FileServers", label: "文件服务器", icon: FolderOpen },
-  { key: "SNMPQuery", label: "SNMP 查询", icon: Search },
-  { key: "Settings", label: "系统设置", icon: Settings },
-];
 
 watch(
   () => route.name,

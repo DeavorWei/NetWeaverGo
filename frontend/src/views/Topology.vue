@@ -1,17 +1,14 @@
 <template>
-  <div class="space-y-5 animate-slide-in h-full flex flex-col">
-    <div class="flex items-center justify-between gap-3 flex-shrink-0">
-      <div>
-        <h2 class="text-lg font-semibold text-text-primary">拓扑视图</h2>
-        <p class="text-xs text-text-muted mt-1">
-          支持搜索、状态过滤、逻辑/物理视图切换，并可查看链路证据与设备详情。
-        </p>
-      </div>
-      <div class="flex items-center gap-2">
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="拓扑图谱"
+      description="搜索、过滤与切换逻辑/物理视图，查看链路证据与设备详情"
+    >
+      <template #actions>
         <Select
           v-model="selectedRunId"
           placeholder="选择拓扑运行"
-          class="w-[300px]"
+          class="w-[280px]"
           :options="[
             { label: '选择拓扑运行', value: '' },
             ...topologyRuns.map((run) => ({
@@ -21,33 +18,44 @@
           ]"
         />
         <Button
-          variant="secondary"
-          @click="refreshGraph"
+          variant="outline"
           :disabled="!selectedRunId || building"
+          @click="refreshGraph"
         >
-          <RefreshCw class="h-4 w-4" />
+          <RefreshCw class="size-4" aria-hidden="true" />
           刷新图谱
         </Button>
-        <Button variant="secondary" @click="showHistoryDrawer = true">
-          <Settings class="h-4 w-4" />
+        <Button variant="outline" @click="showHistoryDrawer = true">
+          <Settings class="size-4" aria-hidden="true" />
           历史管理
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 视图切换 -->
-    <div class="flex items-center gap-2 flex-shrink-0">
-      <div class="inline-flex gap-1" role="group" aria-label="拓扑视图">
-        <Button
-          :variant="viewType === 'graph' ? 'default' : 'secondary'"
+    <div class="flex shrink-0 items-center justify-between gap-3">
+      <div
+        class="inline-flex h-8 items-center gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5"
+        role="group"
+        aria-label="拓扑视图"
+      >
+        <button
+          type="button"
           :aria-pressed="viewType === 'graph'"
+          class="h-full rounded-md px-3 text-xs font-medium transition-colors"
+          :class="viewType === 'graph' ? 'bg-card text-foreground shadow-xs' : 'text-text-secondary hover:text-foreground'"
           @click="viewType = 'graph'"
-        >图形视图</Button>
-        <Button
-          :variant="viewType === 'table' ? 'default' : 'secondary'"
+        >图形视图</button>
+        <button
+          type="button"
           :aria-pressed="viewType === 'table'"
+          class="h-full rounded-md px-3 text-xs font-medium transition-colors"
+          :class="viewType === 'table' ? 'bg-card text-foreground shadow-xs' : 'text-text-secondary hover:text-foreground'"
           @click="viewType = 'table'"
-        >表格视图</Button>
+        >表格视图</button>
+      </div>
+      <div class="text-xs text-muted-foreground tabular-nums">
+        节点 <strong class="font-medium text-foreground">{{ graph.nodes.length }}</strong> · 链路 <strong class="font-medium text-foreground">{{ filteredEdges.length }}</strong>
       </div>
     </div>
 
@@ -357,7 +365,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { Download, Loader2, RefreshCw, Settings } from "@lucide/vue";
-import { Badge, Button, Card, Select } from "@/shared/components/ui";
+import { Badge, Button, Card, PageHeader, Select } from "@/shared/components/ui";
 import {
   TaskExecutionAPI,
   type ParsedResult,

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { Search } from '@lucide/vue'
+import { Badge, Input, PageHeader } from '@/shared/components/ui'
 
 interface PortItem {
   port: string | number
@@ -89,138 +91,132 @@ const switchTab = (tab: 'port' | 'protocol') => {
 </script>
 
 <template>
-  <div class="h-full w-full flex flex-col relative bg-transparent">
-    <!-- 主要内容区 -->
-    <div class="flex-1 flex flex-col min-h-0">
-      
-      <!-- 控制栏：搜索和 Tabs -->
-      <div class="flex flex-col md:flex-row justify-between items-center gap-4 mb-6">
-        <!-- Tabs -->
-        <div class="flex p-1 space-x-1 bg-bg-tertiary rounded-xl w-full md:w-auto">
-          <button
-            @click="switchTab('port')"
-            :class="[
-              'w-full md:w-32 py-2 text-sm font-medium rounded-lg transition-all duration-200',
-              currentTab === 'port' 
-                ? 'bg-bg-secondary text-accent shadow'
-                : 'text-text-muted hover:text-text-primary hover:bg-bg-hover'
-            ]"
-          >
-            常见端口
-          </button>
-          <button
-            @click="switchTab('protocol')"
-            :class="[
-              'w-full md:w-32 py-2 text-sm font-medium rounded-lg transition-all duration-200',
-              currentTab === 'protocol' 
-                ? 'bg-bg-secondary text-accent shadow'
-                : 'text-text-muted hover:text-text-primary hover:bg-bg-hover'
-            ]"
-          >
-            IP 协议号
-          </button>
-        </div>
+  <div class="animate-slide-in flex h-full w-full flex-col gap-4">
+    <PageHeader
+      title="端口速查"
+      description="常用 TCP/UDP 服务端口与 IP 协议号快速参考"
+    />
 
-        <!-- 全局搜索 -->
-        <div class="relative w-full md:w-72">
-          <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-            <svg class="h-5 w-5 text-text-muted" viewBox="0 0 20 20" fill="currentColor">
-              <path fill-rule="evenodd" d="M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z" clip-rule="evenodd" />
-            </svg>
-          </div>
-          <input
-            v-model="searchQuery"
-            type="text"
-            class="block w-full pl-10 pr-3 py-2 border border-border rounded-xl leading-5 bg-bg-secondary/60 placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent sm:text-sm transition-colors duration-200 text-text-primary"
-            placeholder="输入名称、端口或描述进行过滤..."
-          />
-        </div>
+    <!-- 控制栏：分段切换与搜索 -->
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
+      <div
+        class="inline-flex h-8 items-center gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5"
+        role="group"
+        aria-label="速查分类"
+      >
+        <button
+          type="button"
+          :aria-pressed="currentTab === 'port'"
+          class="h-full rounded-md px-3 text-xs font-medium transition-colors"
+          :class="currentTab === 'port' ? 'bg-card text-foreground shadow-xs' : 'text-text-secondary hover:text-foreground'"
+          @click="switchTab('port')"
+        >
+          常见端口
+        </button>
+        <button
+          type="button"
+          :aria-pressed="currentTab === 'protocol'"
+          class="h-full rounded-md px-3 text-xs font-medium transition-colors"
+          :class="currentTab === 'protocol' ? 'bg-card text-foreground shadow-xs' : 'text-text-secondary hover:text-foreground'"
+          @click="switchTab('protocol')"
+        >
+          IP 协议号
+        </button>
       </div>
 
-      <!-- 常见端口表格视图 -->
-      <div v-if="currentTab === 'port'" class="flex-1 overflow-auto scrollbar-custom rounded-xl border border-border bg-bg-secondary/30">
-        <table class="min-w-full divide-y divide-border">
-          <thead class="bg-bg-tertiary/80 sticky top-0">
-            <tr>
-              <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider w-24">端口</th>
-              <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider w-32">协议</th>
-              <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider w-32">名称</th>
-              <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">描述</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/50">
-            <template v-if="filteredPorts.length > 0">
-              <tr 
-                v-for="item in filteredPorts" 
-                :key="item.name + item.port"
-                class="hover:bg-bg-hover transition-colors"
-              >
-                <td class="px-6 py-4 whitespace-nowrap text-sm font-semibold text-text-primary">
-                  {{ item.port }}
-                </td>
-                <td class="px-6 py-4 whitespace-nowrap">
-                  <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-accent-bg text-accent border border-accent/30">
-                    {{ item.protocol }}
-                  </span>
-                </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-info">
-                  {{ item.name }}
-                </td>
-                <td class="px-6 py-4 text-sm text-text-secondary">
-                  {{ item.description }}
-                </td>
-              </tr>
-            </template>
-            <tr v-else>
-              <td colspan="4" class="px-6 py-12 text-center text-sm text-text-muted">
-                未找到匹配的端口信息
+      <div class="w-full sm:w-72">
+        <Input
+          v-model="searchQuery"
+          placeholder="输入名称、端口或描述进行过滤..."
+          clearable
+        >
+          <template #prefix>
+            <Search class="size-3.5" aria-hidden="true" />
+          </template>
+        </Input>
+      </div>
+    </div>
+
+    <!-- 常见端口表格视图 -->
+    <div v-if="currentTab === 'port'" class="scrollbar-custom min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card shadow-card">
+      <table class="min-w-full border-collapse text-left text-[13px]">
+        <thead class="sticky top-0 bg-muted text-xs font-medium text-text-secondary">
+          <tr class="border-b border-border">
+            <th scope="col" class="w-28 px-5 py-2.5">端口</th>
+            <th scope="col" class="w-32 px-5 py-2.5">协议</th>
+            <th scope="col" class="w-36 px-5 py-2.5">名称</th>
+            <th scope="col" class="px-5 py-2.5">描述</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-border/70">
+          <template v-if="filteredPorts.length > 0">
+            <tr
+              v-for="item in filteredPorts"
+              :key="item.name + item.port"
+              class="transition-colors hover:bg-bg-hover/40"
+            >
+              <td class="whitespace-nowrap px-5 py-2.5 font-mono font-semibold text-foreground tabular-nums">
+                {{ item.port }}
+              </td>
+              <td class="whitespace-nowrap px-5 py-2.5">
+                <Badge variant="info" size="sm" class="font-mono">{{ item.protocol }}</Badge>
+              </td>
+              <td class="whitespace-nowrap px-5 py-2.5 font-medium text-foreground">
+                {{ item.name }}
+              </td>
+              <td class="px-5 py-2.5 text-text-secondary">
+                {{ item.description }}
               </td>
             </tr>
-          </tbody>
-        </table>
-      </div>
+          </template>
+          <tr v-else>
+            <td colspan="4" class="px-5 py-12 text-center text-sm text-muted-foreground">
+              未找到匹配的端口信息
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
-      <!-- IP协议号表格视图 -->
-      <div v-if="currentTab === 'protocol'" class="flex-1 overflow-auto scrollbar-custom rounded-xl border border-border bg-bg-secondary/30">
-        <table class="min-w-full divide-y divide-border">
-          <thead class="bg-bg-tertiary/80 sticky top-0">
-            <tr>
-              <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider w-24">协议号</th>
-              <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider w-28">十六进制</th>
-              <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider w-32">名称</th>
-              <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">描述</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/50">
-            <template v-if="filteredProtocols.length > 0">
-              <tr 
-                v-for="item in filteredProtocols" 
-                :key="item.name + item.number"
-                class="hover:bg-bg-hover transition-colors"
-              >
-                <td class="px-6 py-4 whitespace-nowrap text-sm font-semibold text-text-primary">
-                  {{ item.number }}
-                </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-text-muted font-mono">
-                  0x{{ item.hex }}
-                </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-success">
-                  {{ item.name }}
-                </td>
-                <td class="px-6 py-4 text-sm text-text-secondary">
-                  {{ item.description }}
-                </td>
-              </tr>
-            </template>
-            <tr v-else>
-              <td colspan="4" class="px-6 py-12 text-center text-sm text-text-muted">
-                未找到匹配的协议信息
+    <!-- IP协议号表格视图 -->
+    <div v-if="currentTab === 'protocol'" class="scrollbar-custom min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card shadow-card">
+      <table class="min-w-full border-collapse text-left text-[13px]">
+        <thead class="sticky top-0 bg-muted text-xs font-medium text-text-secondary">
+          <tr class="border-b border-border">
+            <th scope="col" class="w-28 px-5 py-2.5">协议号</th>
+            <th scope="col" class="w-28 px-5 py-2.5">十六进制</th>
+            <th scope="col" class="w-36 px-5 py-2.5">名称</th>
+            <th scope="col" class="px-5 py-2.5">描述</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-border/70">
+          <template v-if="filteredProtocols.length > 0">
+            <tr
+              v-for="item in filteredProtocols"
+              :key="item.name + item.number"
+              class="transition-colors hover:bg-bg-hover/40"
+            >
+              <td class="whitespace-nowrap px-5 py-2.5 font-mono font-semibold text-foreground tabular-nums">
+                {{ item.number }}
+              </td>
+              <td class="whitespace-nowrap px-5 py-2.5 font-mono text-muted-foreground tabular-nums">
+                0x{{ item.hex }}
+              </td>
+              <td class="whitespace-nowrap px-5 py-2.5 font-medium text-foreground">
+                {{ item.name }}
+              </td>
+              <td class="px-5 py-2.5 text-text-secondary">
+                {{ item.description }}
               </td>
             </tr>
-          </tbody>
-        </table>
-      </div>
-
+          </template>
+          <tr v-else>
+            <td colspan="4" class="px-5 py-12 text-center text-sm text-muted-foreground">
+              未找到匹配的协议信息
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </div>
 </template>

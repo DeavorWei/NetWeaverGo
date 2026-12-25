@@ -1,37 +1,34 @@
 <template>
-  <div class="h-full flex flex-col p-6 space-y-4">
-    <!-- 顶部标题与操作栏 -->
-    <div class="flex items-center justify-between">
-      <div>
-        <h1 class="text-xl font-bold text-text-primary flex items-center gap-2">
-          <span>解析模板管理 (Parse Templates)</span>
-          <span class="text-xs px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20">P0 声明式规则树</span>
-        </h1>
-        <p class="text-xs text-text-muted mt-1">
-          管理与配置 CLI 原始回显的结构化提取模板。支持单正则 (regex)、多行聚合 (aggregate) 与二维规则树 (tree) 引擎。
-        </p>
-      </div>
-      <div class="flex items-center gap-3">
-        <div class="inline-flex gap-1" role="group" aria-label="选择厂商">
-          <Button
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="解析模板"
+      description="管理 CLI 回显结构化提取规则，支持单正则、多行聚合与二维规则树引擎"
+    >
+      <template #actions>
+        <div
+          class="inline-flex h-8 items-center gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5"
+          role="group"
+          aria-label="选择厂商"
+        >
+          <button
             v-for="vendor in [
-              { label: '华为 (Huawei)', value: 'huawei' },
-              { label: '新华三 (H3C)', value: 'h3c' },
-              { label: '思科 (Cisco)', value: 'cisco' },
+              { label: '华为', value: 'huawei' },
+              { label: '新华三', value: 'h3c' },
+              { label: '思科', value: 'cisco' },
             ]"
             :key="vendor.value"
-            :variant="selectedVendor === vendor.value ? 'default' : 'secondary'"
-            size="sm"
+            type="button"
             :aria-pressed="selectedVendor === vendor.value"
+            class="h-full rounded-md px-3 text-xs font-medium transition-colors"
+            :class="selectedVendor === vendor.value ? 'bg-card text-foreground shadow-xs' : 'text-text-secondary hover:text-foreground'"
             @click="selectedVendor = vendor.value; loadTemplates()"
-          >{{ vendor.label }}</Button>
+          >{{ vendor.label }}</button>
         </div>
-        <Button variant="default" size="sm" @click="openCreateDialog">
-          + 新增解析模板
+        <Button variant="default" @click="openCreateDialog">
+          新增解析模板
         </Button>
-      </div>
-    </div>
-
+      </template>
+    </PageHeader>
     <!-- 主工作区：左侧模板列表，右侧在线实时测试工作台 -->
     <div class="flex-1 grid grid-cols-12 gap-4 min-h-0">
       <!-- 模板列表（组件化，方案 §4.3.6） -->
@@ -256,7 +253,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { Button, Input, Textarea, Select, Switch, Dialog, ConfirmDialog } from '@/shared/components/ui';
+import { Button, Input, Textarea, Select, Switch, Dialog, ConfirmDialog, PageHeader } from '@/shared/components/ui';
 import { toast } from '@/shared/composables/useToast';
 import {
   ParseTemplateAPI,

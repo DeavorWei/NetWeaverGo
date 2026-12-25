@@ -1,55 +1,39 @@
 <template>
-  <div class="space-y-5 animate-slide-in h-full flex flex-col">
-    <!-- 顶部 Header 区域 -->
-    <div class="flex items-center justify-between gap-3 flex-shrink-0">
+  <div class="flex h-full flex-col gap-4">
+    <!-- 顶部嵌入工具条 -->
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-card">
       <div>
-        <h2 class="text-lg font-bold text-text-primary tracking-wide">拓扑命令配置中心</h2>
-        <p class="text-xs text-text-muted mt-1">
-          统一维护厂商默认采集命令，支持字段级编辑、启停控制和超时管理。
+        <h3 class="text-sm font-semibold text-foreground">拓扑命令配置</h3>
+        <p class="mt-0.5 text-xs text-muted-foreground">
+          统一维护厂商默认采集命令，支持字段级编辑、启停控制和超时管理
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <Button
-          variant="secondary"
-          :disabled="loadingConfig"
-          @click="refreshCurrentVendor"
-          class="!rounded-lg"
-        >
-          <RefreshCw class="w-4 h-4" />
+        <Button variant="outline" size="sm" :disabled="loadingConfig" @click="refreshCurrentVendor">
+          <RefreshCw class="size-3.5" aria-hidden="true" />
           刷新
         </Button>
-        <Button
-          variant="secondary"
-          :disabled="!selectedVendor || loadingConfig || resetting"
-          @click="resetVendor"
-          class="!rounded-lg text-warning"
-        >
+        <Button variant="outline" size="sm" :disabled="!selectedVendor || loadingConfig || resetting" class="text-warning" @click="resetVendor">
           {{ resetting ? "重置中..." : "重置为默认" }}
         </Button>
-        <Button
-          variant="default"
-          :disabled="!canSave"
-          @click="saveVendor"
-          class="!rounded-lg shadow-sm"
-        >
-          <Loader2 v-if="saving" class="w-4 h-4 animate-spin" />
+        <Button variant="default" size="sm" :disabled="!canSave" @click="saveVendor">
+          <Loader2 v-if="saving" class="size-3.5 animate-spin" aria-hidden="true" />
           保存配置
         </Button>
       </div>
     </div>
-
     <!-- 异常状态提示 -->
     <Alert
       v-if="invalidCount > 0"
       variant="destructive"
-      class="flex-shrink-0 !rounded-lg"
+      class="flex-shrink-0 "
       :title="`存在 ${invalidCount} 条无效配置（启用但命令为空，或超时时间小于等于 0），请修正后再保存。`"
     />
 
     <!-- 两栏主体区域 -->
     <div class="flex-1 flex flex-col md:flex-row gap-5 min-h-0">
       <!-- 左栏 Master: 厂商与字段导航列表 -->
-      <div class="w-full md:w-80 flex-shrink-0 flex flex-col h-full bg-bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
+      <div class="w-full md:w-80 flex-shrink-0 flex flex-col h-full bg-card border border-border rounded-xl overflow-hidden shadow-card">
         
         <!-- 厂商选择与统计看板 -->
         <div class="p-4 border-b border-border space-y-4 bg-bg-secondary/40">
@@ -121,7 +105,7 @@
               </span>
               <span 
                 class="w-2 h-2 rounded-full flex-shrink-0 transition-all"
-                :class="[item.enabled ? 'bg-success shadow-[0_0_5px_var(--color-success)]' : 'bg-text-muted/30']"
+                :class="[item.enabled ? 'bg-success' : 'bg-text-muted/30']"
                 :title="item.enabled ? '已启用' : '已停用'"
               ></span>
             </div>
@@ -136,14 +120,14 @@
               <Badge
                 v-if="item.required"
                 variant="warning"
-                class="!px-1.5 !h-4.5 !line-height-4.5 !rounded-md"
+                class="!px-1.5 !h-4.5 !line-height-4.5 "
               >
                 必填
               </Badge>
               <Badge
                 v-if="isRowDirty(item.fieldKey)"
                 variant="destructive"
-                class="!px-1.5 !h-4.5 !line-height-4.5 !rounded-md"
+                class="!px-1.5 !h-4.5 !line-height-4.5 "
               >
                 已修改
               </Badge>
@@ -157,7 +141,7 @@
       </div>
 
       <!-- 右栏 Detail: 详细配置面板 -->
-      <div class="flex-1 flex flex-col min-h-0 bg-bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
+      <div class="flex-1 flex flex-col min-h-0 bg-card border border-border rounded-xl overflow-hidden shadow-card">
         <div v-if="currentField" class="flex-1 flex flex-col min-h-0">
           
           <!-- 选中字段头部描述 -->
@@ -172,7 +156,7 @@
               </p>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0">
-              <Badge v-if="currentField.required" variant="warning" class="!rounded-md">
+              <Badge v-if="currentField.required" variant="warning" class="">
                 必填字段
               </Badge>
               <Button
@@ -180,7 +164,7 @@
                 variant="secondary"
                 size="sm"
                 @click="resetRow(currentField.fieldKey)"
-                class="!rounded-lg"
+                class=""
               >
                 <RotateCcw class="w-3.5 h-3.5" />
                 撤销修改
@@ -273,7 +257,7 @@
                 <div class="space-y-2 md:col-span-2">
                   <label class="text-xs font-medium text-text-primary block">配置来源</label>
                   <div class="flex items-center gap-2 p-3 bg-bg-panel border border-border/60 rounded-lg">
-                    <Badge :variant="sourceType(currentField.source)" class="!rounded-md">
+                    <Badge :variant="sourceType(currentField.source)" class="">
                       {{ sourceLabel(currentField.source) }}
                     </Badge>
                     <span class="text-[11px] text-text-muted">

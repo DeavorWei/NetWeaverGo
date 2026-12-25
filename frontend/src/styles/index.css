@@ -50,13 +50,13 @@
   /* shadcn-vue semantic colors */
   --color-background: var(--color-bg-primary);
   --color-foreground: var(--color-text-primary);
-  --color-card: var(--color-bg-tertiary);
+  --color-card: var(--color-bg-secondary);
   --color-card-foreground: var(--color-text-primary);
   --color-popover: var(--color-bg-secondary);
   --color-popover-foreground: var(--color-text-primary);
   --color-primary: var(--color-accent-primary);
   --color-primary-foreground: var(--color-text-inverse);
-  --color-secondary: var(--color-bg-secondary);
+  --color-secondary: var(--color-bg-tertiary);
   --color-secondary-foreground: var(--color-text-primary);
   --color-muted: var(--color-bg-tertiary);
   --color-muted-foreground: var(--color-text-muted);
@@ -71,9 +71,9 @@
   --color-bg-tertiary: var(--color-bg-tertiary);
   --color-bg-hover: var(--color-bg-hover);
   --color-bg-active: var(--color-bg-active);
-  --color-bg-elevated: var(--color-bg-tertiary);
+  --color-bg-elevated: var(--color-bg-secondary);
   --color-bg-panel: var(--color-bg-secondary);
-  --color-bg-card: var(--color-bg-tertiary);
+  --color-bg-card: var(--color-bg-secondary);
 
   /* 文字颜色 */
   --color-text-primary: var(--color-text-primary);
@@ -114,6 +114,7 @@
   --font-mono: var(--font-mono);
 
   /* 自定义阴影 */
+  --shadow-xs: var(--shadow-xs);
   --shadow-card: var(--shadow-card);
   --shadow-glow: var(--shadow-glow);
   --shadow-tooltip: var(--shadow-tooltip);
@@ -186,9 +187,9 @@
 
   .btn {
     @apply inline-flex items-center justify-center gap-2
-           px-4 py-2 text-sm font-medium leading-none
-           rounded-lg border border-border bg-bg-tertiary text-text-primary
-           cursor-pointer transition-all duration-200
+           px-3.5 py-2 text-sm font-medium leading-none
+           rounded-lg border border-border bg-card text-text-primary
+           cursor-pointer transition-colors duration-150
            whitespace-nowrap select-none;
   }
 
@@ -197,7 +198,7 @@
   }
 
   .btn:active {
-    @apply scale-[0.98];
+    @apply scale-[0.99];
   }
 
   .btn:disabled {
@@ -205,15 +206,15 @@
   }
 
   .btn-primary {
-    @apply bg-accent text-white border-none;
+    @apply bg-accent text-white border-transparent;
   }
 
   .btn-primary:hover {
-    @apply bg-accent-secondary shadow-glow;
+    @apply bg-accent-hover;
   }
 
   .btn-secondary {
-    @apply bg-transparent text-text-primary border-border;
+    @apply bg-card text-text-primary border-border;
   }
 
   .btn-secondary:hover {
@@ -225,11 +226,11 @@
   }
 
   .btn-success:hover {
-    @apply shadow-[0_0_15px_rgba(34,197,94,0.4)];
+    @apply opacity-90;
   }
 
   .btn-sm {
-    @apply px-3 py-1 text-xs;
+    @apply px-2.5 py-1.5 text-xs;
   }
 
 
@@ -237,28 +238,23 @@
   /* ===== 卡片头部 ===== */
 
   .card-header {
-    @apply flex items-center justify-between px-5 py-4
-           border-b border-border bg-bg-secondary;
+    @apply flex items-center justify-between px-4 py-3
+           border-b border-border bg-card;
   }
 
   .card-header-title {
     @apply flex items-center gap-2 text-sm font-semibold text-text-primary;
   }
 
-  /* ===== 玻璃面板 ===== */
+  /* ===== 表面面板（已移除厚重毛玻璃） ===== */
 
   .glass-panel {
-    @apply bg-bg-secondary border border-border rounded-2xl backdrop-blur-[12px];
+    @apply bg-card border border-border rounded-xl;
     box-shadow: var(--shadow-card);
-    transition: box-shadow var(--transition-normal) var(--ease-in-out);
-  }
-
-  .glass-panel:hover {
-    box-shadow: var(--shadow-lg);
   }
 
   .glass-card {
-    @apply p-4 bg-bg-secondary/60 border border-border-muted rounded-xl backdrop-blur-[12px];
+    @apply p-4 bg-bg-tertiary/50 border border-border rounded-lg;
   }
 
   /* ===== 输入框组件 ===== */
@@ -368,7 +364,7 @@
   /* ===== 抽屉组件 ===== */
 
   .drawer-overlay {
-    @apply absolute inset-0 bg-black/50 backdrop-blur-[4px];
+    @apply absolute inset-0 bg-black/45 dark:bg-black/65;
   }
 
   .drawer-container {
@@ -446,7 +442,7 @@
 
   /* 统计卡片 */
   .stat-card {
-    @apply bg-bg-secondary border border-border rounded-lg p-4 text-center;
+    @apply bg-card border border-border rounded-xl px-4 py-3 text-left;
   }
 
   .stat-value {
@@ -473,12 +469,12 @@
 
   .record-item {
     @apply relative p-4 pr-[70px]
-           bg-bg-tertiary border border-border rounded-lg
-           cursor-pointer transition-all duration-150;
+           bg-card border border-border rounded-lg
+           cursor-pointer transition-colors duration-150;
   }
 
   .record-item:hover {
-    @apply border-accent translate-x-1;
+    @apply border-text-muted/40 bg-bg-hover/30;
   }
 
   .record-item.record-item-success {

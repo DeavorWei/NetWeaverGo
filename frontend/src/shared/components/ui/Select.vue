@@ -24,14 +24,14 @@ function update(value: unknown): void {
 
 <template>
   <SelectRoot :model-value="value" :disabled="disabled" @update:model-value="update">
-    <SelectTrigger :class="cn('flex w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50', size === 'sm' ? 'h-7 text-xs' : 'h-8', props.class)">
-      <SelectValue :placeholder="placeholder" /><ChevronDown class="size-4 text-muted-foreground" aria-hidden="true" />
+    <SelectTrigger :class="cn('flex w-full items-center justify-between gap-2 rounded-lg border border-input bg-card px-3 text-foreground outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50', size === 'sm' ? 'h-7 text-xs' : 'h-8 text-[13px]', props.class)">
+      <SelectValue :placeholder="placeholder" /><ChevronDown class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
     </SelectTrigger>
     <SelectPortal>
-      <SelectContent position="popper" :side-offset="4" class="z-50 max-h-72 min-w-(--reka-select-trigger-width) overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md">
+      <SelectContent position="popper" :side-offset="4" class="z-50 max-h-72 min-w-(--reka-select-trigger-width) overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md">
         <SelectViewport>
-          <SelectItem v-for="option in options" :key="encode(option.value)" :value="encode(option.value)" :disabled="option.disabled ?? false" class="relative flex cursor-default items-center rounded-sm py-1.5 pl-7 pr-2 text-sm outline-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-muted">
-            <SelectItemIndicator class="absolute left-2"><Check class="size-3.5" aria-hidden="true" /></SelectItemIndicator>
+          <SelectItem v-for="option in options" :key="encode(option.value)" :value="encode(option.value)" :disabled="option.disabled ?? false" class="relative flex cursor-default items-center rounded-md py-1.5 pl-7 pr-2 text-[13px] outline-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-bg-hover">
+            <SelectItemIndicator class="absolute left-2"><Check class="size-3.5 text-primary" aria-hidden="true" /></SelectItemIndicator>
             <SelectItemText>{{ option.label }}</SelectItemText>
           </SelectItem>
         </SelectViewport>

@@ -3,12 +3,12 @@
     <!-- 选中提示与批量操作 -->
     <div
       v-if="selectedCount > 0"
-      class="flex items-center justify-between border-b border-primary/20 bg-primary/10 px-5 py-2.5"
+      class="flex shrink-0 items-center justify-between border-b border-accent/15 bg-accent-bg px-4 py-2"
     >
       <div class="flex items-center gap-2">
-        <CheckSquare class="size-4 text-primary" />
-        <span class="text-sm font-medium text-primary">
-          已选中 <strong>{{ selectedCount }}</strong> 台设备
+        <CheckSquare class="size-4 text-accent" />
+        <span class="text-[13px] font-medium text-accent">
+          已选中 <strong class="tabular-nums">{{ selectedCount }}</strong> 台设备
         </span>
         <Button variant="link" size="sm" @click="clearSelection">
           清空选择
@@ -16,7 +16,7 @@
       </div>
       <div class="flex items-center gap-2">
         <Button variant="default" size="sm" @click="$emit('batch-edit-connection')">
-          <SlidersHorizontal class="mr-1.5 size-3.5" aria-hidden="true" />
+          <SlidersHorizontal class="size-3.5" aria-hidden="true" />
           批量修改连接属性
         </Button>
         <Button variant="outline" size="sm" @click="$emit('batch-reset-ssh-key')">
@@ -29,16 +29,16 @@
     </div>
 
     <!-- 表格区域 -->
-    <div class="relative flex-1 overflow-auto" style="max-height: calc(100vh - 280px)">
+    <div class="scrollbar-custom relative min-h-0 flex-1 overflow-auto">
       <div
         v-if="loading"
-        class="absolute inset-0 z-10 flex items-center justify-center bg-background/60 backdrop-blur-[1px]"
+        class="absolute inset-0 z-10 flex items-center justify-center bg-card/75"
       >
-        <Loader2 class="size-6 animate-spin text-primary" />
+        <Loader2 class="size-5 animate-spin text-primary" />
       </div>
 
-      <table class="w-full border-collapse text-left text-sm">
-        <thead class="sticky top-0 z-[5] bg-muted/70 text-xs font-medium text-muted-foreground backdrop-blur">
+      <table class="w-full border-collapse text-left text-[13px]">
+        <thead class="sticky top-0 z-[5] bg-muted text-xs font-medium text-text-secondary">
           <tr class="border-b border-border">
             <th class="w-12 px-3 py-2.5">
               <Checkbox
@@ -136,7 +136,7 @@
                 </button>
               </div>
             </th>
-            <th class="sticky right-0 w-40 bg-muted/90 px-3 py-2.5 text-center backdrop-blur">操作</th>
+            <th class="sticky right-0 w-40 border-l border-border/60 bg-muted px-3 py-2.5 text-center">操作</th>
           </tr>
         </thead>
         <tbody v-if="devices.length > 0" class="divide-y divide-border">
@@ -152,7 +152,7 @@
                 @update:model-value="toggleRow(row.id, Boolean($event))"
               />
             </td>
-            <td class="px-2 py-2 font-mono text-xs text-muted-foreground">
+            <td class="px-2 py-2 font-mono text-xs text-muted-foreground tabular-nums">
               {{ (page - 1) * pageSize + index + 1 }}
             </td>
             <td class="px-3 py-2 text-xs text-muted-foreground">
@@ -216,7 +216,7 @@
                 </div>
               </div>
             </td>
-            <td class="px-3 py-2 font-mono text-xs text-muted-foreground">
+            <td class="px-3 py-2 font-mono text-xs text-muted-foreground tabular-nums">
               {{ row.port }}
             </td>
             <td class="px-3 py-2 text-xs text-muted-foreground">
@@ -231,7 +231,7 @@
                 <span v-if="!row.tags || row.tags.length === 0" class="text-muted-foreground/50">-</span>
               </div>
             </td>
-            <td class="sticky right-0 bg-card/95 px-3 py-2 backdrop-blur">
+            <td class="sticky right-0 border-l border-border/60 bg-card px-3 py-2">
               <div class="flex items-center justify-center gap-1">
                 <Tooltip content="发起巡检">
                   <Button

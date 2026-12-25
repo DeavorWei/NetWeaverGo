@@ -1,16 +1,31 @@
 <template>
-  <div class="animate-slide-in space-y-6">
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="设备资产"
+      description="管理网络设备资产、登录凭据与批量连接属性"
+    >
+      <template #actions>
+        <Button @click="openAddModal">
+          <Plus class="size-4" aria-hidden="true" />
+          新增设备
+        </Button>
+      </template>
+    </PageHeader>
+
     <!-- 搜索栏 -->
     <DeviceSearchBar
       v-model:search-type="searchType"
       v-model:search-query="searchQuery"
       :search-options="searchOptions"
+      :total="total"
+      :show-add="false"
       @reset="resetSearch"
       @add="openAddModal"
     />
 
     <!-- 数据表格 -->
     <DeviceTable
+      class="min-h-0 flex-1"
       :devices="data"
       :loading="loading"
       :selected-ids="selectedIds"
@@ -83,7 +98,8 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from "vue";
-import { ConfirmDialog } from "@/shared/components/ui";
+import { Plus } from "@lucide/vue";
+import { Button, ConfirmDialog, PageHeader } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import { QueryAPI, DeviceAPI, BatchUpdateDeviceConnectionRequest } from "@/services/api";
 import { DeviceAsset } from "@/bindings/github.com/NetWeaverGo/core/internal/models/models";

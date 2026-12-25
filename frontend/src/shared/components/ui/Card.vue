@@ -5,9 +5,9 @@ const props = withDefaults(defineProps<{ padded?: boolean; class?: string }>(), 
 </script>
 
 <template>
-  <section :class="cn('rounded-md border border-border bg-card text-sm text-card-foreground', props.class)">
-    <header v-if="$slots.header" :class="cn('border-b border-border', padded && 'px-4 py-3')"><slot name="header" /></header>
+  <section :class="cn('rounded-xl border border-border bg-card text-sm text-card-foreground shadow-card', props.class)">
+    <header v-if="$slots.header" :class="cn('border-b border-border/80', padded && 'px-4 py-3')"><slot name="header" /></header>
     <div :class="cn(padded && 'p-4')"><slot /></div>
-    <footer v-if="$slots.footer" :class="cn('border-t border-border', padded && 'px-4 py-3')"><slot name="footer" /></footer>
+    <footer v-if="$slots.footer" :class="cn('border-t border-border/80', padded && 'px-4 py-3')"><slot name="footer" /></footer>
   </section>
 </template>

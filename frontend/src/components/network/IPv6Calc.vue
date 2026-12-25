@@ -108,7 +108,7 @@ const copyText = (val: string) => {
 <template>
   <div class="space-y-4">
     <section
-      class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4 md:p-5"
+      class="bg-card border border-border rounded-xl shadow-card p-4 md:p-5"
     >
       <h2
         class="text-sm font-semibold text-text-primary mb-3 flex items-center"
@@ -287,7 +287,7 @@ const copyText = (val: string) => {
     <transition name="fade">
       <section
         v-if="v6SubnetEvaluation.subnets.length > 0"
-        class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4 md:p-5"
+        class="bg-card border border-border rounded-xl shadow-card p-4 md:p-5"
       >
         <div
           class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-3 gap-2"
@@ -394,7 +394,7 @@ const copyText = (val: string) => {
     <transition name="fade">
       <section
         v-if="evaluation.records.length > 0"
-        class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4 md:p-5"
+        class="bg-card border border-border rounded-xl shadow-card p-4 md:p-5"
       >
         <h2
           class="text-sm font-semibold text-text-primary mb-3 flex items-center"

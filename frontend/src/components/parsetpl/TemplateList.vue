@@ -1,5 +1,5 @@
 <template>
-  <div class="col-span-5 flex min-h-0 flex-col rounded-lg border border-border bg-card p-4">
+  <div class="col-span-5 flex min-h-0 flex-col rounded-xl border border-border bg-card p-4 shadow-card">
     <div class="flex items-center justify-between border-b border-border pb-3">
       <span class="text-sm font-medium text-foreground">模板列表 ({{ templates.length }})</span>
       <Button variant="ghost" size="sm" @click="$emit('refresh')">

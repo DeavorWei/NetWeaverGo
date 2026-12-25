@@ -18,10 +18,10 @@
           <div
             v-for="[key, value] in counterEntries"
             :key="key"
-            class="px-2.5 py-2 rounded border border-border bg-bg-secondary/40"
+            class="px-3 py-2 rounded-lg border border-border/70 bg-muted/50"
           >
-            <div class="text-xs text-text-muted truncate" :title="key">{{ metricLabel(key) }}</div>
-            <div class="text-sm font-mono text-text-primary">{{ value }}</div>
+            <div class="truncate text-xs text-muted-foreground" :title="key">{{ metricLabel(key) }}</div>
+            <div class="font-mono text-sm font-medium text-foreground tabular-nums">{{ value }}</div>
           </div>
         </div>
       </div>
@@ -32,10 +32,10 @@
           <div
             v-for="[key, value] in labelEntries"
             :key="key"
-            class="px-2.5 py-2 rounded border border-border bg-bg-secondary/40"
+            class="px-3 py-2 rounded-lg border border-border/70 bg-muted/50"
           >
-            <div class="text-xs text-text-muted truncate" :title="key">{{ key }}</div>
-            <div class="text-sm font-mono text-text-primary">{{ value }}</div>
+            <div class="truncate text-xs text-muted-foreground" :title="key">{{ key }}</div>
+            <div class="font-mono text-sm font-medium text-foreground tabular-nums">{{ value }}</div>
           </div>
         </div>
       </div>

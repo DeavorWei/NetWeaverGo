@@ -2,11 +2,8 @@
  * 主题变量定义
  * Theme Variables Definition
  *
- * 使用 CSS 自定义属性实现主题切换
+ * 现代极简中性风：浅色为柔和浅灰画布 + 纯白卡片，深色为纯中性石墨黑
  * 遵循设计令牌（Design Tokens）规范
- *
- * 注意：原始令牌（Primitive Tokens）已在 foundation/_tokens.css 中定义
- * 本文件仅定义语义化变量（Semantic Tokens）
  */
 
 /* ============================================
@@ -18,111 +15,111 @@
 :root,
 [data-theme="light"] {
   /* 背景色 */
-  --color-bg-primary: var(--primitive-gray-50); /* 主背景 */
-  --color-bg-secondary: #ffffff; /* 次背景/面板 */
-  --color-bg-tertiary: var(--primitive-gray-100); /* 第三背景/卡片 */
-  --color-bg-hover: var(--primitive-gray-200); /* 悬停背景 */
-  --color-bg-active: var(--primitive-gray-300); /* 激活背景 */
+  --color-bg-primary: #f7f8fa; /* 主画布：柔和中性浅灰 */
+  --color-bg-secondary: #ffffff; /* 表面：侧栏、顶栏、卡片、输入控件 */
+  --color-bg-tertiary: #f1f3f6; /* 凹槽：表头、Tabs 轨道、次级标签 */
+  --color-bg-hover: #ecedf0; /* 悬停背景 */
+  --color-bg-active: #e4e6eb; /* 激活背景 */
 
   /* 文字颜色 */
-  --color-text-primary: var(--primitive-gray-900); /* 主文字 */
-  --color-text-secondary: var(--primitive-gray-600); /* 次文字 */
-  --color-text-muted: var(--primitive-gray-400); /* 弱化文字 */
+  --color-text-primary: #111827; /* 主文字 */
+  --color-text-secondary: #4b5563; /* 次文字 */
+  --color-text-muted: #6b7280; /* 弱化文字 */
   --color-text-inverse: #ffffff; /* 反色文字 */
 
   /* 边框颜色 */
-  --color-border-default: var(--primitive-gray-200); /* 默认边框 */
-  --color-border-muted: var(--primitive-gray-100); /* 弱化边框 */
-  --color-border-focus: var(--primitive-blue-500); /* 聚焦边框 */
+  --color-border-default: #e5e7eb; /* 默认边框 */
+  --color-border-muted: #eef0f3; /* 弱化边框 */
+  --color-border-focus: #2563eb; /* 聚焦边框 */
 
   /* 强调色 */
-  --color-accent-primary: var(--primitive-blue-500); /* 主强调色 */
-  --color-accent-hover: var(--primitive-blue-600); /* 主强调色悬停 */
-  --color-accent-secondary: var(--primitive-blue-400); /* 次强调色 */
-  --color-accent-bg: rgba(59, 130, 246, 0.1); /* 强调色背景 */
-  --color-accent-glow: rgba(59, 130, 246, 0.3); /* 强调色光晕 */
+  --color-accent-primary: #2563eb; /* 主强调色 */
+  --color-accent-hover: #1d4ed8; /* 主强调色悬停 */
+  --color-accent-secondary: #3b82f6; /* 次强调色 */
+  --color-accent-bg: rgba(37, 99, 235, 0.08); /* 强调色浅底 */
+  --color-accent-glow: rgba(37, 99, 235, 0.14); /* 强调色微环 */
 
   /* 状态色 */
-  --color-success: var(--primitive-green-500);
-  --color-success-bg: rgba(34, 197, 94, 0.1);
-  --color-warning: var(--primitive-yellow-500);
-  --color-warning-bg: rgba(245, 158, 11, 0.1);
-  --color-error: var(--primitive-red-500);
-  --color-error-bg: rgba(239, 68, 68, 0.1);
-  --color-info: var(--primitive-sky-500);
-  --color-info-bg: rgba(14, 165, 233, 0.1);
+  --color-success: #16a34a;
+  --color-success-bg: rgba(22, 163, 74, 0.09);
+  --color-warning: #d97706;
+  --color-warning-bg: rgba(217, 119, 6, 0.1);
+  --color-error: #dc2626;
+  --color-error-bg: rgba(220, 38, 38, 0.09);
+  --color-info: #0284c7;
+  --color-info-bg: rgba(2, 132, 199, 0.09);
 
-  /* 阴影 */
-  --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.08);
-  --shadow-glow: 0 0 20px var(--color-accent-glow);
+  /* 阴影（克制扁平） */
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-glow: 0 0 0 1px rgba(37, 99, 235, 0.22);
 
   /* 遮罩层 */
-  --overlay-bg: rgba(0, 0, 0, 0.4);
-  --overlay-blur-bg: rgba(255, 255, 255, 0.8);
+  --overlay-bg: rgba(17, 24, 39, 0.45);
+  --overlay-blur-bg: rgba(255, 255, 255, 0.88);
 
   /* 滚动条 */
   --scrollbar-track: transparent;
-  --scrollbar-thumb: var(--primitive-gray-300);
-  --scrollbar-thumb-hover: var(--primitive-gray-400);
+  --scrollbar-thumb: #d1d5db;
+  --scrollbar-thumb-hover: #9ca3af;
 
   /* 终端/代码块背景 */
-  --color-terminal-bg: var(--primitive-gray-100);
+  --color-terminal-bg: #f3f4f6;
   /* 终端/代码块文字 */
-  --color-terminal-text: var(--primitive-gray-900);
+  --color-terminal-text: #18181b;
 
-  /* 透明度变体 - 用于 color-mix() 替代 */
-  --color-accent-5: rgba(59, 130, 246, 0.05);
-  --color-accent-10: rgba(59, 130, 246, 0.1);
-  --color-accent-15: rgba(59, 130, 246, 0.15);
-  --color-accent-20: rgba(59, 130, 246, 0.2);
-  --color-accent-25: rgba(59, 130, 246, 0.25);
+  /* 透明度变体 */
+  --color-accent-5: rgba(37, 99, 235, 0.05);
+  --color-accent-10: rgba(37, 99, 235, 0.08);
+  --color-accent-15: rgba(37, 99, 235, 0.12);
+  --color-accent-20: rgba(37, 99, 235, 0.16);
+  --color-accent-25: rgba(37, 99, 235, 0.22);
 
-  --color-success-10: rgba(34, 197, 94, 0.1);
-  --color-success-15: rgba(34, 197, 94, 0.15);
-  --color-success-20: rgba(34, 197, 94, 0.2);
+  --color-success-10: rgba(22, 163, 74, 0.09);
+  --color-success-15: rgba(22, 163, 74, 0.14);
+  --color-success-20: rgba(22, 163, 74, 0.2);
 
-  --color-warning-15: rgba(245, 158, 11, 0.15);
-  --color-warning-20: rgba(245, 158, 11, 0.2);
+  --color-warning-15: rgba(217, 119, 6, 0.12);
+  --color-warning-20: rgba(217, 119, 6, 0.18);
 
-  --color-error-10: rgba(239, 68, 68, 0.1);
-  --color-error-15: rgba(239, 68, 68, 0.15);
+  --color-error-10: rgba(220, 38, 38, 0.09);
+  --color-error-15: rgba(220, 38, 38, 0.14);
 
-  --color-info-15: rgba(14, 165, 233, 0.15);
-  --color-info-20: rgba(14, 165, 233, 0.2);
+  --color-info-15: rgba(2, 132, 199, 0.12);
+  --color-info-20: rgba(2, 132, 199, 0.18);
 
-  --color-bg-primary-84: rgba(248, 250, 252, 0.84);
-  --color-bg-secondary-70: rgba(255, 255, 255, 0.7);
-  --color-border-default-70: rgba(226, 232, 240, 0.7);
+  --color-bg-primary-84: rgba(247, 248, 250, 0.88);
+  --color-bg-secondary-70: rgba(255, 255, 255, 0.82);
+  --color-border-default-70: rgba(229, 231, 235, 0.78);
 
   /* 拓扑图颜色 */
   --color-topology-node-label: var(--color-text-primary);
   --color-topology-edge-label-bg: var(--color-bg-secondary);
   --color-topology-edge-label: var(--color-text-muted);
   --color-topology-node-border: var(--color-border-default);
-  --color-topology-node-selected-border: var(--primitive-blue-500);
-  --color-topology-inferred-border: var(--primitive-yellow-500);
-  --color-topology-inferred-bg: var(--primitive-gray-500);
-  --color-topology-edge-default: var(--primitive-gray-500);
+  --color-topology-node-selected-border: #2563eb;
+  --color-topology-inferred-border: #d97706;
+  --color-topology-inferred-bg: #6b7280;
+  --color-topology-edge-default: #6b7280;
 
   /* 拓扑图状态色 */
-  --color-topology-status-confirmed: var(--primitive-green-500);
-  --color-topology-status-semi-confirmed: var(--primitive-yellow-500);
-  --color-topology-status-inferred: var(--primitive-yellow-500);
-  --color-topology-status-conflict: var(--primitive-red-500);
+  --color-topology-status-confirmed: #16a34a;
+  --color-topology-status-semi-confirmed: #d97706;
+  --color-topology-status-inferred: #d97706;
+  --color-topology-status-conflict: #dc2626;
 
   /* 拓扑图角色色 */
-  --color-topology-role-core: var(--primitive-blue-500);
-  --color-topology-role-aggregation: var(--primitive-indigo-400);
-  --color-topology-role-access: var(--primitive-sky-500);
-  --color-topology-role-firewall: var(--primitive-red-500);
-  --color-topology-role-server: var(--primitive-gray-500);
+  --color-topology-role-core: #2563eb;
+  --color-topology-role-aggregation: #6366f1;
+  --color-topology-role-access: #0284c7;
+  --color-topology-role-firewall: #dc2626;
+  --color-topology-role-server: #6b7280;
 
   /* 窗口控制按钮 */
   --color-window-close: #e81123;
 
   /* 组件阴影 */
-  --shadow-tooltip: 0 10px 24px rgba(0, 0, 0, 0.15);
-  --shadow-success-glow: 0 0 8px rgba(34, 197, 94, 0.8);
+  --shadow-tooltip: 0 4px 16px rgba(16, 24, 40, 0.08);
+  --shadow-success-glow: none;
 
   /* 布局变量 */
   --grid-settings-panel: repeat(auto-fit, minmax(330px, 1fr));
@@ -131,115 +128,115 @@
   --breakpoint-content: 960px;
 }
 
-/* 黑暗主题 */
+/* 黑暗主题（纯中性石墨黑） */
 [data-theme="dark"],
 .dark {
   /* 背景色 */
-  --color-bg-primary: #0f1117; /* 主背景 */
-  --color-bg-secondary: #161b27; /* 次背景/面板 */
-  --color-bg-tertiary: #1a2236; /* 第三背景/卡片 */
-  --color-bg-hover: #1e2a3f; /* 悬停背景 */
-  --color-bg-active: #243044; /* 激活背景 */
+  --color-bg-primary: #0d0e11; /* 主画布 */
+  --color-bg-secondary: #141519; /* 表面：侧栏、顶栏、卡片、输入控件 */
+  --color-bg-tertiary: #1c1d22; /* 凹槽：表头、Tabs 轨道、次级标签 */
+  --color-bg-hover: #23252c; /* 悬停背景 */
+  --color-bg-active: #2b2d36; /* 激活背景 */
 
   /* 文字颜色 */
-  --color-text-primary: var(--primitive-gray-200); /* 主文字 */
-  --color-text-secondary: var(--primitive-gray-400); /* 次文字 */
-  --color-text-muted: var(--primitive-gray-500); /* 弱化文字 */
-  --color-text-inverse: var(--primitive-gray-900); /* 反色文字 */
+  --color-text-primary: #f4f4f5; /* 主文字 */
+  --color-text-secondary: #a1a1aa; /* 次文字 */
+  --color-text-muted: #71717a; /* 弱化文字 */
+  --color-text-inverse: #ffffff; /* 反色文字 */
 
   /* 边框颜色 */
-  --color-border-default: #2a3a5c; /* 默认边框 */
-  --color-border-muted: #1e2a3f; /* 弱化边框 */
-  --color-border-focus: var(--primitive-blue-500); /* 聚焦边框 */
+  --color-border-default: #26272e; /* 默认边框 */
+  --color-border-muted: #1d1e24; /* 弱化边框 */
+  --color-border-focus: #3b82f6; /* 聚焦边框 */
 
   /* 强调色 */
-  --color-accent-primary: var(--primitive-blue-400); /* 主强调色 */
-  --color-accent-hover: var(--primitive-blue-500); /* 主强调色悬停 */
-  --color-accent-secondary: var(--primitive-blue-500); /* 次强调色 */
-  --color-accent-bg: rgba(96, 165, 250, 0.15); /* 强调色背景 */
-  --color-accent-glow: rgba(96, 165, 250, 0.5); /* 强调色光晕 */
+  --color-accent-primary: #3b82f6; /* 主强调色 */
+  --color-accent-hover: #2563eb; /* 主强调色悬停 */
+  --color-accent-secondary: #60a5fa; /* 次强调色 */
+  --color-accent-bg: rgba(59, 130, 246, 0.14); /* 强调色浅底 */
+  --color-accent-glow: rgba(59, 130, 246, 0.22); /* 强调色微环 */
 
   /* 状态色 */
-  --color-success: var(--primitive-green-400);
-  --color-success-bg: rgba(74, 222, 128, 0.15);
-  --color-warning: var(--primitive-yellow-400);
-  --color-warning-bg: rgba(251, 191, 36, 0.15);
-  --color-error: var(--primitive-red-400);
-  --color-error-bg: rgba(248, 113, 113, 0.15);
-  --color-info: var(--primitive-sky-400);
-  --color-info-bg: rgba(56, 189, 248, 0.15);
+  --color-success: #4ade80;
+  --color-success-bg: rgba(74, 222, 128, 0.12);
+  --color-warning: #fbbf24;
+  --color-warning-bg: rgba(251, 191, 36, 0.12);
+  --color-error: #f87171;
+  --color-error-bg: rgba(248, 113, 113, 0.12);
+  --color-info: #38bdf8;
+  --color-info-bg: rgba(56, 189, 248, 0.12);
 
   /* 阴影 */
-  --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.4);
-  --shadow-glow: 0 0 20px var(--color-accent-glow);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-glow: 0 0 0 1px rgba(59, 130, 246, 0.28);
 
   /* 遮罩层 */
-  --overlay-bg: rgba(0, 0, 0, 0.6);
-  --overlay-blur-bg: rgba(15, 17, 23, 0.8);
+  --overlay-bg: rgba(0, 0, 0, 0.65);
+  --overlay-blur-bg: rgba(13, 14, 17, 0.88);
 
   /* 滚动条 */
   --scrollbar-track: transparent;
-  --scrollbar-thumb: #2a3a5c;
-  --scrollbar-thumb-hover: #3a4a6c;
+  --scrollbar-thumb: #2e3038;
+  --scrollbar-thumb-hover: #454754;
 
   /* 终端/代码块背景 */
-  --color-terminal-bg: #0d1117;
+  --color-terminal-bg: #0a0b0d;
   /* 终端/代码块文字 */
-  --color-terminal-text: var(--primitive-gray-200);
+  --color-terminal-text: #e4e4e7;
 
-  /* 透明度变体 - 用于 color-mix() 替代 */
-  --color-accent-5: rgba(96, 165, 250, 0.05);
-  --color-accent-10: rgba(96, 165, 250, 0.1);
-  --color-accent-15: rgba(96, 165, 250, 0.15);
-  --color-accent-20: rgba(96, 165, 250, 0.2);
-  --color-accent-25: rgba(96, 165, 250, 0.25);
+  /* 透明度变体 */
+  --color-accent-5: rgba(59, 130, 246, 0.06);
+  --color-accent-10: rgba(59, 130, 246, 0.12);
+  --color-accent-15: rgba(59, 130, 246, 0.16);
+  --color-accent-20: rgba(59, 130, 246, 0.22);
+  --color-accent-25: rgba(59, 130, 246, 0.28);
 
   --color-success-10: rgba(74, 222, 128, 0.1);
-  --color-success-15: rgba(74, 222, 128, 0.15);
+  --color-success-15: rgba(74, 222, 128, 0.14);
   --color-success-20: rgba(74, 222, 128, 0.2);
 
-  --color-warning-15: rgba(251, 191, 36, 0.15);
+  --color-warning-15: rgba(251, 191, 36, 0.14);
   --color-warning-20: rgba(251, 191, 36, 0.2);
 
   --color-error-10: rgba(248, 113, 113, 0.1);
-  --color-error-15: rgba(248, 113, 113, 0.15);
+  --color-error-15: rgba(248, 113, 113, 0.16);
 
-  --color-info-15: rgba(56, 189, 248, 0.15);
+  --color-info-15: rgba(56, 189, 248, 0.14);
   --color-info-20: rgba(56, 189, 248, 0.2);
 
-  --color-bg-primary-84: rgba(15, 17, 23, 0.84);
-  --color-bg-secondary-70: rgba(22, 27, 39, 0.7);
-  --color-border-default-70: rgba(42, 58, 92, 0.7);
+  --color-bg-primary-84: rgba(13, 14, 17, 0.88);
+  --color-bg-secondary-70: rgba(20, 21, 25, 0.78);
+  --color-border-default-70: rgba(38, 39, 46, 0.75);
 
-  /* 拓扑图颜色 - 暗色主题使用更亮的变体 */
+  /* 拓扑图颜色 */
   --color-topology-node-label: var(--color-text-primary);
   --color-topology-edge-label-bg: var(--color-bg-secondary);
   --color-topology-edge-label: var(--color-text-muted);
   --color-topology-node-border: var(--color-border-default);
-  --color-topology-node-selected-border: var(--primitive-blue-400);
-  --color-topology-inferred-border: var(--primitive-yellow-400);
-  --color-topology-inferred-bg: var(--primitive-gray-600);
-  --color-topology-edge-default: var(--primitive-gray-400);
+  --color-topology-node-selected-border: #60a5fa;
+  --color-topology-inferred-border: #fbbf24;
+  --color-topology-inferred-bg: #52525b;
+  --color-topology-edge-default: #a1a1aa;
 
-  /* 拓扑图状态色 - 暗色主题 */
-  --color-topology-status-confirmed: var(--primitive-green-400);
-  --color-topology-status-semi-confirmed: var(--primitive-yellow-400);
-  --color-topology-status-inferred: var(--primitive-yellow-400);
-  --color-topology-status-conflict: var(--primitive-red-400);
+  /* 拓扑图状态色 */
+  --color-topology-status-confirmed: #4ade80;
+  --color-topology-status-semi-confirmed: #fbbf24;
+  --color-topology-status-inferred: #fbbf24;
+  --color-topology-status-conflict: #f87171;
 
-  /* 拓扑图角色色 - 暗色主题 */
-  --color-topology-role-core: var(--primitive-blue-400);
-  --color-topology-role-aggregation: var(--primitive-indigo-400);
-  --color-topology-role-access: var(--primitive-sky-400);
-  --color-topology-role-firewall: var(--primitive-red-400);
-  --color-topology-role-server: var(--primitive-gray-400);
+  /* 拓扑图角色色 */
+  --color-topology-role-core: #60a5fa;
+  --color-topology-role-aggregation: #818cf8;
+  --color-topology-role-access: #38bdf8;
+  --color-topology-role-firewall: #f87171;
+  --color-topology-role-server: #a1a1aa;
 
   /* 窗口控制按钮 */
   --color-window-close: #e81123;
 
-  /* 组件阴影 - 暗色主题 */
-  --shadow-tooltip: 0 10px 24px rgba(0, 0, 0, 0.4);
-  --shadow-success-glow: 0 0 8px rgba(74, 222, 128, 0.8);
+  /* 组件阴影 */
+  --shadow-tooltip: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-success-glow: none;
 
   /* 布局变量 */
   --grid-settings-panel: repeat(auto-fit, minmax(330px, 1fr));
@@ -250,27 +247,23 @@
 
 /* ============================================
    第三层：组件级变量（Component Tokens）
-   可根据需要扩展
    ============================================ */
 
-/* 卡片组件变量 */
 .card {
-  --card-bg: var(--color-bg-tertiary);
+  --card-bg: var(--color-bg-secondary);
   --card-border: var(--color-border-default);
   --card-shadow: var(--shadow-card);
-  --card-radius: var(--radius-2xl);
+  --card-radius: var(--radius-xl);
 }
 
-/* 按钮组件变量 */
 .btn {
-  --btn-bg: var(--color-bg-tertiary);
+  --btn-bg: var(--color-bg-secondary);
   --btn-text: var(--color-text-primary);
   --btn-border: var(--color-border-default);
   --btn-radius: var(--radius-lg);
-  --btn-shadow: var(--shadow-sm);
+  --btn-shadow: var(--shadow-xs);
 }
 
-/* 输入框组件变量 */
 .input {
   --input-bg: var(--color-bg-secondary);
   --input-text: var(--color-text-primary);
@@ -280,20 +273,17 @@
   --input-radius: var(--radius-lg);
 }
 
-/* 弹窗组件变量 */
 .modal {
   --modal-bg: var(--color-bg-secondary);
   --modal-border: var(--color-border-default);
   --modal-shadow: var(--shadow-xl);
-  --modal-radius: var(--radius-2xl);
+  --modal-radius: var(--radius-xl);
   --modal-overlay: var(--overlay-bg);
 }
 
-/* 导航栏组件变量 */
 .navbar {
   --navbar-bg: var(--color-bg-secondary);
   --navbar-border: var(--color-border-default);
   --navbar-item-hover: var(--color-bg-hover);
   --navbar-item-active: var(--color-accent-bg);
 }
-

@@ -1,44 +1,37 @@
 <template>
-  <div class="h-full flex flex-col space-y-4 animate-slide-in">
-    <!-- 顶部标题栏与全局动作 -->
-    <div class="flex items-center justify-between bg-bg-panel border border-border px-6 py-4 rounded-xl shadow-card">
-      <div>
-        <div class="flex items-center gap-3">
-          <h1 class="text-xl font-bold text-text-primary tracking-tight">硬件清单与批次预警 (CEAS)</h1>
-          <Badge variant="outline" class="font-mono border-accent/30 bg-accent/10 text-accent">P3 Complete</Badge>
-        </div>
-        <p class="text-xs text-text-muted mt-1">
-          电子标签层级化解析 · 框/板/卡/端口拓扑树 · 华为 BOM 批次安全隐患联动预警
-        </p>
-      </div>
-      <div class="flex items-center gap-3">
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="硬件清单"
+      description="电子标签层级解析、框板卡视图与 BOM 批次隐患预警"
+    >
+      <template #actions>
         <Button variant="default" @click="openCollectModal">
-          <Play class="w-4 h-4" />
+          <Play class="size-4" aria-hidden="true" />
           新建采集任务
         </Button>
-        <Button variant="secondary" @click="showHistoryDrawer = true">
-          <History class="w-4 h-4" />
+        <Button variant="outline" @click="showHistoryDrawer = true">
+          <History class="size-4" aria-hidden="true" />
           采集历史
         </Button>
-        <Button variant="secondary" @click="handleRefreshAll" :loading="loading">
-          <RefreshCw class="w-4 h-4" />
+        <Button variant="outline" :loading="loading" @click="handleRefreshAll">
+          <RefreshCw v-if="!loading" class="size-4" aria-hidden="true" />
           刷新
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 核心标签页切换 -->
-    <div class="flex-1 min-h-0 bg-bg-panel border border-border rounded-xl shadow-card flex flex-col overflow-hidden">
-      <div class="h-full flex flex-col">
-        <div role="tablist" aria-label="硬件清单视图" class="flex gap-1 px-5 py-2 border-b border-border bg-bg-panel">
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card">
+      <div class="flex h-full flex-col">
+        <div role="tablist" aria-label="硬件清单视图" class="flex shrink-0 items-center gap-5 border-b border-border px-5">
           <button
             id="hardware-tree-tab"
             type="button"
             role="tab"
             aria-controls="hardware-tree-panel"
             :aria-selected="activeTab === 'tree'"
-            class="px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-            :class="activeTab === 'tree' ? 'bg-accent/10 text-accent' : 'text-text-muted hover:bg-bg-hover'"
+            class="-mb-px border-b-2 px-0.5 py-2.5 text-[13px] font-medium transition-colors"
+            :class="activeTab === 'tree' ? 'border-accent text-foreground' : 'border-transparent text-text-secondary hover:text-foreground'"
             @click="handleTabChange('tree')"
           >硬件拓扑树</button>
           <button
@@ -47,8 +40,8 @@
             role="tab"
             aria-controls="hardware-alerts-panel"
             :aria-selected="activeTab === 'alerts'"
-            class="px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-            :class="activeTab === 'alerts' ? 'bg-accent/10 text-accent' : 'text-text-muted hover:bg-bg-hover'"
+            class="-mb-px border-b-2 px-0.5 py-2.5 text-[13px] font-medium transition-colors"
+            :class="activeTab === 'alerts' ? 'border-accent text-foreground' : 'border-transparent text-text-secondary hover:text-foreground'"
             @click="handleTabChange('alerts')"
           >BOM 批次预警矩阵</button>
           <button
@@ -57,8 +50,8 @@
             role="tab"
             aria-controls="hardware-watchlist-panel"
             :aria-selected="activeTab === 'watchlist'"
-            class="px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-            :class="activeTab === 'watchlist' ? 'bg-accent/10 text-accent' : 'text-text-muted hover:bg-bg-hover'"
+            class="-mb-px border-b-2 px-0.5 py-2.5 text-[13px] font-medium transition-colors"
+            :class="activeTab === 'watchlist' ? 'border-accent text-foreground' : 'border-transparent text-text-secondary hover:text-foreground'"
             @click="handleTabChange('watchlist')"
           >BOM 观察清单维护</button>
         </div>
@@ -97,8 +90,8 @@
                 <div
                   v-for="dev in filteredDevices"
                   :key="dev.ip"
-                  class="p-3.5 cursor-pointer transition-colors duration-150 hover:bg-bg-hover"
-                  :class="{ 'bg-accent/10 border-l-4 border-l-accent': selectedDeviceIP === dev.ip }"
+                  class="border-l-2 p-3 cursor-pointer transition-colors duration-150 hover:bg-bg-hover/60"
+                  :class="selectedDeviceIP === dev.ip ? 'border-l-accent bg-accent-bg' : 'border-l-transparent'"
                   @click="selectDevice(dev.ip)"
                 >
                   <div class="flex items-center justify-between mb-1.5">
@@ -455,7 +448,7 @@
             <div class="flex-1 min-h-0 border border-border rounded-xl overflow-hidden shadow-sm bg-bg-panel relative">
               <div
                 v-if="loadingAlerts"
-                class="absolute inset-0 z-20 flex items-center justify-center gap-2 bg-bg-panel/75 backdrop-blur-[1px] text-xs text-text-muted"
+                class="absolute inset-0 z-20 flex items-center justify-center gap-2 bg-card/80 text-xs text-text-muted"
               >
                 <Loader2 class="w-4 h-4 animate-spin text-accent" />
                 <span>正在加载 BOM 预警数据...</span>
@@ -569,7 +562,7 @@
             <div class="flex-1 min-h-0 border border-border rounded-xl overflow-hidden shadow-sm bg-bg-panel relative">
               <div
                 v-if="loadingWatchlist"
-                class="absolute inset-0 z-20 flex items-center justify-center gap-2 bg-bg-panel/75 backdrop-blur-[1px] text-xs text-text-muted"
+                class="absolute inset-0 z-20 flex items-center justify-center gap-2 bg-card/80 text-xs text-text-muted"
               >
                 <Loader2 class="w-4 h-4 animate-spin text-accent" />
                 <span>正在加载 BOM 观察清单...</span>
@@ -862,6 +855,7 @@ import {
   Select,
   Switch,
   Textarea,
+  PageHeader,
 } from '@/shared/components/ui';
 import { toast } from '@/shared/composables/useToast';
 import { BOMWatchlistItem } from '@/bindings/github.com/NetWeaverGo/core/internal/models/models';

@@ -51,17 +51,17 @@ const table = useVueTable({
 </script>
 
 <template>
-  <section :class="cn('min-w-0 rounded-md border border-border bg-background text-foreground', props.class)" :aria-busy="loading">
-    <div v-if="searchable || $slots.toolbar" class="flex flex-wrap items-center gap-2 border-b border-border p-2">
+  <section :class="cn('min-w-0 overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-card', props.class)" :aria-busy="loading">
+    <div v-if="searchable || $slots.toolbar" class="flex flex-wrap items-center gap-2 border-b border-border p-2.5">
       <label v-if="searchable" class="relative">
-        <Search class="absolute left-2 top-2 size-3.5 text-muted-foreground" aria-hidden="true" />
-        <input v-model="search" type="search" aria-label="搜索表格" :placeholder="searchPlaceholder" class="h-7 w-56 max-w-full rounded-md border border-input bg-background pl-7 pr-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+        <Search class="absolute left-2.5 top-2 size-3.5 text-muted-foreground" aria-hidden="true" />
+        <input v-model="search" type="search" aria-label="搜索表格" :placeholder="searchPlaceholder" class="h-7 w-56 max-w-full rounded-lg border border-input bg-card pl-8 pr-2 text-xs outline-none focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15" />
       </label>
       <slot name="toolbar" :table="table" />
     </div>
     <div class="overflow-x-auto">
       <table class="w-full text-left text-xs">
-        <thead class="border-b border-border bg-muted/50 text-muted-foreground">
+        <thead class="border-b border-border bg-muted/60 text-text-secondary">
           <tr v-for="group in table.getHeaderGroups()" :key="group.id">
             <th v-if="selectable" scope="col" class="w-8 px-2 py-2">
               <input type="checkbox" aria-label="选择全部行" :checked="table.getIsAllRowsSelected()" :indeterminate="table.getIsSomeRowsSelected()" :disabled="loading || !table.getRowModel().rows.length" class="accent-primary" @change="table.toggleAllRowsSelected(($event.target as HTMLInputElement).checked)" />

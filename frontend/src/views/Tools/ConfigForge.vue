@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import { BookOpen, HelpCircle } from "@lucide/vue";
+import { Button, PageHeader } from "@/shared/components/ui";
 import { useRouter } from "vue-router";
 
 // Composables
@@ -234,7 +236,22 @@ const handleCopyAll = async () => {
 </script>
 
 <template>
-  <div class="h-full w-full flex flex-col relative bg-transparent">
+  <div class="animate-slide-in relative flex h-full w-full flex-col gap-4">
+    <PageHeader
+      title="配置生成"
+      description="基于配置模板与变量映射批量渲染设备脚本，支持下发命令组或任务"
+    >
+      <template #actions>
+        <Button variant="outline" size="sm" @click="showSyntaxHelp = true">
+          <BookOpen class="size-3.5" aria-hidden="true" />
+          语法说明
+        </Button>
+        <Button variant="outline" size="sm" @click="showUsageHelp = true">
+          <HelpCircle class="size-3.5" aria-hidden="true" />
+          使用说明
+        </Button>
+      </template>
+    </PageHeader>
     <!-- 全局 Toast 提示 -->
     <div
       class="toast-container toast-container-top-center"
@@ -263,7 +280,7 @@ const handleCopyAll = async () => {
     <!-- Main Workspace -->
     <main
       :ref="(el) => (resize.workspaceRef.value = el as HTMLElement)"
-      class="flex-1 flex overflow-y-auto md:overflow-hidden flex-col md:flex-row gap-3 z-10"
+      class="min-h-0 flex-1 flex flex-col md:flex-row gap-2 overflow-y-auto md:overflow-hidden z-10"
     >
       <!-- Column 1: 配置模版 -->
       <TemplateEditor
@@ -276,7 +293,7 @@ const handleCopyAll = async () => {
 
       <!-- Left Resizer -->
       <div
-        class="hidden md:flex w-1.5 cursor-col-resize hover:bg-accent/50 rounded-full active:bg-accent/80 transition-all z-20 flex-shrink-0"
+        class="hidden md:flex w-1 cursor-col-resize hover:bg-accent/40 rounded-full active:bg-accent/70 transition-colors z-20 flex-shrink-0"
         @mousedown="startResize('left')"
       ></div>
 
@@ -296,7 +313,7 @@ const handleCopyAll = async () => {
 
       <!-- Right Resizer -->
       <div
-        class="hidden md:flex w-1.5 cursor-col-resize hover:bg-info/50 rounded-full active:bg-info/80 transition-all z-20 flex-shrink-0"
+        class="hidden md:flex w-1 cursor-col-resize hover:bg-accent/40 rounded-full active:bg-accent/70 transition-colors z-20 flex-shrink-0"
         @mousedown="startResize('right')"
       ></div>
 
@@ -321,7 +338,7 @@ const handleCopyAll = async () => {
     <!-- 右下角悬浮帮助按钮 -->
     <button
       @click="showUsageHelp = true"
-      class="fixed bottom-6 right-6 z-40 w-12 h-12 flex items-center justify-center rounded-full bg-gradient-to-r from-accent to-info text-white shadow-lg shadow-accent/30 hover:shadow-accent/50 hover:scale-110 transition-all duration-300 cursor-help focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
+      class="hidden"
       title="使用简介"
     >
       <svg

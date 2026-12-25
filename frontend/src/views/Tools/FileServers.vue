@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { Dialogs } from '@wailsio/runtime'
+import { Eye, EyeOff, FolderOpen } from '@lucide/vue'
+import { Button, PageHeader } from '@/shared/components/ui'
 import { onDesktopEvent, type DesktopEventMap } from '@/shared/api/events'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
@@ -261,184 +263,193 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="animate-slide-in space-y-5 h-full flex flex-col">
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="文件服务器"
+      description="本地 SFTP / FTP / TFTP / HTTP 服务配置与实时传输日志"
+    >
+      <template #actions>
+        <span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-text-secondary">
+          <span class="size-1.5 rounded-full" :class="isRunning ? 'bg-success' : 'bg-text-muted/60'" aria-hidden="true" />
+          {{ isRunning ? '运行中' : '已停止' }} · 端口 <span class="font-mono tabular-nums">{{ currentConfig?.port || 0 }}</span>
+        </span>
+      </template>
+    </PageHeader>
+
     <!-- 控制面板 -->
-    <div class="bg-bg-card rounded-xl border border-border p-5 shadow-card">
+    <div class="shrink-0 rounded-xl border border-border bg-card p-5 shadow-card">
       <!-- 协议切换 -->
-      <div class="flex gap-2 mb-4">
-        <button
-          v-for="p in protocols" :key="p.key"
-          @click="activeProtocol = p.key"
-          :class="[
-            'px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200',
-            activeProtocol === p.key
-              ? 'bg-accent-bg text-accent border border-accent/30'
-              : 'bg-bg-hover text-text-secondary hover:text-text-primary border border-border'
-          ]"
-        >{{ p.label }}</button>
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div
+          class="inline-flex h-8 items-center gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5"
+          role="group"
+          aria-label="文件服务协议"
+        >
+          <button
+            v-for="p in protocols"
+            :key="p.key"
+            type="button"
+            :aria-pressed="activeProtocol === p.key"
+            class="inline-flex h-full items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors"
+            :class="activeProtocol === p.key ? 'bg-card text-foreground shadow-xs' : 'text-text-secondary hover:text-foreground'"
+            @click="activeProtocol = p.key"
+          >
+            <span v-if="runningStatus[p.key]" class="size-1.5 rounded-full bg-success" aria-hidden="true" />
+            {{ p.label }}
+          </button>
+        </div>
       </div>
 
       <!-- 配置表单 -->
-      <div v-if="currentConfig" class="flex gap-4 mb-4">
-        <!-- 端口 - 占 1/6 -->
-        <div class="space-y-1.5" :class="activeProtocol === 'tftp' ? 'w-[25%]' : activeProtocol === 'http' ? 'w-[15%]' : 'w-[16.666%]'">
-          <label class="text-sm font-medium text-text-primary">监听端口</label>
-          <input v-model.number="currentConfig.port" type="number"
-            class="w-full px-3 py-2 rounded-lg bg-bg-panel border border-border text-sm text-text-primary focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20 transition-all"
-            :disabled="isRunning" />
+      <div v-if="currentConfig" class="mb-4 grid grid-cols-1 gap-3 md:grid-cols-12">
+        <div class="space-y-1.5" :class="activeProtocol === 'tftp' ? 'md:col-span-3' : 'md:col-span-2'">
+          <label class="text-xs font-medium text-text-secondary">监听端口</label>
+          <input
+            v-model.number="currentConfig.port"
+            type="number"
+            class="h-8 w-full rounded-lg border border-input bg-card px-3 font-mono text-sm text-foreground tabular-nums outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="isRunning"
+          />
         </div>
-        <!-- HTTP 认证开关 -->
-        <div v-if="isHTTP" class="space-y-1.5 w-[15%]">
-          <label class="text-sm font-medium text-text-primary">基本认证</label>
-          <select v-model="enableAuth"
-            class="w-full px-3 py-2 rounded-lg bg-bg-panel border border-border text-sm text-text-primary focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20 transition-all"
-            :disabled="isRunning">
+
+        <div v-if="isHTTP" class="space-y-1.5 md:col-span-2">
+          <label class="text-xs font-medium text-text-secondary">基本认证</label>
+          <select
+            v-model="enableAuth"
+            class="h-8 w-full rounded-lg border border-input bg-card px-2.5 text-sm text-foreground outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="isRunning"
+          >
             <option :value="false">无认证</option>
             <option :value="true">基本认证</option>
           </select>
         </div>
-        <!-- 用户名 - 占 1/6 (TFTP 时不显示) -->
-        <div v-if="activeProtocol !== 'tftp' && (!isHTTP || enableAuth)" class="space-y-1.5" :class="isHTTP ? 'w-[15%]' : 'w-[16.666%]'">
-          <label class="text-sm font-medium text-text-primary">用户名</label>
-          <input v-model="currentConfig.username" type="text"
-            class="w-full px-3 py-2 rounded-lg bg-bg-panel border border-border text-sm text-text-primary focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20 transition-all"
-            :disabled="isRunning || (isHTTP && !enableAuth)" />
+
+        <div v-if="activeProtocol !== 'tftp' && (!isHTTP || enableAuth)" class="space-y-1.5 md:col-span-2">
+          <label class="text-xs font-medium text-text-secondary">用户名</label>
+          <input
+            v-model="currentConfig.username"
+            type="text"
+            class="h-8 w-full rounded-lg border border-input bg-card px-3 text-sm text-foreground outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="isRunning || (isHTTP && !enableAuth)"
+          />
         </div>
-        <!-- 密码 - 占 1/6 (TFTP 时不显示) -->
-        <div v-if="activeProtocol !== 'tftp' && (!isHTTP || enableAuth)" class="space-y-1.5" :class="isHTTP ? 'w-[15%]' : 'w-[16.666%]'">
-          <label class="text-sm font-medium text-text-primary">密码</label>
+
+        <div v-if="activeProtocol !== 'tftp' && (!isHTTP || enableAuth)" class="space-y-1.5 md:col-span-2">
+          <label class="text-xs font-medium text-text-secondary">密码</label>
           <div class="relative">
-            <input v-model="currentConfig.password" :type="showPassword ? 'text' : 'password'"
-              class="w-full px-3 py-2 pr-10 rounded-lg bg-bg-panel border border-border text-sm text-text-primary focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20 transition-all"
-              :disabled="isRunning || (isHTTP && !enableAuth)" />
+            <input
+              v-model="currentConfig.password"
+              :type="showPassword ? 'text' : 'password'"
+              class="h-8 w-full rounded-lg border border-input bg-card px-3 pr-9 text-sm text-foreground outline-none transition-colors hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isRunning || (isHTTP && !enableAuth)"
+            />
             <button
               type="button"
-              @click="showPassword = !showPassword"
               :title="showPassword ? '隐藏密码' : '查看密码'"
-              class="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text-primary transition-colors"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
               :disabled="isHTTP && !enableAuth"
+              @click="showPassword = !showPassword"
             >
-              <!-- 睁眼图标 - 密码可见 -->
-              <svg v-if="showPassword" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                <line x1="1" y1="1" x2="23" y2="23" />
-              </svg>
-              <!-- 闭眼图标 - 密码隐藏 -->
-              <svg v-else xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
+              <EyeOff v-if="showPassword" class="size-3.5" aria-hidden="true" />
+              <Eye v-else class="size-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>
-        <!-- 根目录 - 占 1/2 -->
-        <div class="space-y-1.5" :class="activeProtocol === 'tftp' ? 'w-3/4' : isHTTP ? 'flex-1' : 'w-1/2'">
-          <label class="text-sm font-medium text-text-primary">根目录</label>
-          <div class="relative flex gap-2">
-            <input v-model="currentConfig.homeDir" type="text"
-              class="flex-1 px-3 py-2 rounded-lg bg-bg-panel border border-border text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20 transition-all"
-              :disabled="isRunning" placeholder="文件服务根目录" />
-            <button
-              @click="selectHomeDir"
+
+        <div
+          class="space-y-1.5"
+          :class="activeProtocol === 'tftp' ? 'md:col-span-9' : isHTTP ? (enableAuth ? 'md:col-span-4' : 'md:col-span-8') : 'md:col-span-6'"
+        >
+          <label class="text-xs font-medium text-text-secondary">根目录</label>
+          <div class="flex gap-2">
+            <input
+              v-model="currentConfig.homeDir"
+              type="text"
+              class="h-8 flex-1 rounded-lg border border-input bg-card px-3 font-mono text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
               :disabled="isRunning"
-              class="px-3 py-2 rounded-lg bg-bg-hover border border-border text-text-secondary hover:text-text-primary hover:border-accent/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-              title="浏览目录"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-              </svg>
-            </button>
+              placeholder="文件服务根目录"
+            />
+            <Button variant="outline" :disabled="isRunning" title="浏览目录" @click="selectHomeDir">
+              <FolderOpen class="size-4" aria-hidden="true" />
+            </Button>
           </div>
         </div>
       </div>
 
       <!-- FTP 权限控制 -->
-      <div v-if="isFTP && currentConfig" class="flex gap-4 mb-4">
-        <label class="flex items-center gap-2 text-sm text-text-secondary">
-          <input v-model="currentConfig.allowGet" type="checkbox" class="w-4 h-4 rounded border-border accent-accent" :disabled="isRunning" />
+      <div v-if="isFTP && currentConfig" class="mb-4 flex flex-wrap gap-5">
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+          <input v-model="currentConfig.allowGet" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
           允许下载 (GET)
         </label>
-        <label class="flex items-center gap-2 text-sm text-text-secondary">
-          <input v-model="currentConfig.allowPut" type="checkbox" class="w-4 h-4 rounded border-border accent-accent" :disabled="isRunning" />
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+          <input v-model="currentConfig.allowPut" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
           允许上传 (PUT)
         </label>
-        <label class="flex items-center gap-2 text-sm text-text-secondary">
-          <input v-model="currentConfig.allowDel" type="checkbox" class="w-4 h-4 rounded border-border accent-accent" :disabled="isRunning" />
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+          <input v-model="currentConfig.allowDel" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
           允许删除 (DEL)
         </label>
-        <label class="flex items-center gap-2 text-sm text-text-secondary">
-          <input v-model="currentConfig.allowRename" type="checkbox" class="w-4 h-4 rounded border-border accent-accent" :disabled="isRunning" />
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+          <input v-model="currentConfig.allowRename" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
           允许重命名 (RENAME)
         </label>
       </div>
 
       <!-- HTTP 权限控制 -->
-      <div v-if="isHTTP && currentConfig" class="flex gap-4 mb-4">
-        <label class="flex items-center gap-2 text-sm text-text-secondary">
-          <input v-model="currentConfig.allowGet" type="checkbox" class="w-4 h-4 rounded border-border accent-accent" :disabled="isRunning" />
+      <div v-if="isHTTP && currentConfig" class="mb-4 flex flex-wrap gap-5">
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+          <input v-model="currentConfig.allowGet" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
           允许 GET（下载/浏览）
         </label>
-        <label class="flex items-center gap-2 text-sm text-text-secondary">
-          <input v-model="currentConfig.allowPut" type="checkbox" class="w-4 h-4 rounded border-border accent-accent" :disabled="isRunning" />
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+          <input v-model="currentConfig.allowPut" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
           允许 PUT/POST（上传）
         </label>
-        <label class="flex items-center gap-2 text-sm text-text-secondary">
-          <input v-model="currentConfig.allowDel" type="checkbox" class="w-4 h-4 rounded border-border accent-accent" :disabled="isRunning" />
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+          <input v-model="currentConfig.allowDel" type="checkbox" class="size-3.5 rounded border-border accent-accent" :disabled="isRunning" />
           允许 DELETE（删除）
         </label>
       </div>
 
-      <!-- 操作按钮和状态 -->
-      <div class="flex items-center justify-between">
-        <!-- 操作按钮 -->
-        <div class="flex gap-3">
-          <button @click="toggleServer"
-            :class="[
-              'px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-200',
-              isRunning
-                ? 'bg-error/10 text-error border border-error/30 hover:bg-error/20'
-                : 'bg-success/10 text-success border border-success/30 hover:bg-success/20'
-            ]"
-          >{{ isRunning ? '停止服务' : '启动服务' }}</button>
-          <button @click="saveConfig" :disabled="isRunning"
-            class="px-4 py-2 rounded-lg text-sm font-semibold bg-accent text-white border border-accent/30 hover:bg-accent/90 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-          >保存配置</button>
-          <button @click="disconnectAll" :disabled="!isRunning"
-            class="px-4 py-2 rounded-lg text-sm font-medium bg-bg-panel text-text-secondary border border-border hover:text-text-primary hover:border-accent/50 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-          >断开所有连接</button>
-        </div>
-
-        <!-- 状态指示 - 右上角 -->
-        <div class="flex items-center gap-2">
-          <span :class="['w-2 h-2 rounded-full', isRunning ? 'bg-success animate-pulse' : 'bg-text-muted']"></span>
-          <span class="text-sm text-text-secondary">
-            {{ isRunning ? '运行中' : '已停止' }} - 端口 {{ currentConfig?.port || 0 }}
-          </span>
-        </div>
+      <!-- 操作按钮 -->
+      <div class="flex flex-wrap items-center gap-2">
+        <Button
+          :variant="isRunning ? 'destructive' : 'default'"
+          @click="toggleServer"
+        >
+          {{ isRunning ? '停止服务' : '启动服务' }}
+        </Button>
+        <Button variant="outline" :disabled="isRunning" @click="saveConfig">
+          保存配置
+        </Button>
+        <Button variant="outline" :disabled="!isRunning" @click="disconnectAll">
+          断开所有连接
+        </Button>
       </div>
     </div>
 
     <!-- 日志面板 -->
-    <div class="flex-1 bg-bg-card rounded-xl border border-border overflow-hidden flex flex-col shadow-card">
-      <div class="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-panel">
-        <span class="text-sm font-semibold text-text-primary">服务日志</span>
-        <div class="flex gap-2">
-          <label class="flex items-center gap-2 text-xs text-text-secondary">
-            <input v-model="autoScroll" type="checkbox" class="w-3 h-3 rounded border-border accent-accent" />
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card">
+      <div class="flex items-center justify-between border-b border-border px-4 py-2.5">
+        <span class="text-sm font-semibold text-foreground">服务日志</span>
+        <div class="flex items-center gap-3">
+          <label class="flex cursor-pointer items-center gap-1.5 text-xs text-text-secondary">
+            <input v-model="autoScroll" type="checkbox" class="size-3.5 rounded border-border accent-accent" />
             自动滚动
           </label>
-          <button @click="clearLogs" class="px-3 py-1 rounded-lg text-xs bg-bg-hover text-text-muted hover:text-text-primary transition-colors">清除日志</button>
+          <Button variant="ghost" size="sm" @click="clearLogs">清除日志</Button>
         </div>
       </div>
-      <div ref="logsContainer" class="flex-1 overflow-auto p-3 font-mono text-xs bg-terminal-bg text-terminal-text scrollbar-custom">
-        <div v-if="logs.length === 0" class="text-center text-text-muted py-8">暂无日志记录</div>
-        <div v-for="(log, index) in logs" :key="index" class="flex gap-2 py-1 hover:bg-bg-hover/30 px-2 rounded transition-colors">
-          <span class="text-text-muted">{{ formatTime(log.timestamp) }}</span>
+      <div ref="logsContainer" class="scrollbar-custom flex-1 overflow-auto bg-terminal-bg p-3 font-mono text-xs text-terminal-text">
+        <div v-if="logs.length === 0" class="py-10 text-center text-text-muted">暂无日志记录</div>
+        <div v-for="(log, index) in logs" :key="index" class="flex gap-2 rounded px-2 py-1 transition-colors hover:bg-bg-hover/30">
+          <span class="text-text-muted tabular-nums">{{ formatTime(log.timestamp) }}</span>
           <span :class="getLevelClass(log.level)">[{{ log.level.toUpperCase() }}]</span>
           <span class="text-accent">[{{ log.protocol.toUpperCase() }}]</span>
           <span v-if="log.clientIp" class="text-warning">{{ log.clientIp }}</span>
           <span :class="getActionClass(log.action)">{{ log.action }}</span>
-          <span class="text-text-primary">{{ log.message }}</span>
+          <span class="text-terminal-text">{{ log.message }}</span>
           <span v-if="log.file" class="text-info">{{ log.file }}</span>
         </div>
       </div>

@@ -1,70 +1,67 @@
 <template>
-  <div class="animate-slide-in gap-5 h-full flex flex-col p-1">
-    <!-- 标题栏 -->
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border border-border bg-bg-panel/40 backdrop-blur-md shadow-sm flex-shrink-0">
-      <div>
-        <h1 class="text-lg font-semibold text-text-primary">新建任务</h1>
-        <p class="text-xs text-text-muted mt-1">配置执行目标设备与操作指令，发布并执行采集/备份/交互命令任务</p>
-      </div>
-      <div class="flex items-center gap-3">
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="任务创建"
+      description="配置执行目标设备与操作指令，发布采集、备份或交互命令任务"
+    >
+      <template #actions>
         <Button variant="outline" @click="goToTaskExecution">
-          <Send :size="16" />
+          <Send class="size-4" aria-hidden="true" />
           前往任务执行
         </Button>
         <Button
-          @click="openCreateModal"
           :disabled="!canCreate"
-          class="shadow-md shadow-primary/10"
+          @click="openCreateModal"
         >
-          <Plus :size="16" />
+          <Plus class="size-4" aria-hidden="true" />
           创建任务
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 主体区域：左右双栏布局 -->
-    <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 min-h-0 overflow-hidden">
+    <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden lg:grid-cols-12">
       <!-- 左侧面板: 基础配置与设备选择 -->
-      <div class="lg:col-span-4 flex flex-col gap-4 min-h-0">
+      <div class="flex min-h-0 flex-col gap-4 lg:col-span-4">
         
         <!-- 任务类型 -->
-        <Card class="border-border rounded-xl flex-shrink-0">
+        <Card class="shrink-0">
           <template #header>
             <div class="flex items-center gap-2">
-              <ClipboardList :size="16" class="text-primary" />
-              <span class="text-sm font-semibold">1. 选择任务类型</span>
+              <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">1</span>
+              <span class="text-sm font-semibold">选择任务类型</span>
             </div>
           </template>
-          <div role="radiogroup" aria-label="任务类型" class="w-full flex gap-1 rounded-lg border border-border p-1">
-            <label class="flex-1 cursor-pointer text-center text-xs">
+          <div role="radiogroup" aria-label="任务类型" class="flex w-full gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5">
+            <label class="flex-1 cursor-pointer text-center text-xs font-medium">
               <input v-model="selectedTaskType" type="radio" name="task-type" value="normal" class="peer sr-only" />
-              <span class="block rounded-md px-2 py-2 peer-checked:bg-primary peer-checked:text-white peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-primary">普通任务</span>
+              <span class="block rounded-md px-2 py-1.5 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">普通任务</span>
             </label>
-            <label class="flex-1 cursor-pointer text-center text-xs">
+            <label class="flex-1 cursor-pointer text-center text-xs font-medium">
               <input v-model="selectedTaskType" type="radio" name="task-type" value="topology" class="peer sr-only" />
-              <span class="block rounded-md px-2 py-2 peer-checked:bg-primary peer-checked:text-white peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-primary">拓扑采集</span>
+              <span class="block rounded-md px-2 py-1.5 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">拓扑采集</span>
             </label>
-            <label class="flex-1 cursor-pointer text-center text-xs">
+            <label class="flex-1 cursor-pointer text-center text-xs font-medium">
               <input v-model="selectedTaskType" type="radio" name="task-type" value="backup" class="peer sr-only" />
-              <span class="block rounded-md px-2 py-2 peer-checked:bg-primary peer-checked:text-white peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-primary">配置备份</span>
+              <span class="block rounded-md px-2 py-1.5 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">配置备份</span>
             </label>
           </div>
         </Card>
 
         <!-- 目标设备 -->
         <Card
-          class="border-border rounded-xl flex-1 flex flex-col min-h-0 [&>div:last-child]:flex [&>div:last-child]:flex-col [&>div:last-child]:flex-1 [&>div:last-child]:min-h-0"
+          class="flex min-h-0 flex-1 flex-col [&>div:last-child]:flex [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1 [&>div:last-child]:flex-col"
         >
           <template #header>
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
-                <Cpu :size="16" class="text-primary" />
-                <span class="text-sm font-semibold">2. 目标设备</span>
-                <Badge v-if="selectedDevices.length > 0" variant="info" size="sm" class="font-mono">
+                <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">2</span>
+                <span class="text-sm font-semibold">目标设备</span>
+                <Badge v-if="selectedDevices.length > 0" variant="info" size="sm" class="font-mono tabular-nums">
                   已选 {{ selectedDevices.length }}
                 </Badge>
               </div>
-              <Button variant="ghost" size="sm" class="text-primary" @click="goToDevices">
+              <Button variant="link" size="sm" class="h-auto p-0 text-xs" @click="goToDevices">
                 管理资产
               </Button>
             </div>
@@ -123,8 +120,8 @@
         >
           <template #header>
             <div class="flex items-center gap-2">
-              <ClipboardList :size="16" class="text-primary" />
-              <span class="text-sm font-semibold">3. 选择命令组</span>
+              <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">3</span>
+              <span class="text-sm font-semibold">选择命令组</span>
             </div>
           </template>
           <div class="flex-1 min-h-0">
@@ -142,8 +139,8 @@
         >
           <template #header>
             <div class="flex items-center gap-2">
-              <Folder :size="16" class="text-primary" />
-              <span class="text-sm font-semibold">3. 配置备份参数</span>
+              <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">3</span>
+              <span class="text-sm font-semibold">配置备份参数</span>
             </div>
           </template>
           <div class="flex-1 flex flex-col gap-4 min-h-0 overflow-y-auto scrollbar-custom pr-1">
@@ -193,8 +190,8 @@
           <template #header>
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
-                <Network :size="16" class="text-primary" />
-                <span class="text-sm font-semibold">3. 拓扑采集参数</span>
+                <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">3</span>
+                <span class="text-sm font-semibold">拓扑采集参数</span>
               </div>
               <div class="flex items-center gap-2">
                 <Button :loading="topologyPreviewLoading" @click="loadTopologyPreview" size="sm">
@@ -456,12 +453,8 @@ import { useRouter } from "vue-router";
 import {
   ArrowRight,
   Check,
-  ClipboardList,
-  Cpu,
-  Folder,
   Info,
   Loader2,
-  Network,
   Plus,
   RefreshCw,
   Send,
@@ -481,6 +474,7 @@ import {
   Select,
   Switch,
   Textarea,
+  PageHeader,
 } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import {

@@ -16,7 +16,7 @@ const emit = defineEmits<{
 
 <template>
   <div
-    class="min-h-[400px] md:h-full md:min-h-[700px] glass-panel border border-border flex flex-col overflow-hidden"
+    class="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card md:h-full md:min-h-0"
   >
     <div class="card-header">
       <div>
@@ -80,7 +80,7 @@ const emit = defineEmits<{
       <div
         v-for="(v, index) in variables"
         :key="index"
-        class="bg-bg-tertiary/40 border border-border backdrop-blur-sm flex flex-col rounded-xl shadow-sm hover:shadow-md transition-shadow group"
+        class="group flex flex-col rounded-lg border border-border bg-muted/40 transition-colors hover:border-text-muted/40"
         :class="
           ipBindingEnabled && index === 0
             ? 'border-warning/40 ring-1 ring-warning/20'

@@ -15,7 +15,6 @@
     --scrollbar-height: 6px;
     --scrollbar-track: transparent;
     --scrollbar-thumb: var(--color-border-default);
-    --scrollbar-thumb-hover: var(--color-accent-primary);
     --scrollbar-thumb-radius: 3px;
     --scrollbar-corner: transparent;
   }

@@ -178,7 +178,7 @@ const exportToCSV = () => {
   <div class="space-y-4">
     <!-- 输入模块 -->
     <section
-      class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4 md:p-5"
+      class="bg-card border border-border rounded-xl shadow-card p-4 md:p-5"
     >
       <h2
         class="text-sm font-semibold text-text-primary mb-3 flex items-center"
@@ -360,7 +360,7 @@ const exportToCSV = () => {
     <transition name="fade">
       <section
         v-if="subnettingEvaluation.subnets.length > 0"
-        class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4 md:p-5"
+        class="bg-card border border-border rounded-xl shadow-card p-4 md:p-5"
       >
         <div
           class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-3 gap-2"
@@ -394,7 +394,7 @@ const exportToCSV = () => {
             </span>
             <button
               @click="exportToCSV"
-              class="flex items-center text-sm font-medium text-white bg-accent hover:bg-accent/90 px-3 py-1 rounded-full shadow-glow transition-all focus:ring-2 focus:ring-accent outline-none"
+              class="flex items-center text-sm font-medium text-white bg-accent hover:bg-accent/90 px-3 py-1 rounded-full transition-all focus:ring-2 focus:ring-accent outline-none"
               title="导出为 CSV (Excel可打开)"
             >
               <svg
@@ -453,7 +453,7 @@ const exportToCSV = () => {
         >
           <table class="w-full text-left border-collapse min-w-[700px]">
             <thead
-              class="sticky top-0 bg-bg-tertiary backdrop-blur shadow-sm z-10 border-b border-border"
+              class="sticky top-0 bg-muted z-10 border-b border-border"
             >
               <tr>
                 <th
@@ -535,7 +535,7 @@ const exportToCSV = () => {
     <transition name="fade">
       <section
         v-if="evaluation.records.length > 0"
-        class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4 md:p-5"
+        class="bg-card border border-border rounded-xl shadow-card p-4 md:p-5"
       >
         <h2
           class="text-sm font-semibold text-text-primary mb-3 flex items-center"

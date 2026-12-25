@@ -4,6 +4,8 @@ import { Events } from '@wailsio/runtime'
 import * as TracertService from '@/bindings/github.com/NetWeaverGo/core/internal/ui/tracertservice'
 import type { TracertConfig, TracertProgress, TracertHopUpdate, TracertHopResult } from '@/bindings/github.com/NetWeaverGo/core/internal/icmp/models'
 import type { TracertRequest } from '@/bindings/github.com/NetWeaverGo/core/internal/ui/models'
+import { Play, Settings, Square } from '@lucide/vue'
+import { Button, PageHeader } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 import TracertSettingsModal from '@/components/tools/TracertSettingsModal.vue'
@@ -598,54 +600,30 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="h-full w-full flex flex-col relative bg-transparent">
-    <!-- Header -->
-    <div class="w-full relative z-10 mb-4 flex items-center justify-between">
-      <h1 class="text-xl font-bold text-text-primary flex items-center">
-        <span class="mr-2">🔍</span>
-        Tracert 路径探测
-      </h1>
-      <div class="flex gap-2">
-        <button
-          @click="showSettingsModal = true"
-          :disabled="isRunning"
-          class="px-4 py-2 bg-bg-tertiary hover:bg-bg-hover border border-border text-text-primary rounded-lg font-medium transition-all duration-200 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-          </svg>
+  <div class="animate-slide-in flex h-full w-full flex-col gap-4">
+    <PageHeader
+      title="路径探测"
+      description="逐跳路由追踪、丢包统计与归属地解析"
+    >
+      <template #actions>
+        <Button variant="outline" :disabled="isRunning" @click="showSettingsModal = true">
+          <Settings class="size-4" aria-hidden="true" />
           设置
-        </button>
-        <button
-          v-if="!isRunning"
-          @click="startTracert"
-          class="px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg font-medium transition-all duration-200 flex items-center gap-2"
-        >
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
+        </Button>
+        <Button v-if="!isRunning" variant="default" @click="startTracert">
+          <Play class="size-4" aria-hidden="true" />
           开始
-        </button>
-        <button
-          v-else
-          @click="stopTracert"
-          class="px-4 py-2 bg-error hover:opacity-90 text-text-inverse rounded-lg font-medium transition-all duration-200 flex items-center gap-2"
-        >
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
-          </svg>
+        </Button>
+        <Button v-else variant="destructive" @click="stopTracert">
+          <Square class="size-4" aria-hidden="true" />
           停止
-        </button>
-      </div>
-    </div>
-
+        </Button>
+      </template>
+    </PageHeader>
     <!-- Main Content -->
     <div class="flex-1 flex flex-col gap-4 overflow-hidden">
       <!-- Stats Panel -->
-      <section v-if="progress" class="bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4">
+      <section v-if="progress" class="bg-card border border-border rounded-xl shadow-card p-4">
         <div class="flex items-center justify-between mb-2">
           <div class="flex items-center gap-4">
             <span class="text-sm text-text-secondary">
@@ -675,27 +653,27 @@ onUnmounted(() => {
         <!-- Realtime stats -->
         <div v-if="realtimeStats" class="mt-3 pt-3 border-t border-border/50">
           <div class="grid grid-cols-6 gap-4 text-center">
-            <div class="bg-bg-tertiary/30 rounded-lg p-2">
+            <div class="bg-muted/50 rounded-lg p-2 tabular-nums">
               <div class="text-xs text-text-muted">已完成跳数</div>
               <div class="text-lg font-bold text-text-primary">{{ realtimeStats.totalHops }}</div>
             </div>
-            <div class="bg-bg-tertiary/30 rounded-lg p-2">
+            <div class="bg-muted/50 rounded-lg p-2 tabular-nums">
               <div class="text-xs text-text-muted">总发送</div>
               <div class="text-lg font-bold text-info">{{ realtimeStats.totalSent }}</div>
             </div>
-            <div class="bg-bg-tertiary/30 rounded-lg p-2">
+            <div class="bg-muted/50 rounded-lg p-2 tabular-nums">
               <div class="text-xs text-text-muted">总接收</div>
               <div class="text-lg font-bold text-success">{{ realtimeStats.totalRecv }}</div>
             </div>
-            <div class="bg-bg-tertiary/30 rounded-lg p-2">
+            <div class="bg-muted/50 rounded-lg p-2 tabular-nums">
               <div class="text-xs text-text-muted">平均延迟</div>
               <div class="text-lg font-bold text-text-primary">{{ realtimeStats.avgRtt > 0 ? realtimeStats.avgRtt.toFixed(1) + 'ms' : '-' }}</div>
             </div>
-            <div class="bg-bg-tertiary/30 rounded-lg p-2">
+            <div class="bg-muted/50 rounded-lg p-2 tabular-nums">
               <div class="text-xs text-text-muted">到达目标</div>
               <div class="text-lg font-bold" :class="realtimeStats.reached ? 'text-success' : 'text-text-muted'">{{ realtimeStats.reached ? '是' : '否' }}</div>
             </div>
-            <div class="bg-bg-tertiary/30 rounded-lg p-2">
+            <div class="bg-muted/50 rounded-lg p-2 tabular-nums">
               <div class="text-xs text-text-muted">当前轮次</div>
               <div class="text-lg font-bold text-accent">{{ realtimeStats.round }}</div>
             </div>
@@ -704,7 +682,7 @@ onUnmounted(() => {
       </section>
 
       <!-- Results Table -->
-      <section class="flex-1 bg-bg-secondary/60 backdrop-blur-sm border border-border rounded-xl shadow-md p-4 overflow-hidden flex flex-col">
+      <section class="flex-1 bg-card border border-border rounded-xl shadow-card p-4 overflow-hidden flex flex-col">
         <div class="flex items-center justify-between mb-3">
           <h2 class="text-sm font-semibold text-text-primary flex items-center">
             <svg class="w-5 h-5 mr-2 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">

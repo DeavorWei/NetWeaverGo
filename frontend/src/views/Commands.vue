@@ -1,42 +1,51 @@
 <template>
-  <div class="animate-slide-in space-y-5 h-full flex flex-col">
-    <!-- 标题栏 + 操作按钮 -->
-    <div class="flex items-center justify-between flex-shrink-0">
-      <p class="text-sm text-muted-foreground">管理命令组，支持创建、编辑、删除和导入导出</p>
-      <div class="flex gap-3">
+  <div class="animate-slide-in flex h-full flex-col gap-4">
+    <PageHeader
+      title="命令管理"
+      description="维护可复用的设备 CLI 命令组与标签分类"
+    >
+      <template #actions>
         <Button @click="openCreateModal">
-          <Plus class="h-4 w-4" />
+          <Plus class="size-4" aria-hidden="true" />
           新建命令组
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 搜索和筛选栏 -->
-    <div class="flex items-center gap-4 flex-shrink-0">
-      <div class="flex w-full max-w-md items-center gap-2">
-        <Search class="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <Input
-          v-model="searchKeyword"
-          placeholder="搜索命令组名称或描述..."
-          clearable
-          class="min-w-0 flex-1"
-        />
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <div class="w-72">
+          <Input
+            v-model="searchKeyword"
+            placeholder="搜索命令组名称或描述..."
+            clearable
+            class="w-full"
+          >
+            <template #prefix>
+              <Search class="size-3.5" aria-hidden="true" />
+            </template>
+          </Input>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="whitespace-nowrap text-xs text-muted-foreground">标签</span>
+          <Select v-model="selectedTag" :options="tagOptions" placeholder="全部" class="w-32" />
+        </div>
       </div>
-      <div class="flex items-center gap-2">
-        <span class="text-xs text-muted-foreground whitespace-nowrap">标签筛选:</span>
-        <Select v-model="selectedTag" :options="tagOptions" placeholder="全部" class="w-32" />
-      </div>
+      <span class="text-xs text-muted-foreground tabular-nums">
+        共 <strong class="font-medium text-foreground">{{ filteredGroups.length }}</strong> 个命令组
+      </span>
     </div>
 
     <!-- 命令组列表 -->
-    <div class="relative flex-1 overflow-auto scrollbar-custom min-h-0" :aria-busy="loading">
+    <div class="scrollbar-custom relative min-h-0 flex-1 overflow-auto" :aria-busy="loading">
       <div
         v-if="loading"
-        class="absolute inset-0 z-10 flex items-center justify-center bg-background/70"
+        class="absolute inset-0 z-10 flex items-center justify-center bg-card/75"
         role="status"
         aria-live="polite"
       >
-        <LoaderCircle class="h-6 w-6 animate-spin text-primary" aria-hidden="true" />
+        <LoaderCircle class="size-5 animate-spin text-primary" aria-hidden="true" />
         <span class="sr-only">加载中...</span>
       </div>
       <EmptyState
@@ -44,64 +53,62 @@
         title="暂无命令组"
         description="点击「新建命令组」开始创建"
       />
-      <div v-else class="grid grid-cols-2 gap-4">
+      <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
         <Card
           v-for="group in filteredGroups"
           :key="group.id"
-          class="group/card overflow-hidden p-0 transition-shadow hover:shadow-md"
+          :padded="false"
+          class="group/card flex flex-col overflow-hidden transition-colors hover:border-text-muted/40"
         >
           <!-- 卡片头部 -->
-          <div class="flex items-start justify-between px-4 py-3 border-b border-border bg-card">
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2 min-w-0">
-                  <FileText class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-                  <h3 class="text-sm font-semibold text-foreground truncate">{{ group.name }}</h3>
-                </div>
-                <!-- 标签贴近右侧 -->
-                <div class="flex flex-wrap gap-1 justify-end flex-shrink-0">
-                  <Badge v-for="tag in group.tags?.slice(0, 2)" :key="tag" size="sm">{{ tag }}</Badge>
-                  <Badge v-if="group.tags && group.tags.length > 2" size="sm">+{{ group.tags.length - 2 }}</Badge>
-                </div>
+          <div class="flex items-start justify-between gap-2 px-4 py-3">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <FileText class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <h3 class="truncate text-sm font-semibold text-foreground">{{ group.name }}</h3>
               </div>
-              <p class="text-xs text-muted-foreground line-clamp-1 mt-1">{{ group.description || '暂无描述' }}</p>
+              <p class="mt-1 line-clamp-1 text-xs text-muted-foreground">{{ group.description || '暂无描述' }}</p>
             </div>
-            <div class="flex items-center gap-1 opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity ml-2">
+            <div class="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100">
               <Tooltip content="编辑">
-                <Button variant="ghost" size="sm" class="h-8 w-8 p-0 text-primary" aria-label="编辑" @click="openEditModal(group)">
-                  <Pencil class="h-4 w-4" />
+                <Button variant="ghost" size="icon" class="size-7 text-text-secondary hover:text-primary" aria-label="编辑" @click="openEditModal(group)">
+                  <Pencil class="size-3.5" />
                 </Button>
               </Tooltip>
               <Tooltip content="复制">
-                <Button variant="ghost" size="sm" class="h-8 w-8 p-0 text-primary" aria-label="复制" @click="duplicateGroup(group.id)">
-                  <Copy class="h-4 w-4" />
+                <Button variant="ghost" size="icon" class="size-7 text-text-secondary hover:text-primary" aria-label="复制" @click="duplicateGroup(group.id)">
+                  <Copy class="size-3.5" />
                 </Button>
               </Tooltip>
               <Tooltip content="删除">
-                <Button variant="ghost" size="sm" class="h-8 w-8 p-0 text-destructive" aria-label="删除" @click="confirmDelete(group)">
-                  <Trash2 class="h-4 w-4" />
+                <Button variant="ghost" size="icon" class="size-7 text-text-secondary hover:text-destructive" aria-label="删除" @click="confirmDelete(group)">
+                  <Trash2 class="size-3.5" />
                 </Button>
               </Tooltip>
             </div>
           </div>
 
           <!-- 命令预览 -->
-          <div class="px-4 py-3 border-t border-border">
-            <div class="flex items-center justify-between text-xs text-muted-foreground mb-2">
-              <span>命令列表 ({{ group.commands.length }} 条)</span>
-              <Button variant="ghost" size="sm" class="text-primary" @click="openPreviewModal(group)">
-                <Eye class="h-4 w-4" />
+          <div class="flex-1 px-4 pb-3">
+            <div class="mb-1.5 flex items-center justify-between text-xs text-muted-foreground">
+              <span class="tabular-nums">共 {{ group.commands.length }} 条命令</span>
+              <Button variant="link" size="sm" class="h-auto p-0 text-xs" @click="openPreviewModal(group)">
+                <Eye class="size-3.5" />
                 预览
               </Button>
             </div>
-            <div class="text-xs text-muted-foreground line-clamp-2 font-mono">
+            <div class="line-clamp-2 rounded-lg bg-muted/60 px-3 py-2 font-mono text-xs text-text-secondary">
               {{ group.commands.slice(0, 2).join('; ') }}{{ group.commands.length > 2 ? '...' : '' }}
             </div>
           </div>
 
           <!-- 卡片底部 -->
-          <div class="px-4 py-2 border-t border-border bg-muted/30 text-xs text-muted-foreground flex items-center justify-between">
-            <span>更新于: {{ formatDate(group.updatedAt) }}</span>
+          <div class="flex items-center justify-between gap-2 border-t border-border/70 px-4 py-2 text-xs text-muted-foreground">
+            <div class="flex min-w-0 flex-wrap gap-1">
+              <Badge v-for="tag in group.tags?.slice(0, 2)" :key="tag" variant="secondary" size="sm">{{ tag }}</Badge>
+              <Badge v-if="group.tags && group.tags.length > 2" variant="secondary" size="sm">+{{ group.tags.length - 2 }}</Badge>
+            </div>
+            <span class="shrink-0 tabular-nums">{{ formatDate(group.updatedAt) }}</span>
           </div>
         </Card>
       </div>
@@ -253,7 +260,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { Plus, Search, FileText, Pencil, Copy, Trash2, Eye, X, LoaderCircle } from '@lucide/vue'
-import { Button, Input, Textarea, Select, Badge, Card, Dialog, ConfirmDialog, EmptyState, Tooltip } from '@/shared/components/ui'
+import { Button, Input, Textarea, Select, Badge, Card, Dialog, ConfirmDialog, EmptyState, Tooltip, PageHeader } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
 import type { CommandGroup } from '../services/api'
 import { CommandGroupAPI } from '../services/api'

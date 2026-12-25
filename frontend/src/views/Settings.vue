@@ -1,13 +1,9 @@
 <template>
   <div class="settings-page animate-slide-in">
-    <!-- 页面标题 -->
-    <div class="settings-page-header">
-      <div class="space-y-1">
-        <h2 class="settings-page-title">系统设置</h2>
-        <p class="settings-page-subtitle">管理应用全局参数、日志策略、SSH 安全策略与拓扑命令配置</p>
-      </div>
-      <div class="settings-page-badge">Global Preferences</div>
-    </div>
+    <PageHeader
+      title="系统设置"
+      description="管理全局执行参数、外观主题、SSH 安全策略、拓扑命令与风险命令规则"
+    />
 
     <!-- 加载状态 -->
     <div v-if="loading" class="settings-loading">
@@ -20,6 +16,7 @@
       <div class="custom-settings-tabs">
         <Tabs
           v-model="activeTab"
+          variant="underline"
           :tabs="[
             { label: '常规设置', value: 'general' },
             { label: '拓扑命令配置', value: 'topologyCmd' },
@@ -380,7 +377,7 @@ import RuntimeConfigPanel from '../components/settings/RuntimeConfigPanel.vue'
 import HelpTip from '../components/common/HelpTip.vue'
 import TopologyCommandConfig from './TopologyCommandConfig.vue'
 import RiskCommandPanel from '../components/settings/RiskCommandPanel.vue'
-import { Button, Input, Select, Switch, Tabs, Dialog } from '@/shared/components/ui'
+import { Button, Input, Select, Switch, Tabs, Dialog, PageHeader } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 
@@ -984,9 +981,7 @@ onMounted(() => {
 /* 操作按钮区域 */
 .settings-actions {
   @apply sticky bottom-0 z-[5] flex justify-end gap-3 p-3;
-  @apply border border-border rounded-xl;
-  background: color-mix(in srgb, var(--color-bg-primary) 84%, transparent);
-  @apply backdrop-blur-sm;
+  @apply border border-border rounded-xl bg-card shadow-card;
 }
 
 .runtime-panel-wrap {

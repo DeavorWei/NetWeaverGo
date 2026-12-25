@@ -51,7 +51,7 @@ function clear(): void {
       :disabled="disabled"
       :readonly="readonly"
       :class="cn(
-        'flex w-full rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        'flex w-full rounded-lg border border-input bg-card px-3 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground hover:border-text-muted/40 focus-visible:border-border-focus focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-50',
         size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8',
         slots.prefix && 'pl-8',
         clearable && isPasswordToggleable ? 'pr-14' : (clearable || isPasswordToggleable) && 'pr-8',

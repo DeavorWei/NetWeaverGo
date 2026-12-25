@@ -1,5 +1,5 @@
 <template>
-  <div class="col-span-7 bg-bg-secondary rounded-lg border border-border p-4 flex flex-col min-h-0">
+  <div class="col-span-7 flex min-h-0 flex-col rounded-xl border border-border bg-card p-4 shadow-card">
     <div class="flex items-center justify-between pb-3 border-b border-border">
       <div class="flex items-center gap-2">
         <span class="font-medium text-sm text-text-primary">回显测试面板 (Echo Test Pane)</span>
