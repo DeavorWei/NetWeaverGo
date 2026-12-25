@@ -21,6 +21,12 @@ var ProtocolDefaultPorts = map[string]int{
 // ValidProtocols 有效协议列表
 var ValidProtocols = []string{"SSH", "SNMP", "TELNET"}
 
+// ValidConnectModes 有效连接模式列表
+var ValidConnectModes = []string{"direct", "jumphost", "proxy"}
+
+// ValidCharsets 有效字符集列表（空字符串表示默认 UTF-8 直通）
+var ValidCharsets = []string{"", "auto", "utf-8", "gbk", "gb18030", "big5"}
+
 const (
 	defaultInventoryFile = "inventory.csv"
 	defaultConfigFile    = "config.txt"
@@ -89,6 +95,36 @@ func isValidProtocol(protocol string) bool {
 	return false
 }
 
+// IsValidProtocol 检查协议是否有效（导出供 Service 层使用）
+func IsValidProtocol(protocol string) bool {
+	return isValidProtocol(strings.ToUpper(strings.TrimSpace(protocol)))
+}
+
+// IsValidConnectMode 检查连接模式是否有效
+func IsValidConnectMode(mode string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(mode))
+	if normalized == "" {
+		return true
+	}
+	for _, m := range ValidConnectModes {
+		if m == normalized {
+			return true
+		}
+	}
+	return false
+}
+
+// IsValidCharset 检查字符集是否有效
+func IsValidCharset(charset string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(charset))
+	for _, c := range ValidCharsets {
+		if c == normalized {
+			return true
+		}
+	}
+	return false
+}
+
 // GetDefaultPort 根据协议获取默认端口
 func GetDefaultPort(protocol string) int {
 	if port, ok := ProtocolDefaultPorts[strings.ToUpper(protocol)]; ok {
@@ -117,6 +153,23 @@ func ValidateDevice(device *models.DeviceAsset) error {
 		return fmt.Errorf("无效的协议类型: %s", device.Protocol)
 	}
 
+	if !IsValidConnectMode(device.ConnectMode) {
+		return fmt.Errorf("无效的连接模式: %s", device.ConnectMode)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(device.ConnectMode), "jumphost") {
+		if device.JumpHostID == nil || *device.JumpHostID == 0 {
+			return fmt.Errorf("跳板机连接模式必须指定有效的跳板机设备")
+		}
+		if device.ID != 0 && *device.JumpHostID == device.ID {
+			return fmt.Errorf("设备的跳板机不能指向自身")
+		}
+	}
+
+	if !IsValidCharset(device.Charset) {
+		return fmt.Errorf("无效的字符集: %s", device.Charset)
+	}
+
 	return nil
 }
 
@@ -128,6 +181,16 @@ func NormalizeDevice(device *models.DeviceAsset) {
 	device.Username = strings.TrimSpace(device.Username)
 	device.Password = strings.TrimSpace(device.Password)
 	device.Group = strings.TrimSpace(device.Group)
+	device.Charset = strings.ToLower(strings.TrimSpace(device.Charset))
+	device.ConnectMode = strings.ToLower(strings.TrimSpace(device.ConnectMode))
+	if device.ConnectMode == "" {
+		device.ConnectMode = "direct"
+	}
+	if device.ConnectMode != "jumphost" {
+		device.JumpHostID = nil
+	} else if device.JumpHostID != nil && *device.JumpHostID == 0 {
+		device.JumpHostID = nil
+	}
 }
 
 // SaveCommands 保存命令列表到默认命令组

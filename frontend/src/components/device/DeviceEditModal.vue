@@ -137,6 +137,40 @@
 
       <div class="space-y-1.5">
         <label class="block space-y-1.5">
+          <span class="text-sm text-text-primary">连接模式</span>
+          <Select
+            v-model="localForm.connectMode"
+            :options="connectModeOptions"
+            placeholder="直连 (direct)"
+            size="default"
+          />
+        </label>
+        <div v-if="localForm.connectMode === 'jumphost'" class="space-y-1.5 pt-1">
+          <label class="block space-y-1.5">
+            <span class="text-sm text-text-primary">跳板机设备</span>
+            <Select
+              v-model="jumpHostModel"
+              :options="jumpHostOptions"
+              :disabled="jumpHostOptions.length === 0"
+              placeholder="请选择跳板机设备"
+              size="default"
+              :aria-invalid="Boolean(fieldErrors.jumpHostID)"
+            />
+          </label>
+          <p v-if="fieldErrors.jumpHostID" class="text-xs text-error" role="alert">
+            {{ fieldErrors.jumpHostID }}
+          </p>
+          <p v-else-if="jumpHostOptions.length === 0" class="text-xs text-text-muted">
+            暂无可选跳板机设备
+          </p>
+        </div>
+        <p v-else-if="localForm.connectMode === 'proxy'" class="text-xs text-text-muted">
+          将使用“系统设置”中的全局代理地址进行连接
+        </p>
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="block space-y-1.5">
           <span class="text-sm text-text-primary">字符集</span>
           <Select
             v-model="localForm.charset"
@@ -234,19 +268,24 @@ import { Eye, EyeOff, X } from "@lucide/vue";
 import { Badge, Button, Dialog, Input, Select } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import type { DeviceFormData, IpRangeHint } from "@/composables/useDeviceForm";
+import type { DeviceAssetListItem } from "@/bindings/github.com/NetWeaverGo/core/internal/models/models";
 
 interface Props {
   show: boolean;
   isEditing: boolean;
+  editingDeviceId?: number | null;
   formData?: DeviceFormData;
   validProtocols?: string[];
   protocolDefaultPorts?: Record<string, number>;
+  jumpHostCandidates?: DeviceAssetListItem[];
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  editingDeviceId: null,
   formData: undefined,
   validProtocols: () => ["SSH", "SNMP", "TELNET"],
   protocolDefaultPorts: () => ({ SSH: 22, SNMP: 161, TELNET: 23 }),
+  jumpHostCandidates: () => [],
 });
 
 interface Emits {
@@ -260,7 +299,7 @@ interface SelectOption {
   value: string;
 }
 
-type ValidatedField = "ip" | "protocol" | "port";
+type ValidatedField = "ip" | "protocol" | "port" | "jumpHostID";
 
 const emit = defineEmits<Emits>();
 const dialogOpen = computed({
@@ -281,6 +320,7 @@ const fieldErrors = reactive<Record<ValidatedField, string>>({
   ip: "",
   protocol: "",
   port: "",
+  jumpHostID: "",
 });
 const portInput = ref(String(localForm.value.port));
 
@@ -327,6 +367,33 @@ const roleChoices: SelectOption[] = [
 ];
 const vendorOptions = computed(() => withCustomOption(vendorChoices, localForm.value.vendor));
 const roleOptions = computed(() => withCustomOption(roleChoices, localForm.value.role));
+const connectModeOptions: SelectOption[] = [
+  { label: "直连 (direct)", value: "direct" },
+  { label: "跳板机 (jumphost)", value: "jumphost" },
+  { label: "全局代理 (proxy)", value: "proxy" },
+];
+const jumpHostOptions = computed(() =>
+  props.jumpHostCandidates
+    .filter((device) => device.id !== props.editingDeviceId)
+    .map((device) => {
+      const suffix = device.displayName
+        ? ` - ${device.displayName}`
+        : device.group
+          ? ` (${device.group})`
+          : "";
+      return {
+        label: `${device.ip}${suffix}`,
+        value: device.id,
+      };
+    }),
+);
+const jumpHostModel = computed({
+  get: () => localForm.value.jumpHostID ?? undefined,
+  set: (value: string | number | undefined) => {
+    localForm.value.jumpHostID = value ? Number(value) : null;
+    fieldErrors.jumpHostID = "";
+  },
+});
 const charsetOptions: SelectOption[] = [
   { label: "默认（UTF-8 直通）", value: "" },
   { label: "自动探测 (auto)", value: "auto" },
@@ -378,6 +445,16 @@ onUnmounted(() => {
 });
 
 watch(
+  () => localForm.value.connectMode,
+  (mode) => {
+    if (mode !== "jumphost") {
+      localForm.value.jumpHostID = null;
+      fieldErrors.jumpHostID = "";
+    }
+  },
+);
+
+watch(
   () => localForm.value.ip,
   (newIp) => {
     ipRangeHint.value = parseIpRange(newIp);
@@ -398,6 +475,8 @@ function createEmptyForm(): DeviceFormData {
     site: "",
     displayName: "",
     description: "",
+    connectMode: "direct",
+    jumpHostID: null,
     charset: "",
   };
 }
@@ -473,6 +552,15 @@ function validateField(field: ValidatedField): boolean {
     fieldErrors.ip = validateIpInput(localForm.value.ip).error;
   } else if (field === "protocol") {
     fieldErrors.protocol = localForm.value.protocol ? "" : "请选择协议";
+  } else if (field === "jumpHostID") {
+    if (localForm.value.connectMode === "jumphost") {
+      fieldErrors.jumpHostID =
+        localForm.value.jumpHostID && localForm.value.jumpHostID > 0
+          ? ""
+          : "请选择跳板机设备";
+    } else {
+      fieldErrors.jumpHostID = "";
+    }
   } else {
     normalizePort();
     fieldErrors.port = portInput.value.trim() && Number.isFinite(localForm.value.port)
@@ -486,6 +574,7 @@ function clearValidation() {
   fieldErrors.ip = "";
   fieldErrors.protocol = "";
   fieldErrors.port = "";
+  fieldErrors.jumpHostID = "";
 }
 
 function onProtocolChange() {
@@ -521,7 +610,7 @@ function resetForm() {
 
 function handleSubmit() {
   if (isSaving.value) return;
-  const fields: ValidatedField[] = ["ip", "protocol", "port"];
+  const fields: ValidatedField[] = ["ip", "protocol", "port", "jumpHostID"];
   const results = fields.map((field) => validateField(field));
   if (results.some((valid) => !valid)) return;
   emit("save", { ...localForm.value, tags: [...localForm.value.tags] });

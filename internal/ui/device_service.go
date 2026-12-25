@@ -21,6 +21,27 @@ type DeviceService struct {
 	repo     repository.DeviceRepository
 }
 
+// BatchUpdateDeviceConnectionRequest 批量修改设备连接属性请求
+// 各连接属性字段均为指针类型：nil 表示保持原值不变，非 nil 表示按新值覆盖。
+type BatchUpdateDeviceConnectionRequest struct {
+	DeviceIDs   []uint  `json:"deviceIds"`
+	Protocol    *string `json:"protocol,omitempty"`
+	Port        *int    `json:"port,omitempty"`
+	Username    *string `json:"username,omitempty"`
+	Password    *string `json:"password,omitempty"`
+	ConnectMode *string `json:"connectMode,omitempty"`
+	JumpHostID  *uint   `json:"jumpHostID,omitempty"`
+	Charset     *string `json:"charset,omitempty"`
+}
+
+func cloneUintPtr(v *uint) *uint {
+	if v == nil {
+		return nil
+	}
+	copied := *v
+	return &copied
+}
+
 // NewDeviceService 创建设备服务实例
 func NewDeviceService(db *gorm.DB) *DeviceService {
 	return NewDeviceServiceWithRepo(repository.NewDeviceRepositoryWithDB(db))
@@ -99,6 +120,23 @@ func validateDeviceSecurityParams(device *models.DeviceAsset) error {
 	return nil
 }
 
+// validateJumpHostExists 校验跳板机设备是否存在且未指向自身
+func (s *DeviceService) validateJumpHostExists(deviceID uint, connectMode string, jumpHostID *uint) error {
+	if !strings.EqualFold(strings.TrimSpace(connectMode), "jumphost") {
+		return nil
+	}
+	if jumpHostID == nil || *jumpHostID == 0 {
+		return fmt.Errorf("跳板机连接模式必须指定有效的跳板机设备")
+	}
+	if deviceID != 0 && *jumpHostID == deviceID {
+		return fmt.Errorf("设备的跳板机不能指向自身")
+	}
+	if _, err := s.repo.FindByID(*jumpHostID); err != nil {
+		return fmt.Errorf("关联的跳板机设备不存在 (ID: %d)", *jumpHostID)
+	}
+	return nil
+}
+
 // AddDevice 新增设备
 func (s *DeviceService) AddDevice(device models.DeviceAsset) error {
 	// 标准化设备信息
@@ -111,6 +149,11 @@ func (s *DeviceService) AddDevice(device models.DeviceAsset) error {
 
 	// 校验设备信息
 	if err := config.ValidateDevice(&device); err != nil {
+		return err
+	}
+
+	// 校验跳板机是否存在
+	if err := s.validateJumpHostExists(0, device.ConnectMode, device.JumpHostID); err != nil {
 		return err
 	}
 
@@ -138,6 +181,10 @@ func (s *DeviceService) AddDevices(devices []models.DeviceAsset) error {
 	for i := range devices {
 		config.NormalizeDevice(&devices[i])
 
+		if err := s.validateJumpHostExists(0, devices[i].ConnectMode, devices[i].JumpHostID); err != nil {
+			return fmt.Errorf("第 %d 台设备: %v", i+1, err)
+		}
+
 		rangeResult, rangeErr := parseIPv4LastOctetRange(devices[i].IP)
 		if rangeErr != nil {
 			return fmt.Errorf("第 %d 台设备: %v", i+1, rangeErr)
@@ -147,6 +194,7 @@ func (s *DeviceService) AddDevices(devices []models.DeviceAsset) error {
 			for _, ip := range rangeResult.List {
 				newDevice := devices[i]
 				newDevice.IP = ip
+				newDevice.JumpHostID = cloneUintPtr(devices[i].JumpHostID)
 				if err := config.ValidateDevice(&newDevice); err != nil {
 					return fmt.Errorf("第 %d 台设备: 展开后 IP %s 校验失败: %v", i+1, ip, err)
 				}
@@ -205,45 +253,7 @@ func (s *DeviceService) UpdateDevice(id uint, device models.DeviceAsset) error {
 	}
 
 	// 字段合并：非零值覆盖，零值保留原值
-	if device.IP != "" {
-		existing.IP = device.IP
-	}
-	if device.Protocol != "" {
-		existing.Protocol = device.Protocol
-	}
-	if device.Port != 0 {
-		existing.Port = device.Port
-	}
-	if device.Username != "" {
-		existing.Username = device.Username
-	}
-	// Password: 使用统一密码合并规则
-	pwdResult := config.MergePassword(existing.Password, device.Password)
-	existing.Password = pwdResult.Password
-	if device.Group != "" {
-		existing.Group = device.Group
-	}
-	if device.DisplayName != "" {
-		existing.DisplayName = device.DisplayName
-	}
-	if device.Vendor != "" {
-		existing.Vendor = device.Vendor
-	}
-	if device.Role != "" {
-		existing.Role = device.Role
-	}
-	if device.Site != "" {
-		existing.Site = device.Site
-	}
-	if device.Description != "" {
-		existing.Description = device.Description
-	}
-	if len(device.Tags) > 0 {
-		existing.Tags = device.Tags
-	}
-	if device.Charset != "" {
-		existing.Charset = device.Charset
-	}
+	mergeDeviceFields(existing, device)
 
 	// 标准化
 	config.NormalizeDevice(existing)
@@ -258,11 +268,16 @@ func (s *DeviceService) UpdateDevice(id uint, device models.DeviceAsset) error {
 		return err
 	}
 
+	// 校验跳板机是否存在且未指向自身
+	if err := s.validateJumpHostExists(existing.ID, existing.ConnectMode, existing.JumpHostID); err != nil {
+		return err
+	}
+
 	// IP 冲突检查
-	if device.IP != "" {
-		conflict, err := s.repo.FindByIP(device.IP)
+	if strings.TrimSpace(device.IP) != "" {
+		conflict, err := s.repo.FindByIP(existing.IP)
 		if err == nil && conflict.ID != id {
-			logger.Warn("DeviceService", "-", "更新设备失败，IP 冲突: %s (设备 %d 与 %d)", device.IP, id, conflict.ID)
+			logger.Warn("DeviceService", "-", "更新设备失败，IP 冲突: %s (设备 %d 与 %d)", existing.IP, id, conflict.ID)
 			return fmt.Errorf("IP 地址已被其他设备使用")
 		}
 	}
@@ -270,24 +285,24 @@ func (s *DeviceService) UpdateDevice(id uint, device models.DeviceAsset) error {
 	return s.repo.Update(existing)
 }
 
-// mergeDeviceFields 字段合并：非零值覆盖，零值保留原值（供批量更新使用）
+// mergeDeviceFields 字段合并：非零值覆盖，零值保留原值（供单设备及批量更新使用）
 func mergeDeviceFields(existing *models.DeviceAsset, incoming models.DeviceAsset) {
-	if incoming.IP != "" {
+	if strings.TrimSpace(incoming.IP) != "" {
 		existing.IP = incoming.IP
 	}
-	if incoming.Protocol != "" {
+	if strings.TrimSpace(incoming.Protocol) != "" {
 		existing.Protocol = incoming.Protocol
 	}
 	if incoming.Port != 0 {
 		existing.Port = incoming.Port
 	}
-	if incoming.Username != "" {
+	if strings.TrimSpace(incoming.Username) != "" {
 		existing.Username = incoming.Username
 	}
 	// Password: 使用统一密码合并规则
-	pwdResult := config.MergePassword(existing.Password, incoming.Password)
+	pwdResult := config.MergePassword(existing.Password, strings.TrimSpace(incoming.Password))
 	existing.Password = pwdResult.Password
-	if incoming.Group != "" {
+	if strings.TrimSpace(incoming.Group) != "" {
 		existing.Group = incoming.Group
 	}
 	if incoming.DisplayName != "" {
@@ -296,8 +311,19 @@ func mergeDeviceFields(existing *models.DeviceAsset, incoming models.DeviceAsset
 	if incoming.Vendor != "" {
 		existing.Vendor = incoming.Vendor
 	}
-	if incoming.Charset != "" {
+	if strings.TrimSpace(incoming.Charset) != "" {
 		existing.Charset = incoming.Charset
+	}
+	if strings.TrimSpace(incoming.ConnectMode) != "" {
+		mode := strings.ToLower(strings.TrimSpace(incoming.ConnectMode))
+		existing.ConnectMode = mode
+		if mode == "jumphost" {
+			existing.JumpHostID = cloneUintPtr(incoming.JumpHostID)
+		} else {
+			existing.JumpHostID = nil
+		}
+	} else if incoming.JumpHostID != nil {
+		existing.JumpHostID = cloneUintPtr(incoming.JumpHostID)
 	}
 	if incoming.Role != "" {
 		existing.Role = incoming.Role
@@ -322,7 +348,6 @@ func (s *DeviceService) UpdateDevices(devices []models.DeviceAsset) error {
 	// 校验阶段
 	ids := make([]uint, 0, len(devices))
 	for i := range devices {
-		config.NormalizeDevice(&devices[i])
 		if devices[i].ID == 0 {
 			return fmt.Errorf("批量更新时存在无效设备 ID")
 		}
@@ -342,7 +367,7 @@ func (s *DeviceService) UpdateDevices(devices []models.DeviceAsset) error {
 		existingMap[existingDevices[i].ID] = &existingDevices[i]
 	}
 
-	// 字段合并 + 校验
+	// 字段合并 + 标准化 + 校验
 	merged := make([]models.DeviceAsset, 0, len(devices))
 	for i := range devices {
 		existing, ok := existingMap[devices[i].ID]
@@ -351,9 +376,168 @@ func (s *DeviceService) UpdateDevices(devices []models.DeviceAsset) error {
 			return fmt.Errorf("设备不存在 (ID: %d)", devices[i].ID)
 		}
 		mergeDeviceFields(existing, devices[i])
+		config.NormalizeDevice(existing)
+		if err := validateDeviceSecurityParams(existing); err != nil {
+			return fmt.Errorf("第 %d 台设备校验失败: %v", i+1, err)
+		}
 		if err := config.ValidateDevice(existing); err != nil {
 			return fmt.Errorf("第 %d 台设备校验失败: %v", i+1, err)
 		}
+		if err := s.validateJumpHostExists(existing.ID, existing.ConnectMode, existing.JumpHostID); err != nil {
+			return fmt.Errorf("第 %d 台设备校验失败: %v", i+1, err)
+		}
+		merged = append(merged, *existing)
+	}
+
+	return s.repo.UpdateBatch(merged)
+}
+
+// BatchUpdateDeviceConnections 批量修改设备连接属性（协议、端口、用户名、密码、连接模式、跳板机、字符集）
+// 仅覆盖请求中非 nil 的连接属性字段，未选中的字段保持原值不变；整体在事务中原子提交。
+func (s *DeviceService) BatchUpdateDeviceConnections(req BatchUpdateDeviceConnectionRequest) error {
+	if len(req.DeviceIDs) == 0 {
+		return fmt.Errorf("请选择至少一台设备")
+	}
+
+	hasUpdates := req.Protocol != nil ||
+		req.Port != nil ||
+		req.Username != nil ||
+		req.Password != nil ||
+		req.ConnectMode != nil ||
+		req.JumpHostID != nil ||
+		req.Charset != nil
+	if !hasUpdates {
+		return fmt.Errorf("请至少选择一项需要修改的连接属性")
+	}
+
+	// 去重并校验设备 ID
+	uniqueIDs := make([]uint, 0, len(req.DeviceIDs))
+	seenIDs := make(map[uint]struct{}, len(req.DeviceIDs))
+	for _, id := range req.DeviceIDs {
+		if id == 0 {
+			return fmt.Errorf("批量修改时存在无效设备 ID")
+		}
+		if _, exists := seenIDs[id]; !exists {
+			seenIDs[id] = struct{}{}
+			uniqueIDs = append(uniqueIDs, id)
+		}
+	}
+
+	// 前置校验连接属性入参
+	var normalizedProtocol string
+	if req.Protocol != nil {
+		normalizedProtocol = strings.ToUpper(strings.TrimSpace(*req.Protocol))
+		if !config.IsValidProtocol(normalizedProtocol) {
+			return fmt.Errorf("无效的协议类型: %s", *req.Protocol)
+		}
+	}
+
+	if req.Port != nil {
+		if !security.ValidatePort(*req.Port) {
+			return fmt.Errorf("端口号必须在 1-65535 之间")
+		}
+	}
+
+	var normalizedCharset string
+	if req.Charset != nil {
+		normalizedCharset = strings.ToLower(strings.TrimSpace(*req.Charset))
+		if !config.IsValidCharset(normalizedCharset) {
+			return fmt.Errorf("无效的字符集: %s", *req.Charset)
+		}
+	}
+
+	var normalizedConnectMode string
+	if req.ConnectMode != nil {
+		normalizedConnectMode = strings.ToLower(strings.TrimSpace(*req.ConnectMode))
+		if normalizedConnectMode == "" {
+			normalizedConnectMode = "direct"
+		}
+		if !config.IsValidConnectMode(normalizedConnectMode) {
+			return fmt.Errorf("无效的连接模式: %s", *req.ConnectMode)
+		}
+		if normalizedConnectMode == "jumphost" {
+			if req.JumpHostID == nil || *req.JumpHostID == 0 {
+				return fmt.Errorf("跳板机连接模式必须指定有效的跳板机设备")
+			}
+		}
+	}
+
+	// 若指定了跳板机，提前校验跳板机存在性及自引用
+	shouldValidateJumpHost := (req.ConnectMode != nil && normalizedConnectMode == "jumphost") ||
+		(req.ConnectMode == nil && req.JumpHostID != nil && *req.JumpHostID > 0)
+	if shouldValidateJumpHost && req.JumpHostID != nil {
+		if _, exists := seenIDs[*req.JumpHostID]; exists {
+			return fmt.Errorf("跳板机设备不能包含在当前待修改的设备列表中")
+		}
+		if _, err := s.repo.FindByID(*req.JumpHostID); err != nil {
+			return fmt.Errorf("关联的跳板机设备不存在 (ID: %d)", *req.JumpHostID)
+		}
+	}
+
+	// 单次批量查询现有设备
+	existingDevices, err := s.repo.FindByIDs(uniqueIDs)
+	if err != nil {
+		logger.Error("DeviceService", "-", "批量修改连接属性查询设备失败: %v", err)
+		return fmt.Errorf("查询设备失败")
+	}
+
+	existingMap := make(map[uint]*models.DeviceAsset, len(existingDevices))
+	for i := range existingDevices {
+		existingMap[existingDevices[i].ID] = &existingDevices[i]
+	}
+
+	merged := make([]models.DeviceAsset, 0, len(uniqueIDs))
+	for _, id := range uniqueIDs {
+		existing, ok := existingMap[id]
+		if !ok {
+			logger.Error("DeviceService", "-", "批量修改连接属性失败，设备不存在: id=%d", id)
+			return fmt.Errorf("设备不存在 (ID: %d)", id)
+		}
+
+		if req.Protocol != nil {
+			existing.Protocol = normalizedProtocol
+		}
+		if req.Port != nil {
+			existing.Port = *req.Port
+		}
+		if req.Username != nil {
+			existing.Username = strings.TrimSpace(*req.Username)
+		}
+		if req.Password != nil {
+			existing.Password = strings.TrimSpace(*req.Password)
+		}
+		if req.ConnectMode != nil {
+			existing.ConnectMode = normalizedConnectMode
+			if normalizedConnectMode == "jumphost" {
+				existing.JumpHostID = cloneUintPtr(req.JumpHostID)
+			} else {
+				existing.JumpHostID = nil
+			}
+		} else if req.JumpHostID != nil {
+			if *req.JumpHostID == 0 {
+				existing.JumpHostID = nil
+			} else {
+				if !strings.EqualFold(strings.TrimSpace(existing.ConnectMode), "jumphost") {
+					return fmt.Errorf("设备 %s 当前非跳板机连接模式，请同时修改连接模式为跳板机", existing.IP)
+				}
+				existing.JumpHostID = cloneUintPtr(req.JumpHostID)
+			}
+		}
+		if req.Charset != nil {
+			existing.Charset = normalizedCharset
+		}
+
+		config.NormalizeDevice(existing)
+		if err := validateDeviceSecurityParams(existing); err != nil {
+			return fmt.Errorf("设备 %s 校验失败: %v", existing.IP, err)
+		}
+		if err := config.ValidateDevice(existing); err != nil {
+			return fmt.Errorf("设备 %s 校验失败: %v", existing.IP, err)
+		}
+		if err := s.validateJumpHostExists(existing.ID, existing.ConnectMode, existing.JumpHostID); err != nil {
+			return fmt.Errorf("设备 %s 校验失败: %v", existing.IP, err)
+		}
+
 		merged = append(merged, *existing)
 	}
 

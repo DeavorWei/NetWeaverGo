@@ -9,8 +9,6 @@
       @add="openAddModal"
     />
 
-
-
     <!-- 数据表格 -->
     <DeviceTable
       :devices="data"
@@ -24,6 +22,7 @@
       @edit="openEditModal"
       @delete="openDeleteConfirm"
       @batch-edit="openBatchEditModal"
+      @batch-edit-connection="openBatchConnectionModal"
       @batch-reset-ssh-key="openBatchResetSSHKeyConfirm"
       @batch-delete="openBatchDeleteConfirm"
       @page-change="page = $event"
@@ -35,15 +34,17 @@
       ref="editModalRef"
       :show="showModal"
       :is-editing="isEditing"
+      :editing-device-id="editingDeviceId"
       :form-data="formData"
       :valid-protocols="validProtocols"
       :protocol-default-ports="protocolDefaultPorts"
+      :jump-host-candidates="jumpHostCandidates"
       @close="closeModal"
       @save="saveDevice"
       @reset-ssh-host-key="resetSSHHostKey"
     />
 
-    <!-- 批量编辑弹窗 -->
+    <!-- 批量编辑单字段弹窗 -->
     <DeviceBatchEditModal
       ref="batchEditModalRef"
       :show="showBatchModal"
@@ -52,6 +53,20 @@
       :valid-protocols="validProtocols"
       @close="closeBatchModal"
       @save="saveBatchEdit"
+    />
+
+    <!-- 批量修改连接属性弹窗 -->
+    <DeviceBatchConnectionModal
+      ref="batchConnectionModalRef"
+      :show="showBatchConnectionModal"
+      :selected-count="selectedCount"
+      :selected-ids="selectedIds"
+      :valid-protocols="validProtocols"
+      :protocol-default-ports="protocolDefaultPorts"
+      :jump-host-candidates="jumpHostCandidates"
+      :loading-jump-hosts="loadingJumpHosts"
+      @close="closeBatchConnectionModal"
+      @save="saveBatchConnection"
     />
 
     <!-- 操作确认弹窗 -->
@@ -70,8 +85,9 @@
 import { ref, onMounted, onUnmounted, watch } from "vue";
 import { ConfirmDialog } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
-import { QueryAPI, DeviceAPI } from "@/services/api";
+import { QueryAPI, DeviceAPI, BatchUpdateDeviceConnectionRequest } from "@/services/api";
 import { DeviceAsset } from "@/bindings/github.com/NetWeaverGo/core/internal/models/models";
+import type { DeviceAssetListItem } from "@/bindings/github.com/NetWeaverGo/core/internal/models/models";
 import { getLogger } from "@/utils/logger";
 import { parseErrorMessage } from "@/utils/errorHandler";
 
@@ -80,13 +96,15 @@ import DeviceSearchBar from "@/components/device/DeviceSearchBar.vue";
 import DeviceTable from "@/components/device/DeviceTable.vue";
 import DeviceEditModal from "@/components/device/DeviceEditModal.vue";
 import DeviceBatchEditModal from "@/components/device/DeviceBatchEditModal.vue";
+import DeviceBatchConnectionModal from "@/components/device/DeviceBatchConnectionModal.vue";
+import type { BatchConnectionPatch } from "@/components/device/DeviceBatchConnectionModal.vue";
 
 // Composables 导入
 import { useDeviceSearch } from "@/composables/useDeviceSearch";
 import { useDeviceSelection } from "@/composables/useDeviceSelection";
 import type { DeviceFormData } from "@/composables/useDeviceForm";
 
-const logger = getLogger()
+const logger = getLogger();
 
 // 类型定义
 type Device = DeviceAsset;
@@ -121,7 +139,7 @@ const {
 
 function handleUpdateSelection(ids: number[]) {
   const newSet = new Set<number>();
-  ids.forEach(id => newSet.add(id));
+  ids.forEach((id) => newSet.add(id));
   selectedIds.value = newSet;
 }
 
@@ -149,6 +167,9 @@ const formData = ref<DeviceFormData | undefined>(undefined);
 
 const showBatchModal = ref(false);
 const batchField = ref<BatchField | null>(null);
+const showBatchConnectionModal = ref(false);
+const jumpHostCandidates = ref<DeviceAssetListItem[]>([]);
+const loadingJumpHosts = ref(false);
 
 const showConfirmation = ref(false);
 const confirming = ref(false);
@@ -183,12 +204,13 @@ const protocolDefaultPorts = ref<Record<string, number>>({
 });
 const validProtocols = ref<string[]>(["SSH", "SNMP", "TELNET"]);
 
-
-
 // ==================== 组件引用 ====================
 
 const editModalRef = ref<InstanceType<typeof DeviceEditModal> | null>(null);
 const batchEditModalRef = ref<InstanceType<typeof DeviceBatchEditModal> | null>(
+  null,
+);
+const batchConnectionModalRef = ref<InstanceType<typeof DeviceBatchConnectionModal> | null>(
   null,
 );
 
@@ -213,7 +235,7 @@ async function loadDevices() {
     total.value = result?.total || 0;
     totalPages.value = result?.totalPages || 1;
   } catch (err) {
-    logger.error("加载设备列表失败", 'Devices', err);
+    logger.error("加载设备列表失败", "Devices", err);
     data.value = [];
     total.value = 0;
     totalPages.value = 1;
@@ -237,7 +259,20 @@ async function loadProtocolConfig() {
     }
     if (protocols) validProtocols.value = protocols;
   } catch (e) {
-    logger.error("Failed to load protocol config", 'Devices', e);
+    logger.error("Failed to load protocol config", "Devices", e);
+  }
+}
+
+async function loadJumpHostCandidates() {
+  loadingJumpHosts.value = true;
+  try {
+    const list = await DeviceAPI.listDevices();
+    jumpHostCandidates.value = list || [];
+  } catch (err) {
+    logger.error("加载跳板机候选设备列表失败", "Devices", err);
+    jumpHostCandidates.value = [];
+  } finally {
+    loadingJumpHosts.value = false;
   }
 }
 
@@ -256,12 +291,14 @@ function openAddModal() {
   editingDeviceId.value = null;
   formData.value = undefined;
   showModal.value = true;
+  void loadJumpHostCandidates();
 }
 
 async function openEditModal(device: Device) {
   isEditing.value = true;
   editingDeviceId.value = device.id;
   showModal.value = true;
+  void loadJumpHostCandidates();
 
   try {
     const fullDevice = await DeviceAPI.getDeviceById(device.id);
@@ -282,10 +319,12 @@ async function openEditModal(device: Device) {
       site: fullDevice.site || "",
       displayName: fullDevice.displayName || "",
       description: fullDevice.description || "",
+      connectMode: fullDevice.connectMode || "direct",
+      jumpHostID: fullDevice.jumpHostID ?? null,
       charset: fullDevice.charset || "",
     };
   } catch (err) {
-    logger.error("获取设备详情失败", 'Devices', err);
+    logger.error("获取设备详情失败", "Devices", err);
     editModalRef.value?.setError("获取设备详情失败，请重试");
     showModal.value = false;
   }
@@ -322,6 +361,8 @@ async function saveDevice(deviceData: DeviceFormData) {
     site: deviceData.site,
     displayName: deviceData.displayName,
     description: deviceData.description,
+    connectMode: deviceData.connectMode || "direct",
+    jumpHostID: deviceData.connectMode === "jumphost" ? deviceData.jumpHostID : null,
     charset: deviceData.charset,
   });
 
@@ -337,7 +378,7 @@ async function saveDevice(deviceData: DeviceFormData) {
     closeModal();
     loadDevices();
   } catch (err: unknown) {
-    logger.error("保存设备失败", 'Devices', err);
+    logger.error("保存设备失败", "Devices", err);
     const message = parseErrorMessage(err);
     editModalRef.value?.setError(message || "保存失败，请重试");
   } finally {
@@ -364,7 +405,7 @@ function resetSSHHostKey() {
         await DeviceAPI.resetDeviceSSHHostKey(deviceId);
         toast.success(`设备 ${ip} 的 SSH 主机密钥已重置`);
       } catch (err: unknown) {
-        logger.error("重置 SSH 主机密钥失败", 'Devices', err);
+        logger.error("重置 SSH 主机密钥失败", "Devices", err);
         const message = parseErrorMessage(err);
         editModalRef.value?.setError(message || "重置 SSH 主机密钥失败，请重试");
       } finally {
@@ -387,7 +428,7 @@ function openDeleteConfirm(device: Device) {
         toast.success("设备删除成功");
         loadDevices();
       } catch (err: unknown) {
-        logger.error("删除设备失败", 'Devices', err);
+        logger.error("删除设备失败", "Devices", err);
         toast.error(parseErrorMessage(err) || "删除失败");
       }
     },
@@ -404,6 +445,45 @@ function openBatchEditModal(field: string) {
 function closeBatchModal() {
   showBatchModal.value = false;
   batchField.value = null;
+}
+
+function openBatchConnectionModal() {
+  if (selectedCount.value === 0) return;
+  showBatchConnectionModal.value = true;
+  void loadJumpHostCandidates();
+}
+
+function closeBatchConnectionModal() {
+  showBatchConnectionModal.value = false;
+}
+
+async function saveBatchConnection(patch: BatchConnectionPatch, labels: string[]) {
+  if (selectedCount.value === 0) return;
+
+  batchConnectionModalRef.value?.setSaving(true);
+  batchConnectionModalRef.value?.setError("");
+
+  try {
+    const ids = Array.from(selectedIds.value);
+    const request = new BatchUpdateDeviceConnectionRequest({
+      deviceIds: ids,
+      ...patch,
+    });
+    await DeviceAPI.batchUpdateDeviceConnections(request);
+
+    toast.success(
+      `成功修改 ${ids.length} 台设备的连接属性（${labels.join("、")}）`,
+    );
+    closeBatchConnectionModal();
+    clearSelection();
+    loadDevices();
+  } catch (err: unknown) {
+    logger.error("批量修改连接属性失败", "Devices", err);
+    const message = parseErrorMessage(err);
+    batchConnectionModalRef.value?.setError(message || "批量修改连接属性失败，请重试");
+  } finally {
+    batchConnectionModalRef.value?.setSaving(false);
+  }
 }
 
 async function saveBatchEdit(field: BatchField, value: string | number) {
@@ -437,7 +517,7 @@ async function saveBatchEdit(field: BatchField, value: string | number) {
     clearSelection();
     loadDevices();
   } catch (err: unknown) {
-    logger.error("批量修改失败", 'Devices', err);
+    logger.error("批量修改失败", "Devices", err);
     const message = parseErrorMessage(err);
     batchEditModalRef.value?.setError(message || "批量修改失败，请重试");
   } finally {
@@ -460,7 +540,7 @@ function openBatchResetSSHKeyConfirm() {
         toast.success(`成功重置 ${ids.length} 台设备的主机SSH密钥`);
         clearSelection();
       } catch (err: unknown) {
-        logger.error("批量重置主机SSH密钥失败", 'Devices', err);
+        logger.error("批量重置主机SSH密钥失败", "Devices", err);
         toast.error(parseErrorMessage(err) || "批量重置主机SSH密钥失败");
       }
     },
@@ -481,7 +561,7 @@ function openBatchDeleteConfirm() {
         clearSelection();
         loadDevices();
       } catch (err: unknown) {
-        logger.error("批量删除失败", 'Devices', err);
+        logger.error("批量删除失败", "Devices", err);
         toast.error(parseErrorMessage(err) || "批量删除失败");
       }
     },

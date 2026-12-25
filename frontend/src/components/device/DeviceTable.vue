@@ -15,6 +15,10 @@
         </Button>
       </div>
       <div class="flex items-center gap-2">
+        <Button variant="default" size="sm" @click="$emit('batch-edit-connection')">
+          <SlidersHorizontal class="mr-1.5 size-3.5" aria-hidden="true" />
+          批量修改连接属性
+        </Button>
         <Button variant="outline" size="sm" @click="$emit('batch-reset-ssh-key')">
           重置主机SSH密钥
         </Button>
@@ -180,9 +184,37 @@
               </div>
             </td>
             <td class="px-3 py-2">
-              <Badge :variant="getProtocolBadgeVariant(row.protocol)" size="sm">
-                {{ row.protocol }}
-              </Badge>
+              <div class="flex flex-col items-start gap-1">
+                <Badge :variant="getProtocolBadgeVariant(row.protocol)" size="sm">
+                  {{ row.protocol }}
+                </Badge>
+                <div
+                  v-if="hasExtraConnectionMeta(row)"
+                  class="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground"
+                >
+                  <span
+                    v-if="row.connectMode === 'jumphost'"
+                    class="rounded bg-muted px-1 py-0.5"
+                    title="通过跳板机连接"
+                  >
+                    跳板机
+                  </span>
+                  <span
+                    v-else-if="row.connectMode === 'proxy'"
+                    class="rounded bg-muted px-1 py-0.5"
+                    title="通过全局代理连接"
+                  >
+                    代理
+                  </span>
+                  <span
+                    v-if="row.charset"
+                    class="rounded bg-muted px-1 py-0.5 font-mono uppercase"
+                    :title="`字符集: ${row.charset}`"
+                  >
+                    {{ row.charset }}
+                  </span>
+                </div>
+              </div>
             </td>
             <td class="px-3 py-2 font-mono text-xs text-muted-foreground">
               {{ row.port }}
@@ -307,6 +339,7 @@ import {
   Cpu,
   Loader2,
   Pencil,
+  SlidersHorizontal,
   Trash2,
 } from '@lucide/vue'
 import { Badge, Button, Checkbox, EmptyState, Select, Tooltip } from '@/shared/components/ui'
@@ -329,6 +362,7 @@ const emit = defineEmits<{
   edit: [device: DeviceAsset]
   delete: [device: DeviceAsset]
   'batch-edit': [field: string]
+  'batch-edit-connection': []
   'batch-reset-ssh-key': []
   'batch-delete': []
   'page-change': [page: number]
@@ -397,6 +431,14 @@ function goToHardware(ip: string): void {
 
 function goToInspection(ip: string): void {
   router.push(`/inspection?ip=${ip}`)
+}
+
+function hasExtraConnectionMeta(row: DeviceAsset): boolean {
+  return (
+    row.connectMode === 'jumphost' ||
+    row.connectMode === 'proxy' ||
+    Boolean(row.charset)
+  )
 }
 
 function getProtocolBadgeVariant(protocol: string): 'success' | 'info' | 'warning' {

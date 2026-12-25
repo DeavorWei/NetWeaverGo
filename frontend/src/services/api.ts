@@ -51,6 +51,8 @@ export const DeviceAPI = {
   updateDevice: DeviceServiceBinding.UpdateDevice,
   /** 批量更新设备 */
   updateDevices: DeviceServiceBinding.UpdateDevices,
+  /** 批量修改设备连接属性 */
+  batchUpdateDeviceConnections: DeviceServiceBinding.BatchUpdateDeviceConnections,
   /** 删除单台设备 */
   deleteDevice: DeviceServiceBinding.DeleteDevice,
   /** 批量删除设备 */
@@ -116,7 +118,10 @@ export const SettingsAPI = {
 } as const
 
 // 导出运行时配置类型（RuntimeConfigData 是类，需要作为值导出）
-export { RuntimeConfigData } from '../bindings/github.com/NetWeaverGo/core/internal/ui/models.js'
+export {
+  BatchUpdateDeviceConnectionRequest,
+  RuntimeConfigData,
+} from '../bindings/github.com/NetWeaverGo/core/internal/ui/models.js'
 
 // ==================== 任务组管理 API ====================
 /**

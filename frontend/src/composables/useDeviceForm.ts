@@ -20,6 +20,10 @@ export interface DeviceFormData {
   site: string
   displayName: string
   description: string
+  /** 连接模式: direct | jumphost | proxy */
+  connectMode: string
+  /** 跳板机设备 ID（仅 connectMode === 'jumphost' 时有效） */
+  jumpHostID: number | null
   /** 字符集: "" | utf-8 | gbk | gb18030 | big5 | auto */
   charset: string
 }
@@ -58,6 +62,8 @@ function createDefaultForm(): DeviceFormData {
     site: '',
     displayName: '',
     description: '',
+    connectMode: 'direct',
+    jumpHostID: null,
     charset: '',
   }
 }
