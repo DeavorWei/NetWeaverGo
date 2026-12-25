@@ -461,14 +461,13 @@ func (p *ProgressTracker) ExportCSV() (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	taskNameSafe := SanitizeLogName(p.taskName)
-	if taskNameSafe == "" {
-		taskNameSafe = "task"
+	var outputDir string
+	if p.logStore != nil && p.logStore.StorageDir() != "" {
+		outputDir = p.logStore.StorageDir()
+	} else {
+		dirName := FormatRunDirName(p.taskName, p.startTime)
+		outputDir = filepath.Join(config.GetPathManager().GetStorageRoot(), "execution", dirName)
 	}
-	timeStr := p.startTime.Format("20060102_150405")
-	dirName := fmt.Sprintf("%s-%s", timeStr, taskNameSafe)
-
-	outputDir := filepath.Join(config.GetPathManager().GetStorageRoot(), "execution", dirName)
 	logger.Debug("Report", "-", "开始生成结算 CSV 报表 -> %s", outputDir)
 
 	// 确保输出目录存在

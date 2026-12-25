@@ -475,16 +475,11 @@ func (m *RuntimeManager) exportExecutionReportCSV(runID string, snapshot *Execut
 	m.mu.RUnlock()
 
 	if outputDir == "" {
-		taskNameSafe := report.SanitizeLogName(snapshot.TaskName)
-		if taskNameSafe == "" {
-			taskNameSafe = "task"
-		}
 		t := time.Now()
 		if snapshot.StartedAt != nil {
 			t = *snapshot.StartedAt
 		}
-		timeStr := t.Format("20060102_150405")
-		dirName := fmt.Sprintf("%s-%s", timeStr, taskNameSafe)
+		dirName := report.FormatRunDirName(snapshot.TaskName, t)
 		outputDir = filepath.Join(config.GetPathManager().GetStorageRoot(), "execution", dirName)
 	}
 	if err := os.MkdirAll(outputDir, 0755); err != nil {

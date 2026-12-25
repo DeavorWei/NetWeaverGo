@@ -591,4 +591,40 @@ func TestOpenRunOutputFolder_ResolveAndValidation(t *testing.T) {
 		assert.Equal(t, "未找到本次运行的回显文件夹", resp.Message)
 		mockRepo.AssertExpectations(t)
 	})
+
+	t.Run("仅有 system_logs 子目录日志时仍归一打开与清理整次运行根目录", func(t *testing.T) {
+		mockRepo := new(MockRepository)
+		service := NewExecutionHistoryService(mockRepo)
+
+		runDir := filepath.Join(tempRoot, "execution", "巡检-20261225_170427")
+		sysDir := filepath.Join(runDir, "system_logs")
+		summaryFile := filepath.Join(sysDir, "192.168.58.200_summary.log")
+		detailFile := filepath.Join(runDir, "192.168.58.200.log")
+		assert.NoError(t, os.MkdirAll(sysDir, 0755))
+		assert.NoError(t, os.WriteFile(summaryFile, []byte("summary"), 0644))
+		assert.NoError(t, os.WriteFile(detailFile, []byte("echo"), 0644))
+
+		runID := "run-layered-1"
+		mockRepo.On("GetRun", context.Background(), runID).Return(&taskexec.TaskRun{
+			ID:      runID,
+			RunKind: "normal",
+			Status:  "completed",
+		}, nil)
+		mockRepo.On("GetUnitsByRun", context.Background(), runID).Return([]taskexec.TaskRunUnit{
+			{ID: "u1", TaskRunID: runID, SummaryLogPath: summaryFile},
+		}, nil)
+
+		resolved, err := service.resolveRunOutputFolder(runID)
+		assert.NoError(t, err)
+		assert.Equal(t, runDir, resolved)
+		assert.NoError(t, service.validatePathWithinAllowedDir(resolved))
+		mockRepo.AssertExpectations(t)
+
+		// 删除历史记录文件时应把包含 system_logs 与根目录回显的整次运行目录清理干净
+		service.deleteRunFiles(runID, "normal", []taskexec.TaskRunUnit{
+			{ID: "u1", TaskRunID: runID, DetailLogPath: detailFile, SummaryLogPath: summaryFile},
+		}, nil)
+		_, statErr := os.Stat(runDir)
+		assert.True(t, os.IsNotExist(statErr))
+	})
 }

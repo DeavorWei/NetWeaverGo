@@ -8,10 +8,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/logger"
 )
+
+// SystemLogsSubDir 存放辅助日志（summary/journal/raw）的子目录名。
+const SystemLogsSubDir = "system_logs"
 
 // RawTranscriptSink 为 SSH 原始流提供统一的写入接口。
 type RawTranscriptSink interface {
@@ -99,25 +103,25 @@ func NewExecutionLogStore(taskName string, startTime time.Time) (*ExecutionLogSt
 		startTime = time.Now()
 	}
 
-	taskNameSafe := SanitizeLogName(taskName)
+	taskNameSafe := SanitizeDirName(taskName)
 	if taskNameSafe == "" {
 		taskNameSafe = "task"
 	}
 	timeStr := startTime.Format("20060102_150405")
-	dirName := fmt.Sprintf("%s-%s", timeStr, taskNameSafe)
+	dirName := fmt.Sprintf("%s-%s", taskNameSafe, timeStr)
 
 	baseRoot := filepath.Join(config.GetPathManager().GetStorageRoot(), "execution")
 	storageDir := filepath.Join(baseRoot, dirName)
 	// 防止同秒同名任务冲突覆盖日志目录
 	if _, err := os.Stat(storageDir); err == nil {
 		suffix := fmt.Sprintf("%03d", startTime.Nanosecond()/1e6)
-		candidate := filepath.Join(baseRoot, fmt.Sprintf("%s_%s-%s", timeStr, suffix, taskNameSafe))
+		candidate := filepath.Join(baseRoot, fmt.Sprintf("%s-%s_%s", taskNameSafe, timeStr, suffix))
 		for idx := 1; ; idx++ {
 			if _, statErr := os.Stat(candidate); os.IsNotExist(statErr) {
 				storageDir = candidate
 				break
 			}
-			candidate = filepath.Join(baseRoot, fmt.Sprintf("%s_%s_%d-%s", timeStr, suffix, idx, taskNameSafe))
+			candidate = filepath.Join(baseRoot, fmt.Sprintf("%s-%s_%s_%d", taskNameSafe, timeStr, suffix, idx))
 		}
 	}
 	if err := os.MkdirAll(storageDir, 0755); err != nil {
@@ -130,6 +134,18 @@ func NewExecutionLogStore(taskName string, startTime time.Time) (*ExecutionLogSt
 		startTime:  startTime,
 		sessions:   make(map[string]*DeviceLogSession),
 	}, nil
+}
+
+// FormatRunDirName 生成本次运行的目录名：<任务名>-<YYYYMMDD_HHMMSS>。
+func FormatRunDirName(taskName string, startTime time.Time) string {
+	if startTime.IsZero() {
+		startTime = time.Now()
+	}
+	taskNameSafe := SanitizeDirName(taskName)
+	if taskNameSafe == "" {
+		taskNameSafe = "task"
+	}
+	return fmt.Sprintf("%s-%s", taskNameSafe, startTime.Format("20060102_150405"))
 }
 
 // StorageDir 返回本次运行对应的日志存储目录（供报告 CSV 同目录输出）。
@@ -153,6 +169,10 @@ func (ls *ExecutionLogStore) SetTaskName(taskName string) {
 func (ls *ExecutionLogStore) EnsureDevice(ip string, enableRaw bool) (*DeviceLogSession, error) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Join(ls.storageDir, SystemLogsSubDir), 0755); err != nil {
+		return nil, fmt.Errorf("创建辅助日志目录失败: %v", err)
+	}
 
 	if session, exists := ls.sessions[ip]; exists {
 		if session.Journal == nil {
@@ -324,7 +344,57 @@ func (ls *ExecutionLogStore) buildFilePath(ip string, suffix string) string {
 	if stem == "" {
 		stem = "unknown"
 	}
-	return filepath.Join(ls.storageDir, fmt.Sprintf("%s_%s.log", stem, suffix))
+	// 设备实际回显（detail）放在运行根目录并去掉 _detail 后缀，其他辅助日志统一归档至 system_logs 子目录。
+	if suffix == "detail" {
+		return filepath.Join(ls.storageDir, fmt.Sprintf("%s.log", stem))
+	}
+	return filepath.Join(ls.storageDir, SystemLogsSubDir, fmt.Sprintf("%s_%s.log", stem, suffix))
+}
+
+// SanitizeDirName 清理任务目录名：保留中文等合法 Unicode 字符，过滤各平台路径非法字符与控制字符。
+func SanitizeDirName(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+
+	const maxRunes = 64
+	var builder strings.Builder
+	runeCount := 0
+	lastUnderscore := false
+
+	for _, r := range trimmed {
+		if runeCount >= maxRunes {
+			break
+		}
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || strings.ContainsRune(`\/:*?"<>|`, r) {
+			if !lastUnderscore && builder.Len() > 0 {
+				builder.WriteRune('_')
+				runeCount++
+				lastUnderscore = true
+			}
+			continue
+		}
+		builder.WriteRune(r)
+		runeCount++
+		lastUnderscore = (r == '_')
+	}
+
+	cleaned := strings.Trim(builder.String(), " ._")
+	if cleaned == "" {
+		return ""
+	}
+
+	// 避免命中 Windows 保留设备名（即使后面还会拼接时间戳，独立调用时也保持安全）
+	upper := strings.ToUpper(cleaned)
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		cleaned = "_" + cleaned
+	}
+
+	return cleaned
 }
 
 func SanitizeLogName(value string) string {

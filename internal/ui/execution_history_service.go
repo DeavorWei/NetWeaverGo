@@ -11,6 +11,7 @@ import (
 	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/desktop"
 	"github.com/NetWeaverGo/core/internal/logger"
+	"github.com/NetWeaverGo/core/internal/report"
 	"github.com/NetWeaverGo/core/internal/taskexec"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -374,12 +375,12 @@ func (s *ExecutionHistoryService) deleteRunFiles(runID, runKind string, units []
 	executionBaseDir := filepath.Join(pm.StorageRoot, "execution")
 	dirsToDelete := make(map[string]bool)
 
-	// 2. 删除执行日志文件（从 Unit 的日志路径）并收集目录
+	// 2. 删除执行日志文件（从 Unit 的日志路径）并收集运行根目录
 	for _, unit := range units {
 		paths := []string{unit.SummaryLogPath, unit.DetailLogPath, unit.RawLogPath, unit.JournalLogPath}
 		for _, p := range paths {
 			if p != "" {
-				dir := filepath.Dir(p)
+				dir := normalizeExecutionRunDir(executionBaseDir, p)
 				if isStrictSubDir(executionBaseDir, dir) {
 					dirsToDelete[dir] = true
 				}
@@ -388,10 +389,10 @@ func (s *ExecutionHistoryService) deleteRunFiles(runID, runKind string, units []
 		}
 	}
 
-	// 3. 删除产物文件并收集目录
+	// 3. 删除产物文件并收集运行根目录
 	for _, artifact := range artifacts {
 		if artifact.FilePath != "" {
-			dir := filepath.Dir(artifact.FilePath)
+			dir := normalizeExecutionRunDir(executionBaseDir, artifact.FilePath)
 			if isStrictSubDir(executionBaseDir, dir) {
 				dirsToDelete[dir] = true
 			}
@@ -448,10 +449,10 @@ func (s *ExecutionHistoryService) deleteAllRunFiles(runs []taskexec.TaskRun, art
 	executionBaseDir := filepath.Join(pm.StorageRoot, "execution")
 	dirsToDelete := make(map[string]bool)
 
-	// 安全删除执行日志文件并收集目录
+	// 安全删除执行日志文件并收集运行根目录
 	for _, path := range logPaths {
 		if path != "" {
-			dir := filepath.Dir(path)
+			dir := normalizeExecutionRunDir(executionBaseDir, path)
 			if isStrictSubDir(executionBaseDir, dir) {
 				dirsToDelete[dir] = true
 			}
@@ -461,10 +462,10 @@ func (s *ExecutionHistoryService) deleteAllRunFiles(runs []taskexec.TaskRun, art
 		}
 	}
 
-	// 安全删除产物文件（包括生成的报告等）并收集目录
+	// 安全删除产物文件（包括生成的报告等）并收集运行根目录
 	for _, path := range artifactPaths {
 		if path != "" {
-			dir := filepath.Dir(path)
+			dir := normalizeExecutionRunDir(executionBaseDir, path)
 			if isStrictSubDir(executionBaseDir, dir) {
 				dirsToDelete[dir] = true
 			}
@@ -494,6 +495,19 @@ func isStrictSubDir(baseDir, targetDir string) bool {
 		return false
 	}
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// normalizeExecutionRunDir 当日志位于 system_logs 子目录时向上归一到本次运行根目录，
+// 确保打开回显文件夹和删除历史记录时始终定位到整次运行根目录。
+func normalizeExecutionRunDir(executionBaseDir, filePath string) string {
+	dir := filepath.Dir(filePath)
+	if strings.EqualFold(filepath.Base(dir), report.SystemLogsSubDir) {
+		parent := filepath.Dir(dir)
+		if isStrictSubDir(executionBaseDir, parent) {
+			return parent
+		}
+	}
+	return dir
 }
 
 // ==================== 文件操作常量 ====================
@@ -866,7 +880,10 @@ func (s *ExecutionHistoryService) resolveRunOutputFolder(runID string) (string, 
 		return "", fmt.Errorf("未找到运行记录: %v", err)
 	}
 
-	// 1. 优先从执行单元的日志路径解析（同一 run 的所有设备回显和报告均在同一目录下）
+	pm := config.GetPathManager()
+	executionBaseDir := filepath.Join(pm.StorageRoot, "execution")
+
+	// 1. 优先从执行单元的日志路径解析（同一 run 的所有设备回显和报告均在运行根目录下）
 	if units, err := s.repo.GetUnitsByRun(ctx, runID); err == nil {
 		for _, unit := range units {
 			candidates := []string{
@@ -879,7 +896,7 @@ func (s *ExecutionHistoryService) resolveRunOutputFolder(runID string) (string, 
 				if strings.TrimSpace(p) == "" {
 					continue
 				}
-				dir := filepath.Dir(p)
+				dir := normalizeExecutionRunDir(executionBaseDir, p)
 				if dirExists(dir) {
 					return dir, nil
 				}
@@ -891,7 +908,7 @@ func (s *ExecutionHistoryService) resolveRunOutputFolder(runID string) (string, 
 	if artifacts, err := s.repo.GetArtifactsByRun(ctx, runID); err == nil {
 		for _, artifact := range artifacts {
 			if artifact.ArtifactType == FileTypeReport && strings.TrimSpace(artifact.FilePath) != "" {
-				dir := filepath.Dir(artifact.FilePath)
+				dir := normalizeExecutionRunDir(executionBaseDir, artifact.FilePath)
 				if dirExists(dir) {
 					return dir, nil
 				}
@@ -899,7 +916,7 @@ func (s *ExecutionHistoryService) resolveRunOutputFolder(runID string) (string, 
 		}
 		for _, artifact := range artifacts {
 			if strings.TrimSpace(artifact.FilePath) != "" {
-				dir := filepath.Dir(artifact.FilePath)
+				dir := normalizeExecutionRunDir(executionBaseDir, artifact.FilePath)
 				if dirExists(dir) {
 					return dir, nil
 				}
@@ -908,7 +925,6 @@ func (s *ExecutionHistoryService) resolveRunOutputFolder(runID string) (string, 
 	}
 
 	// 3. 按运行类型回退到专用采集输出目录
-	pm := config.GetPathManager()
 	var fallbackDir string
 	switch run.RunKind {
 	case "topology":
