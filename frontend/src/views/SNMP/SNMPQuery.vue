@@ -405,14 +405,14 @@ onMounted(async () => {
 
             <div class="flex items-center gap-3 mt-4">
               <button
-                class="px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg font-medium transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                class="h-8 px-3 bg-accent hover:bg-accent-hover text-white rounded-lg text-[13px] font-medium shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 :disabled="queryLoading"
                 @click="runQuery"
               >
                 {{ queryLoading ? "查询中…" : "开始查询" }}
               </button>
               <button
-                class="px-4 py-2 bg-bg-tertiary hover:bg-bg-hover border border-border text-text-primary rounded-lg font-medium transition-all duration-200"
+                class="h-8 px-3 bg-card hover:bg-bg-hover border border-border text-foreground rounded-lg text-[13px] font-medium transition-colors"
                 @click="queryResults = []; queryAddressDone = ''"
               >
                 清空结果
@@ -534,7 +534,7 @@ onMounted(async () => {
 
             <div class="flex items-center gap-3 mt-4">
               <button
-                class="px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg font-medium transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                class="h-8 px-3 bg-accent hover:bg-accent-hover text-white rounded-lg text-[13px] font-medium shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 :disabled="batchLoading"
                 @click="runBatchQuery"
               >

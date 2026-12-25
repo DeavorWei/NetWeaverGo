@@ -6,8 +6,8 @@ import * as DeviceService from '@/bindings/github.com/NetWeaverGo/core/internal/
 import type { PingConfig, BatchPingProgress, HostPingUpdate } from '@/bindings/github.com/NetWeaverGo/core/internal/icmp/models'
 import type { PingRequest } from '@/bindings/github.com/NetWeaverGo/core/internal/ui/models'
 import type { DeviceAssetListItem } from '@/bindings/github.com/NetWeaverGo/core/internal/models/models'
-import { Play, Settings, Square } from '@lucide/vue'
-import { Button, PageHeader } from '@/shared/components/ui'
+import { Loader2, Play, Settings, Square } from '@lucide/vue'
+import { Button, Dialog, PageHeader, Switch } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 import PingSettingsModal from '@/components/tools/PingSettingsModal.vue'
@@ -509,19 +509,6 @@ const formatElapsed = (ms: number): string => {
   return `${seconds}s`
 }
 
-const getStatusIcon = (status: string): string => {
-  switch (status) {
-    case 'online':
-      return '🟢'
-    case 'offline':
-      return '🔴'
-    case 'error':
-      return '⚠️'
-    default:
-      return '⏳'
-  }
-}
-
 const getStatusText = (status: string): string => {
   switch (status) {
     case 'online':
@@ -791,7 +778,7 @@ onUnmounted(() => {
 
           <div class="flex-1 overflow-auto">
             <table v-if="progress && progress.results.length > 0" class="w-full text-sm">
-              <thead class="sticky top-0 bg-bg-secondary">
+              <thead class="sticky top-0 bg-muted text-xs text-text-secondary">
                 <tr class="text-left text-text-muted border-b border-border">
                   <th v-if="isColumnVisible('index')" class="py-2 px-3 font-medium">#</th>
                   <th v-if="isColumnVisible('ip')" class="py-2 px-3 font-medium">IP 地址</th>
@@ -821,8 +808,8 @@ onUnmounted(() => {
                   <td v-if="isColumnVisible('hostName') && resolveHostName" class="py-2 px-3 text-text-secondary text-xs">{{ result.hostName || '-' }}</td>
                   <td v-if="isColumnVisible('status')" class="py-2 px-3">
                     <span class="flex items-center gap-1">
-                      <span v-if="result.isPinging" class="animate-ping-bounce">🏓</span>
-                      <span v-else>{{ getStatusIcon(result.status) }}</span>
+                      <Loader2 v-if="result.isPinging" class="size-3.5 animate-spin text-accent" aria-hidden="true" />
+                      <span v-else class="inline-block size-2 rounded-full" :class="result.status === 'online' ? 'bg-success' : result.status === 'offline' ? 'bg-error' : result.status === 'error' ? 'bg-warning' : 'bg-text-muted/50'" aria-hidden="true"></span>
                       <span :class="{
                         'text-accent animate-pulse': result.isPinging,
                         'text-success': !result.isPinging && result.status === 'online',
@@ -897,31 +884,22 @@ onUnmounted(() => {
     />
 
     <!-- 列配置弹窗 -->
-    <Teleport to="body">
-      <div v-if="showColumnConfig" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/50" @click.self="showColumnConfig = false">
-        <div class="bg-bg-secondary border border-border rounded-xl shadow-xl w-[400px]">
-          <div class="flex items-center justify-between p-4 border-b border-border">
-            <h3 class="text-lg font-semibold text-text-primary">列配置</h3>
-            <button @click="showColumnConfig = false" class="text-text-muted hover:text-text-primary">
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
-            </button>
-          </div>
-          <div class="p-4 space-y-2 max-h-[60vh] overflow-auto">
-            <div v-for="col in columns" :key="col.key" class="flex items-center justify-between p-2 bg-bg-tertiary/30 rounded-lg">
-              <span class="text-sm text-text-primary">{{ col.label }}</span>
-              <button @click="col.visible = !col.visible" class="relative w-10 h-5 rounded-full transition-colors" :class="col.visible ? 'bg-accent' : 'bg-bg-tertiary'">
-                <span class="absolute top-0.5 left-0.5 w-4 h-4 bg-text-inverse rounded-full transition-transform" :class="col.visible ? 'translate-x-5' : ''"></span>
-              </button>
-            </div>
-          </div>
-          <div class="flex justify-end gap-2 p-4 border-t border-border">
-            <button @click="resetColumnConfig" class="px-4 py-2 text-text-secondary hover:text-text-primary transition-colors">重置</button>
-            <button @click="saveColumnConfig" class="px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg transition-colors">保存</button>
-          </div>
+    <Dialog v-model:open="showColumnConfig" title="列配置" size="sm">
+      <div class="max-h-[60vh] space-y-2 overflow-auto">
+        <div
+          v-for="col in columns"
+          :key="col.key"
+          class="flex items-center justify-between rounded-lg border border-border/60 bg-muted/40 px-3 py-2"
+        >
+          <span class="text-sm text-foreground">{{ col.label }}</span>
+          <Switch v-model="col.visible" />
         </div>
       </div>
-    </Teleport>
-
+      <template #footer>
+        <Button variant="outline" @click="resetColumnConfig">重置</Button>
+        <Button variant="default" @click="saveColumnConfig">保存</Button>
+      </template>
+    </Dialog>
     <!-- 设备选择弹窗 -->
     <DualListSelector
       v-model:visible="showDeviceSelector"

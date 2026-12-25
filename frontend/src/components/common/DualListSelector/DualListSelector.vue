@@ -8,27 +8,29 @@
       >
         <!-- 遮罩层 -->
         <div
-          class="absolute inset-0 bg-black/60 backdrop-blur-sm"
+          class="absolute inset-0 bg-black/45 dark:bg-black/65"
           @click="handleCancel"
         ></div>
 
         <!-- 弹窗主体 -->
         <div
-          class="relative w-[1000px] max-h-[90vh] bg-bg-card border border-border rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          class="animate-slide-in relative flex max-h-[88vh] w-[960px] max-w-[94vw] flex-col overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xl"
         >
           <!-- 头部 -->
           <div
-            class="flex items-center justify-between px-6 py-4 border-b border-border bg-bg-panel"
+            class="flex items-center justify-between border-b border-border bg-card px-5 py-3.5"
           >
-            <h3 class="text-base font-semibold text-text-primary">
+            <h3 class="text-base font-semibold text-foreground">
               {{ mergedConfig.modalTitle }}
             </h3>
             <button
+              type="button"
+              aria-label="关闭对话框"
+              class="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-bg-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               @click="handleCancel"
-              class="p-2 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-secondary transition-colors"
             >
               <svg
-                class="w-5 h-5"
+                class="size-4"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -40,9 +42,9 @@
           </div>
 
           <!-- 内容区 -->
-          <div class="flex-1 p-6 overflow-hidden">
+          <div class="flex-1 overflow-hidden p-5">
             <!-- 筛选栏 -->
-            <div class="flex items-center gap-4 p-4 bg-bg-panel/50 rounded-lg border border-border/50 mb-4">
+            <div class="mb-4 flex items-center gap-3 rounded-lg border border-border bg-muted/40 p-3">
               <div class="flex items-center gap-3">
                 <span
                   class="text-xs font-medium text-text-muted uppercase tracking-wider"

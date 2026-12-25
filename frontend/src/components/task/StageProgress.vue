@@ -4,7 +4,7 @@
     <div
       v-for="stage in stages"
       :key="stage.id"
-      class="flex-1 min-w-[280px] bg-bg-card border border-border rounded-lg flex flex-col shrink-0"
+      class="flex min-w-[280px] flex-1 shrink-0 flex-col rounded-xl border border-border bg-card shadow-card"
       :class="{ 'border-accent/50': stage.status === 'running' }"
     >
       <!-- Stage 头部 -->
@@ -45,7 +45,7 @@
       
       <!-- Stage 进度条 -->
       <div class="px-3 py-2 border-t border-border/50">
-        <div class="h-1.5 bg-bg-panel rounded-full overflow-hidden">
+        <div class="h-1.5 overflow-hidden rounded-full bg-muted">
           <div
             class="h-full transition-all duration-300 rounded-full"
             :class="getProgressBarClass(stage.status)"

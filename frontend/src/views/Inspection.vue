@@ -255,7 +255,7 @@
                           {{ row.problem }}
                         </div>
                         <div v-if="row.advice" class="text-text-muted truncate" :title="row.advice">
-                          💡 {{ row.advice }}
+                          {{ row.advice }}
                         </div>
                         <div v-if="!row.problem && !row.advice" class="text-success text-[11px]">
                           指标正常，无需处理
@@ -535,7 +535,7 @@
         </div>
 
         <div v-if="selectedResult.advice" class="border-l-4 border-accent bg-accent/10 p-3 rounded">
-          <div class="font-semibold text-accent mb-1">💡 专家修复建议 (eDesk Pro 知识库):</div>
+          <div class="font-semibold text-accent mb-1">专家修复建议 (eDesk Pro 知识库):</div>
           <div class="text-text-primary leading-relaxed whitespace-pre-wrap">{{ selectedResult.advice }}</div>
         </div>
 

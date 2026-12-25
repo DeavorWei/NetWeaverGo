@@ -106,10 +106,6 @@ func runGUI(dbs *bootstrap.Databases) error {
 
 	logger.Info("System", "-", "解析器管理器已启动")
 
-	// 创建解析模板服务（打通断头路 #3）
-	parseTemplateService := ui.NewParseTemplateService(dbs.Main, parserManager)
-	logger.Info("System", "-", "解析模板管理服务已创建")
-
 	// 创建应用级共享的统一任务执行服务（阶段1：统一运行时服务化）
 	taskExecutionService := taskexec.NewTaskExecutionService(dbs.Main, parserManager)
 	taskExecutionService.Start()
@@ -229,7 +225,6 @@ func runGUI(dbs *bootstrap.Databases) error {
 			application.NewService(taskExecutionUIService),   // 统一任务执行UI服务（阶段1）
 			application.NewService(scheduleUIService),        // 任务调度配置服务
 			application.NewService(snmpQueryService),         // SNMP 即时查询服务
-			application.NewService(parseTemplateService),     // 解析模板管理服务（断头路 #3 接通）
 			application.NewService(hardwareInventoryService), // 硬件清单与批次预警服务（P3）
 			application.NewService(inspectionService),        // 设备巡检管理与报告服务（P4）
 		},

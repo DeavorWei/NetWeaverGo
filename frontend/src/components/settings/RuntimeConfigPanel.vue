@@ -533,7 +533,7 @@
       class="fixed top-20 left-1/2 -translate-x-1/2 z-50 animate-slide-up"
     >
       <div
-        class="flex items-center gap-2 px-5 py-3 rounded-xl shadow-2xl border transition-all"
+        class="flex items-center gap-2 rounded-xl border bg-card px-5 py-3 shadow-lg transition-colors"
         :class="
           messageType === 'success'
             ? 'bg-success/10 border-success/30 text-success'

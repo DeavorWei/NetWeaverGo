@@ -6,14 +6,14 @@
       class="fixed inset-0 z-50 flex items-center justify-center"
     >
       <div
-        class="absolute inset-0 bg-black/60 backdrop-blur-sm"
+        class="absolute inset-0 bg-black/45 dark:bg-black/65"
         @click="closeModal"
       ></div>
       <div
-        class="relative w-full max-w-6xl mx-4 max-h-[90vh] overflow-hidden rounded-2xl border border-border bg-bg-card shadow-2xl animate-slide-in flex flex-col"
+        class="animate-slide-in relative mx-4 flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xl"
       >
         <div
-          class="flex items-start justify-between gap-4 px-6 py-5 border-b border-border bg-bg-panel"
+          class="flex items-start justify-between gap-4 px-5 py-3.5 border-b border-border bg-card"
         >
           <div>
             <h3 class="text-base font-semibold text-text-primary">编辑任务</h3>
@@ -435,7 +435,7 @@
                     <h4 class="text-sm font-semibold text-text-primary">任务项独立配置</h4>
                     <p class="text-xs text-text-muted mt-1">分别绑定模式下，允许为不同设备组合配置独立的执行命令集。</p>
                   </div>
-                  <button @click="addBindingItem" class="px-4 py-2 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-glow flex items-center gap-1.5 shadow-sm shadow-accent/20">
+                  <button @click="addBindingItem" class="px-4 py-2 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover transition-colors flex items-center gap-1.5">
                     <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
                     新增组合项
                   </button>
@@ -507,7 +507,7 @@
           <button
             @click="submit"
             :disabled="loading || saving || !task"
-            class="px-5 py-2 rounded-lg text-sm font-semibold bg-accent text-white hover:bg-accent-glow disabled:opacity-60"
+            class="px-5 py-2 rounded-lg text-sm font-semibold bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-60"
           >
             {{ saving ? "保存中..." : "保存任务" }}
           </button>

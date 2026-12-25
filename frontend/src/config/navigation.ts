@@ -8,7 +8,6 @@ import {
   FileDiff,
   FolderOpen,
   Globe,
-  LayoutTemplate,
   Network,
   Play,
   Plus,
@@ -47,7 +46,6 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "自动化编排",
     items: [
       { key: "Commands", label: "命令管理", icon: Terminal, group: "自动化编排" },
-      { key: "ParseTemplates", label: "解析模板", icon: LayoutTemplate, group: "自动化编排" },
       { key: "Tasks", label: "任务创建", icon: Plus, group: "自动化编排" },
       { key: "TaskExecution", label: "任务执行", icon: Play, group: "自动化编排" },
     ],

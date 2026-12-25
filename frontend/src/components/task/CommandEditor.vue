@@ -17,29 +17,31 @@
     <Transition name="slide">
       <div v-if="isOpen" class="fixed inset-0 z-50 flex">
         <!-- 遮罩层 -->
-        <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" @click="closePanel"></div>
+        <div class="absolute inset-0 bg-black/45 dark:bg-black/65" @click="closePanel"></div>
         
         <!-- 面板主体 -->
-        <div class="relative ml-auto w-[480px] h-full bg-bg-card border-l border-border shadow-2xl flex flex-col">
+        <div class="relative ml-auto flex h-full w-[480px] max-w-[92vw] flex-col border-l border-border bg-card text-foreground shadow-xl">
           <!-- 头部 -->
-          <div class="flex items-center justify-between px-5 py-4 border-b border-border bg-bg-panel">
-            <div class="flex items-center gap-3">
-              <div class="w-8 h-8 rounded-lg bg-accent/15 flex items-center justify-center">
-                <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <div class="flex items-center justify-between border-b border-border bg-card px-5 py-3.5">
+            <div class="flex items-center gap-2.5">
+              <div class="flex size-8 items-center justify-center rounded-lg bg-accent-bg text-accent">
+                <svg xmlns="http://www.w3.org/2000/svg" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polyline points="4 17 10 11 4 5" />
                   <line x1="12" y1="19" x2="20" y2="19" />
                 </svg>
               </div>
               <div>
-                <h3 class="text-sm font-semibold text-text-primary">命令编辑器</h3>
-                <p class="text-xs text-text-muted mt-0.5">预览和编辑待执行的命令列表</p>
+                <h3 class="text-sm font-semibold text-foreground">命令编辑器</h3>
+                <p class="mt-0.5 text-xs text-muted-foreground">预览和编辑待执行的命令列表</p>
               </div>
             </div>
             <button
+              type="button"
+              aria-label="关闭命令编辑器"
+              class="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-bg-hover hover:text-foreground"
               @click="closePanel"
-              class="p-2 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-secondary transition-colors"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg xmlns="http://www.w3.org/2000/svg" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
               </svg>
@@ -75,7 +77,7 @@
                 <button
                   @click="saveCommands"
                   :disabled="isSaving"
-                  class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-accent border border-accent/50 text-white hover:bg-accent-glow transition-colors disabled:opacity-50"
+                  class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-50"
                 >
                   <svg v-if="isSaving" class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <circle cx="12" cy="12" r="10" stroke-opacity="0.25" />

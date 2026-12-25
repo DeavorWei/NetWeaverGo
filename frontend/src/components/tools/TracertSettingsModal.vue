@@ -36,18 +36,18 @@ const updateConfig = <K extends keyof TracertConfig>(key: K, value: TracertConfi
 <template>
   <Teleport to="body">
     <div v-if="show" class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 dark:bg-black/65" @click.self="handleCancel">
-      <div class="bg-bg-secondary border border-border rounded-xl shadow-xl w-[560px] max-h-[85vh] flex flex-col glass-strong">
+      <div class="animate-slide-in flex max-h-[85vh] w-[560px] max-w-[94vw] flex-col overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xl">
         <!-- Header -->
-        <div class="flex items-center justify-between p-4 border-b border-border">
-          <h3 class="text-lg font-semibold text-text-primary flex items-center gap-2">
-            <svg class="w-5 h-5 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div class="flex items-center justify-between border-b border-border px-5 py-3.5">
+          <h3 class="flex items-center gap-2 text-base font-semibold text-foreground">
+            <svg class="size-4 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
             Tracert 探测设置
           </h3>
-          <button @click="handleCancel" class="text-text-muted hover:text-text-primary transition-colors">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <button type="button" aria-label="关闭对话框" class="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-bg-hover hover:text-foreground" @click="handleCancel">
+            <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>

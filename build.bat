@@ -41,11 +41,20 @@ if /I "%MODE%"=="debug" (
     set "GO_LDFLAGS=-w -s -H windowsgui -X main.version=%APP_VERSION%"
 )
 
-set "OUT=build\bin\netweavergo.exe"
+set "EXE_NAME=netweavergo.exe"
+set "OUT=build\bin\%EXE_NAME%"
 del /Q "cmd\netweaver\*.syso" >nul 2>&1
 
 echo.
 echo === NetWeaverGo Build [%MODE%] ===
+
+echo [0/8] Stopping existing %EXE_NAME% process if running...
+tasklist /FI "IMAGENAME eq %EXE_NAME%" 2>nul | find /I "%EXE_NAME%" >nul
+if not errorlevel 1 (
+    echo Stopping running %EXE_NAME%...
+    taskkill /F /T /IM %EXE_NAME% >nul 2>&1
+    ping -n 2 127.0.0.1 >nul
+)
 
 echo [1/8] Checking frontend dependencies...
 if not exist "frontend\node_modules" (
@@ -108,6 +117,8 @@ del /Q "cmd\netweaver\*.syso" >nul 2>&1
 
 echo.
 echo Build succeeded: %ROOT%%OUT%
+echo Launching %EXE_NAME%...
+start "" "%ROOT%%OUT%"
 exit /b 0
 
 :fail

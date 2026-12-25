@@ -28,10 +28,10 @@ defineProps<{
 
 .help-tip-bubble {
   @apply absolute left-0 w-max max-w-[260px] p-2 px-2.5;
-  @apply rounded-[10px] border border-border bg-bg-primary;
-  @apply text-text-primary text-xs leading-relaxed;
+  @apply rounded-lg border border-border bg-popover;
+  @apply text-popover-foreground text-xs leading-relaxed;
   @apply whitespace-normal opacity-0 pointer-events-none z-[200];
-  @apply transition-opacity duration-200;
+  @apply transition-opacity duration-150;
   bottom: calc(100% + 10px);
   transform: translateY(4px);
   box-shadow: var(--shadow-tooltip);
@@ -44,7 +44,7 @@ defineProps<{
   left: 8px;
   top: 100%;
   border: 6px solid transparent;
-  border-top-color: var(--color-bg-primary);
+  border-top-color: var(--color-bg-secondary);
 }
 
 .help-tip:hover .help-tip-icon,

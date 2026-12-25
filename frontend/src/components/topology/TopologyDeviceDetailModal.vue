@@ -5,27 +5,29 @@
       class="fixed inset-0 z-50 flex items-center justify-center"
     >
       <div
-        class="absolute inset-0 bg-black/60 backdrop-blur-sm"
+        class="absolute inset-0 bg-black/45 dark:bg-black/65"
         @click="closeModal"
       ></div>
       <div
-        class="relative bg-bg-card border border-border rounded-xl shadow-2xl max-w-md w-full mx-4 max-h-[80vh] overflow-hidden animate-slide-in flex flex-col"
+        class="animate-slide-in relative mx-4 flex max-h-[82vh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xl"
       >
         <!-- 头部 -->
         <div
-          class="px-4 py-3 border-b border-border bg-bg-panel flex items-center justify-between"
+          class="flex items-center justify-between border-b border-border bg-card px-5 py-3.5"
         >
           <div>
-            <h3 class="text-sm font-semibold text-text-primary">设备详情</h3>
-            <p class="text-xs text-text-muted mt-0.5">
+            <h3 class="text-base font-semibold text-foreground">设备详情</h3>
+            <p class="mt-0.5 text-xs text-muted-foreground">
               {{ isInferred ? '推断节点' : '采集设备' }}
             </p>
           </div>
           <button
+            type="button"
+            aria-label="关闭对话框"
+            class="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-bg-hover hover:text-foreground"
             @click="closeModal"
-            class="p-2 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-secondary transition-colors"
           >
-            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+            <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor">
               <path d="M6 18L18 6M6 6l12 12" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </button>

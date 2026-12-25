@@ -1,61 +1,52 @@
 <template>
-  <div class="flex flex-col flex-1 h-[480px] bg-bg-panel border border-border rounded-xl shadow-sm overflow-hidden">
+  <div class="flex h-[440px] flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
     <!-- 头部 -->
-    <div class="flex items-center justify-between px-5 py-4 border-b border-border bg-bg-card">
-      <span class="text-sm font-semibold text-text-primary">{{ title }}</span>
-      <span class="text-xs text-text-muted bg-bg-secondary px-2 py-0.5 rounded-full">{{ items.length }}</span>
+    <div class="flex items-center justify-between border-b border-border bg-muted/40 px-4 py-2.5">
+      <span class="text-[13px] font-semibold text-foreground">{{ title }}</span>
+      <span class="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-text-secondary tabular-nums">{{ items.length }}</span>
     </div>
 
     <!-- 列表 -->
-    <div class="flex-1 overflow-y-auto scrollbar-custom p-2">
+    <div class="scrollbar-custom flex-1 overflow-y-auto p-1.5">
       <div
         v-for="item in items"
         :key="item.key"
         v-memo="[selected.has(item.key)]"
-        @click="!item.disabled && $emit('toggle', item.key)"
         :class="[
-          'flex items-center gap-4 px-4 py-3 mb-1.5 rounded-lg cursor-pointer transition-all duration-200 hover:bg-bg-hover',
-          {
-            'bg-accent/5 border-l-2 border-l-accent': selected.has(item.key),
-            'opacity-50 cursor-not-allowed': item.disabled,
-          },
+          'mb-1 flex cursor-pointer items-center gap-3 rounded-lg border-l-2 px-3 py-2 transition-colors',
+          selected.has(item.key)
+            ? 'border-l-accent bg-accent-bg'
+            : 'border-l-transparent hover:bg-bg-hover/60',
+          { 'cursor-not-allowed opacity-50': item.disabled },
         ]"
+        @click="!item.disabled && $emit('toggle', item.key)"
       >
         <!-- 复选框 -->
         <div
           :class="[
-            'w-4 h-4 rounded border flex items-center justify-center transition-colors shrink-0',
+            'flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
             selected.has(item.key)
-              ? 'bg-accent border-accent'
-              : 'border-border',
+              ? 'border-primary bg-primary text-primary-foreground'
+              : 'border-input bg-card',
           ]"
         >
-          <svg
-            v-if="selected.has(item.key)"
-            class="w-3 h-3 text-white"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="3"
-          >
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
+          <Check v-if="selected.has(item.key)" class="size-3" :stroke-width="3" aria-hidden="true" />
         </div>
 
         <!-- 内容 -->
-        <div class="flex-1 min-w-0">
-          <div class="text-sm text-text-primary truncate">{{ item.label }}</div>
-          <div v-if="item.description" class="text-xs text-text-muted truncate">
+        <div class="min-w-0 flex-1">
+          <div class="truncate text-[13px] text-foreground">{{ item.label }}</div>
+          <div v-if="item.description" class="truncate text-xs text-muted-foreground">
             {{ item.description }}
           </div>
         </div>
 
         <!-- 标签 -->
-        <div v-if="item.tags?.length" class="flex gap-1 shrink-0">
+        <div v-if="item.tags?.length" class="flex shrink-0 gap-1">
           <span
             v-for="tag in item.tags"
             :key="tag"
-            class="text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent"
+            class="rounded-md bg-accent-bg px-1.5 py-0.5 text-[10px] font-medium text-accent"
           >
             {{ tag }}
           </span>
@@ -65,25 +56,17 @@
       <!-- 空状态 -->
       <div
         v-if="items.length === 0"
-        class="flex flex-col items-center justify-center h-full text-text-muted"
+        class="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground"
       >
-        <svg
-          class="w-12 h-12 mb-2 opacity-30"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1"
-        >
-          <rect x="3" y="3" width="18" height="18" rx="2" />
-          <path d="M9 12l2 2 4-4" />
-        </svg>
-        <span class="text-sm">暂无数据</span>
+        <Inbox class="size-7 opacity-40" aria-hidden="true" />
+        <span class="text-xs">暂无数据</span>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { Check, Inbox } from "@lucide/vue";
 import type { ListItem, ItemKey } from "../types/dualListSelector";
 
 interface Props {
@@ -99,5 +82,3 @@ defineEmits<{
   toggle: [key: ItemKey];
 }>();
 </script>
-
-

@@ -1,31 +1,34 @@
 <template>
   <Transition name="modal">
     <div v-if="modelValue" class="fixed inset-0 z-50 flex items-center justify-center">
-      <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="closeModal"></div>
-      <div class="relative w-full max-w-5xl mx-4 max-h-[88vh] overflow-hidden rounded-2xl border border-border bg-bg-card shadow-2xl animate-slide-in flex flex-col">
-        <div class="flex items-start justify-between gap-4 px-6 py-5 border-b border-border bg-bg-panel">
+      <div class="absolute inset-0 bg-black/45 dark:bg-black/65" @click="closeModal"></div>
+      <div class="animate-slide-in relative mx-4 flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xl">
+        <div class="flex items-start justify-between gap-4 border-b border-border bg-card px-5 py-3.5">
           <div>
-            <h3 class="text-base font-semibold text-text-primary">任务详情</h3>
-            <p class="text-xs text-text-muted mt-1">查看任务基础信息、设备概览与命令内容</p>
+            <h3 class="text-base font-semibold text-foreground">任务详情</h3>
+            <p class="mt-0.5 text-xs text-muted-foreground">查看任务基础信息、设备概览与命令内容</p>
           </div>
           <button
+            type="button"
+            aria-label="关闭对话框"
+            class="flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-bg-hover hover:text-foreground"
             @click="closeModal"
-            class="p-2 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-secondary transition-colors"
           >
-            <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg xmlns="http://www.w3.org/2000/svg" class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="18" y1="6" x2="6" y2="18"/>
               <line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
           </button>
         </div>
 
-        <div class="px-6 py-4 border-b border-border bg-bg-secondary/30 flex items-center gap-2 flex-wrap">
+        <div class="flex shrink-0 items-center gap-5 overflow-x-auto border-b border-border px-5">
           <button
             v-for="tab in tabs"
             :key="tab.key"
+            type="button"
+            class="-mb-px whitespace-nowrap border-b-2 px-0.5 py-2.5 text-[13px] font-medium transition-colors"
+            :class="activeTab === tab.key ? 'border-accent text-foreground' : 'border-transparent text-text-secondary hover:text-foreground'"
             @click="activeTab = tab.key"
-            class="px-3 py-1.5 rounded-lg text-sm font-medium transition-all"
-            :class="activeTab === tab.key ? 'bg-accent text-white' : 'bg-bg-card border border-border text-text-muted hover:text-text-primary'"
           >
             {{ tab.label }}
           </button>
@@ -204,7 +207,7 @@
             <button
               v-if="detail?.canEdit"
               @click="emit('edit')"
-              class="px-4 py-2 rounded-lg text-sm font-semibold bg-accent hover:bg-accent-glow text-white transition-all"
+              class="px-4 py-2 rounded-lg text-sm font-medium bg-accent hover:bg-accent-hover text-white transition-colors"
             >
               编辑任务
             </button>

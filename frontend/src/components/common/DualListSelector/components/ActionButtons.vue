@@ -1,78 +1,57 @@
 <template>
-  <div class="flex flex-col items-center justify-center gap-3 w-[60px] shrink-0">
-    <button
-      class="w-10 h-10 flex items-center justify-center rounded-lg border transition-all duration-200 bg-accent text-white border-accent hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed disabled:bg-accent/50 disabled:border-accent/50"
+  <div class="flex w-11 shrink-0 flex-col items-center justify-center gap-2">
+    <Button
+      variant="default"
+      size="icon"
       :disabled="!canMoveRight"
-      @click="$emit('move-right')"
       title="右移选中项"
+      aria-label="右移选中项"
+      @click="$emit('move-right')"
     >
-      <svg
-        class="w-5 h-5"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <path d="M9 18l6-6-6-6" />
-      </svg>
-    </button>
+      <ChevronRight class="size-4" aria-hidden="true" />
+    </Button>
 
-    <button
-      class="w-10 h-10 flex items-center justify-center rounded-lg border transition-all duration-200 bg-accent text-white border-accent hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed disabled:bg-accent/50 disabled:border-accent/50"
+    <Button
+      variant="default"
+      size="icon"
       :disabled="!canMoveLeft"
-      @click="$emit('move-left')"
       title="左移选中项"
+      aria-label="左移选中项"
+      @click="$emit('move-left')"
     >
-      <svg
-        class="w-5 h-5"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <path d="M15 18l-6-6 6-6" />
-      </svg>
-    </button>
+      <ChevronLeft class="size-4" aria-hidden="true" />
+    </Button>
 
-    <div class="w-full h-px bg-border my-1"></div>
+    <div class="my-1 h-px w-6 bg-border"></div>
 
-    <button
-      class="w-10 h-10 flex items-center justify-center rounded-lg border transition-all duration-200 bg-bg-card border-border text-text-secondary hover:text-accent hover:border-accent/50 hover:bg-accent/5 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-text-secondary disabled:hover:border-border disabled:hover:bg-bg-card"
+    <Button
+      variant="outline"
+      size="icon"
       :disabled="!canMoveAllRight"
-      @click="$emit('move-all-right')"
       title="全部右移"
+      aria-label="全部右移"
+      @click="$emit('move-all-right')"
     >
-      <svg
-        class="w-5 h-5"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <path d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-      </svg>
-    </button>
+      <ChevronsRight class="size-4" aria-hidden="true" />
+    </Button>
 
-    <button
-      class="w-10 h-10 flex items-center justify-center rounded-lg border transition-all duration-200 bg-bg-card border-border text-text-secondary hover:text-accent hover:border-accent/50 hover:bg-accent/5 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-text-secondary disabled:hover:border-border disabled:hover:bg-bg-card"
+    <Button
+      variant="outline"
+      size="icon"
       :disabled="!canMoveAllLeft"
-      @click="$emit('move-all-left')"
       title="全部左移"
+      aria-label="全部左移"
+      @click="$emit('move-all-left')"
     >
-      <svg
-        class="w-5 h-5"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <path d="M11 19l-7-7 7-7M19 19l-7-7 7-7" />
-      </svg>
-    </button>
+      <ChevronsLeft class="size-4" aria-hidden="true" />
+    </Button>
   </div>
 </template>
 
 <script setup lang="ts">
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "@lucide/vue";
+import { Button } from "@/shared/components/ui";
+
 interface Props {
   canMoveRight: boolean;
   canMoveLeft: boolean;
@@ -89,5 +68,3 @@ defineEmits<{
   "move-all-left": [];
 }>();
 </script>
-
-

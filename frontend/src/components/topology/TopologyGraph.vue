@@ -4,7 +4,7 @@
 
     <!-- 图例 -->
     <div
-      class="absolute bottom-4 left-4 bg-bg-card border border-border rounded-lg p-3 space-y-2"
+      class="absolute bottom-4 left-4 space-y-1.5 rounded-xl border border-border bg-card p-3 shadow-card"
     >
       <div class="text-xs font-medium text-text-secondary">链路状态</div>
       <div class="flex items-center gap-2">
@@ -33,7 +33,7 @@
       <select
         v-model="currentLayout"
         @change="onLayoutChange"
-        class="p-2 bg-bg-card border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:border-primary shadow-sm hover:bg-bg-hover cursor-pointer"
+        class="h-8 cursor-pointer rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-card transition-colors hover:bg-bg-hover focus:outline-none focus:border-primary"
         title="切换布局方式"
       >
         <option value="dagre">层级排版</option>
@@ -46,7 +46,7 @@
       <button
         v-if="rootNodeId"
         @click="clearRoot"
-        class="flex items-center gap-2 px-3 py-2 bg-bg-card border border-border rounded-lg hover:bg-bg-hover text-primary transition-colors text-sm font-medium"
+        class="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-primary shadow-card transition-colors hover:bg-bg-hover"
         title="取消根节点 (恢复默认布局)"
       >
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -56,7 +56,7 @@
       </button>
       <button
         @click="fitToScreen"
-        class="flex items-center gap-2 px-3 py-2 bg-bg-card border border-border rounded-lg hover:bg-bg-hover text-text-primary transition-colors text-sm font-medium"
+        class="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-card transition-colors hover:bg-bg-hover"
         title="适应屏幕"
       >
         <svg
@@ -71,7 +71,7 @@
       </button>
       <button
         @click="resetLayout"
-        class="flex items-center gap-2 px-3 py-2 bg-bg-card border border-border rounded-lg hover:bg-bg-hover text-text-primary transition-colors text-sm font-medium"
+        class="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-card transition-colors hover:bg-bg-hover"
         title="重新布局"
       >
         <svg

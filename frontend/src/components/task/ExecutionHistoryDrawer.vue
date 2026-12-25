@@ -2,7 +2,7 @@
   <Teleport to="body">
     <div
       v-if="drawerVisible"
-      class="fixed inset-0 z-50 flex justify-end bg-background/60 backdrop-blur-[1px]"
+      class="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65"
       @click.self="closeDrawer"
     >
       <aside class="flex h-full w-full max-w-[500px] flex-col border-l border-border bg-card text-foreground shadow-xl">
@@ -54,7 +54,7 @@
               <div
                 v-for="record in records"
                 :key="record.id"
-                class="group relative cursor-pointer rounded-lg border border-border bg-background/60 p-3 transition-all hover:border-primary"
+                class="group relative cursor-pointer rounded-xl border border-border bg-card p-3 transition-colors hover:border-text-muted/40"
                 @click="showDetail(record)"
               >
                 <div class="mb-2 flex items-center justify-between">
