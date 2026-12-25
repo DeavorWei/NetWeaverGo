@@ -10,17 +10,13 @@ import (
 )
 
 func TestPrompt_LinuxAndCustomProfile(t *testing.T) {
-	// 验证打通断头路 #1：通过 Profile 注入自定义提示符（如 user@host:~$）
 	m := matcher.NewStreamMatcher()
-
-	// 模拟针对 Linux 服务器或特殊自定义提示符设备的画像配置注入
 	promptSuffixes := []string{"$", "#", ">"}
 	promptPatterns := []string{`[\w\-]+@[\w\-]+:[~/\w\-]*\$\s*$`}
 	pagerPatterns := []string{"--More--"}
 
 	m.ConfigureFromProfile(promptSuffixes, promptPatterns, pagerPatterns)
 
-	// 验证正则模式成功编译并匹配
 	linuxPrompt := "user@ubuntu-server:~$ "
 	if !m.IsPrompt(linuxPrompt) {
 		t.Fatalf("期望命中注入正则提示符: %s", linuxPrompt)
@@ -29,20 +25,13 @@ func TestPrompt_LinuxAndCustomProfile(t *testing.T) {
 		t.Fatalf("期望严格命中注入正则提示符: user@ubuntu-server:~$")
 	}
 
-	// 验证 Detector 能够提取该提示符并驱动事件
-	detector := NewSessionDetector(m)
-	events := detector.Detect([]string{"total 24", "-rw-r--r-- 1 root root 120 Jan 1 10:00 test.txt"}, "user@ubuntu-server:~$")
-	if len(events) < 1 {
-		t.Fatalf("期望检测到活动行提示符事件，实际未检测到")
+	rec := matcher.NewPromptRecognizer(m, "linux")
+	matched, prompt := rec.Match("user@ubuntu-server:~$", false)
+	if !matched {
+		t.Fatal("期望 PromptRecognizer 识别 Linux 提示符")
 	}
-
-	lastEv := events[len(events)-1]
-	promptEv, ok := lastEv.(EvActivePromptSeen)
-	if !ok {
-		t.Fatalf("期望最后事件为 EvActivePromptSeen，实际得到 %T", lastEv)
-	}
-	if promptEv.Prompt != "user@ubuntu-server:~$" {
-		t.Errorf("期望提取提示符 'user@ubuntu-server:~$'，实际得到 %s", promptEv.Prompt)
+	if prompt != "user@ubuntu-server:~$" {
+		t.Errorf("期望提取提示符 'user@ubuntu-server:~$'，实际得到 %s", prompt)
 	}
 }
 
@@ -50,14 +39,11 @@ func TestPrompt_H3CAndHuaweiAngleBrackets(t *testing.T) {
 	m := matcher.NewStreamMatcher()
 	m.ConfigureFromProfile([]string{">", "]", "#"}, nil, []string{"---- More ----"})
 
-	huaweiPrompt := "<HUAWEI>"
-	if !m.IsPromptStrict(huaweiPrompt) {
-		t.Errorf("期望严格识别华为尖括号提示符: %s", huaweiPrompt)
+	if !m.IsPromptStrict("<HUAWEI>") {
+		t.Errorf("期望严格识别华为尖括号提示符")
 	}
-
-	h3cSysPrompt := "[H3C-GigabitEthernet0/0/1]"
-	if !m.IsPromptStrict(h3cSysPrompt) {
-		t.Errorf("期望严格识别方括号系统视图提示符: %s", h3cSysPrompt)
+	if !m.IsPromptStrict("[H3C-GigabitEthernet0/0/1]") {
+		t.Errorf("期望严格识别方括号系统视图提示符")
 	}
 }
 
@@ -68,7 +54,6 @@ func TestPrompt_LinuxTestdataNoFalsePagination(t *testing.T) {
 	}
 
 	m := matcher.NewStreamMatcher()
-	// 使用 Linux 真实画像规则
 	linuxProfile := config.GetDeviceProfile("linux")
 	if linuxProfile == nil {
 		t.Fatalf("未找到 linux 画像配置")
@@ -85,7 +70,6 @@ func TestPrompt_LinuxTestdataNoFalsePagination(t *testing.T) {
 		if trimmed == "" {
 			continue
 		}
-		// 严禁包含冒号的行（如 1: lo: <LOOPBACK...>）被误判为分页
 		if m.IsPaginationPrompt(trimmed) {
 			t.Fatalf("行 %d: %q 包含冒号，被错误识别为分页符！", i+1, trimmed)
 		}

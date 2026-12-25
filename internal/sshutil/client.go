@@ -211,7 +211,8 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 		ssh.TTY_OP_ISPEED: uint32(ptyConfig.ISpeed),
 		ssh.TTY_OP_OSPEED: uint32(ptyConfig.OSpeed),
 	}
-	if err := session.RequestPty(ptyConfig.TermType, ptyConfig.Width, ptyConfig.Height, modes); err != nil {
+	// Note: RequestPty signature is (term string, h, w int, termmodes TerminalModes) — height first, width second.
+	if err := session.RequestPty(ptyConfig.TermType, ptyConfig.Height, ptyConfig.Width, modes); err != nil {
 		stopWatch()
 		_ = session.Close()
 		cleanupClients()

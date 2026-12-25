@@ -54,8 +54,8 @@ func TestDeviceExecutor_MatchPolicyAndCharsetWiring(t *testing.T) {
 	assert.NotNil(t, exec.Matcher.Policy, "MatchPolicy 应成功接入 Matcher")
 	assert.Equal(t, "huawei", exec.Matcher.Policy.Vendor)
 
-	// 验证 StreamEngine 继承 Matcher
-	engine := NewStreamEngine(exec, nil, []string{"display version"}, 80)
-	require.NotNil(t, engine)
-	assert.Same(t, exec.Matcher, engine.matcher, "StreamEngine 应当直接继承复用 DeviceExecutor.Matcher")
+	// 验证 CLIChannel 继承 Matcher
+	ch := exec.ensureChannel(80, "huawei")
+	require.NotNil(t, ch)
+	assert.Same(t, exec.Matcher, ch.matcher, "CLIChannel 应当直接继承复用 DeviceExecutor.Matcher")
 }

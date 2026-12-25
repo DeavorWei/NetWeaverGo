@@ -1,8 +1,13 @@
 package executor
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/NetWeaverGo/core/internal/connutil"
 	"github.com/NetWeaverGo/core/internal/matcher"
 )
 
@@ -10,193 +15,213 @@ func TestConfirmPrompt_TripleProtection(t *testing.T) {
 	m := matcher.NewStreamMatcher()
 	m.SetConfirmPatterns(matcher.DefaultConfirmPatterns)
 
-	// 1. 正常行尾 [Y/N] 应该命中
 	line1 := "Warning: The operation will take effect immediately. Continue? [Y/N]:"
-	matched, prompt := m.CheckConfirmPrompt(line1)
-	if !matched {
-		t.Fatalf("期望命中确认提示符，但未命中: %s", line1)
-	}
-	if prompt == "" {
-		t.Errorf("期望返回匹配的提示符文本")
+	if matched, prompt := m.CheckConfirmPrompt(line1); !matched || prompt == "" {
+		t.Fatalf("期望命中确认提示符: %s (matched=%v prompt=%q)", line1, matched, prompt)
 	}
 
-	// 2. 正常行尾 (yes/no) 应该命中
 	line2 := "Do you want to proceed? (yes/no)"
-	matched, _ = m.CheckConfirmPrompt(line2)
-	if !matched {
+	if matched, _ := m.CheckConfirmPrompt(line2); !matched {
 		t.Fatalf("期望命中确认提示符: %s", line2)
 	}
 
-	// 3. 正文中间包含 [Y/N] 但行尾不是，不应该误触发（三重保险之行尾定界）
 	line3 := "The option [Y/N] is used to configure port status on interface GigabitEthernet0/0/1"
-	matched, _ = m.CheckConfirmPrompt(line3)
-	if matched {
+	if matched, _ := m.CheckConfirmPrompt(line3); matched {
 		t.Fatalf("正文中包含 [Y/N] 但非行尾，不应误触发: %s", line3)
 	}
 
-	// 4. 空文本不触发
-	matched, _ = m.CheckConfirmPrompt("")
-	if matched {
+	if matched, _ := m.CheckConfirmPrompt(""); matched {
 		t.Fatalf("空文本不应触发确认匹配")
 	}
 }
 
-func TestConfirmPrompt_ReducerPolicy(t *testing.T) {
-	m := matcher.NewStreamMatcher()
-	m.SetConfirmPatterns(matcher.DefaultConfirmPatterns)
+func TestConfirmPrompt_CLIChannelPolicies(t *testing.T) {
+	runPolicyCase := func(t *testing.T, policy string, handler ConfirmHandler, wantAnswer string, wantErr error) {
+		t.Helper()
+		serverConn, clientConn := newPipePair()
+		defer serverConn.Close()
+		defer clientConn.Close()
 
-	// 场景 1: auto_yes 自动产生 ActAnswerConfirm Y
-	{
-		reducer := NewSessionReducer([]string{"reset saved-configuration"}, m)
-		reducer.ctx.SetConfirmPolicy("auto_yes")
-		// 模拟进入 Running
-		reducer.state = NewStateRunning
-		reducer.ctx.AdvanceCommand()
+		var gotReply string
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = serverConn.Write([]byte("<SW1>"))
+			buf := make([]byte, 1024)
+			var pending string
+			for {
+				n, err := serverConn.Read(buf)
+				if n > 0 {
+					pending += string(buf[:n])
+					for {
+						idx := strings.Index(pending, "\n")
+						if idx < 0 {
+							break
+						}
+						line := strings.TrimSpace(pending[:idx])
+						pending = pending[idx+1:]
+						switch line {
+						case "":
+							_, _ = serverConn.Write([]byte("\r\n<SW1>"))
+						case "reset saved-configuration":
+							_, _ = serverConn.Write([]byte("reset saved-configuration\r\nContinue? [Y/N]:"))
+						case "Y", "N":
+							gotReply = line
+							_, _ = serverConn.Write([]byte("\r\nInfo: done\r\n<SW1>"))
+						}
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
 
-		batch := reducer.ReduceBatch(EvConfirmSeen{
-			Prompt: "Continue? [Y/N]:",
+		tr := connutil.NewStreamTransport(clientConn, 1024)
+		ch := NewCLIChannel(CLIChannelConfig{
+			Transport:           tr,
+			Matcher:             matcher.NewStreamMatcher(),
+			Vendor:              "huawei",
+			ConfirmQuiescenceMs: 15,
 		})
+		defer ch.Close()
 
-		if len(batch.Effects) != 1 {
-			t.Fatalf("期望产生 1 个动作，实际产生 %d", len(batch.Effects))
-		}
-		act, ok := batch.Effects[0].(ActAnswerConfirm)
-		if !ok {
-			t.Fatalf("期望产生 ActAnswerConfirm，得到 %T", batch.Effects[0])
-		}
-		if string(act.AnswerBytes) != "Y\n" {
-			t.Errorf("期望应答 Y\\n，实际得到 %q", string(act.AnswerBytes))
-		}
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 
-	// 场景 2: auto_no 自动产生 ActAnswerConfirm N
-	{
-		reducer := NewSessionReducer([]string{"reset saved-configuration"}, m)
-		reducer.ctx.SetConfirmPolicy("auto_no")
-		reducer.state = NewStateRunning
-		reducer.ctx.AdvanceCommand()
+		if err := ch.Open(ctx, OpenConfig{Timeout: time.Second}); err != nil {
+			t.Fatalf("Open failed: %v", err)
+		}
 
-		batch := reducer.ReduceBatch(EvConfirmSeen{
-			Prompt: "Continue? [Y/N]:",
+		_, err := ch.SendCommand(ctx, "reset saved-configuration", SendOptions{
+			Index:          0,
+			TotalTimeout:   time.Second,
+			ConfirmPolicy:  policy,
+			ConfirmHandler: handler,
 		})
-
-		if len(batch.Effects) != 1 {
-			t.Fatalf("期望产生 1 个动作，实际产生 %d", len(batch.Effects))
+		if wantErr != nil {
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("expected error %v, got %v", wantErr, err)
+			}
+			return
 		}
-		act, ok := batch.Effects[0].(ActAnswerConfirm)
-		if !ok {
-			t.Fatalf("期望产生 ActAnswerConfirm，得到 %T", batch.Effects[0])
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		if string(act.AnswerBytes) != "N\n" {
-			t.Errorf("期望应答 N\\n，实际得到 %q", string(act.AnswerBytes))
-		}
-	}
-
-	// 场景 3: ask_user 转入挂起并产生 ActRequestConfirmDecision
-	{
-		reducer := NewSessionReducer([]string{"reset saved-configuration"}, m)
-		reducer.ctx.SetConfirmPolicy("ask_user")
-		reducer.state = NewStateRunning
-		reducer.ctx.AdvanceCommand()
-
-		batch := reducer.ReduceBatch(EvConfirmSeen{
-			Prompt: "Continue? [Y/N]:",
-		})
-
-		if reducer.State() != NewStateSuspended {
-			t.Errorf("期望状态转入 NewStateSuspended，实际为 %s", reducer.State())
-		}
-		if len(batch.Effects) != 1 {
-			t.Fatalf("期望产生 1 个动作，实际产生 %d", len(batch.Effects))
-		}
-		_, ok := batch.Effects[0].(ActRequestConfirmDecision)
-		if !ok {
-			t.Fatalf("期望产生 ActRequestConfirmDecision，得到 %T", batch.Effects[0])
+		if gotReply != wantAnswer {
+			t.Fatalf("policy=%s: expected device reply %q, got %q", policy, wantAnswer, gotReply)
 		}
 	}
 
-	// 场景 4: off 策略忽略提示符，不挂起也不应答
-	{
-		reducer := NewSessionReducer([]string{"reset saved-configuration"}, m)
-		reducer.ctx.SetConfirmPolicy("off")
-		reducer.state = NewStateRunning
-		reducer.ctx.AdvanceCommand()
-
-		batch := reducer.ReduceBatch(EvConfirmSeen{
-			Prompt: "Continue? [Y/N]:",
-		})
-
-		if reducer.State() != NewStateRunning {
-			t.Errorf("期望状态维持 NewStateRunning，实际为 %s", reducer.State())
-		}
-		if len(batch.Effects) != 0 {
-			t.Errorf("期望产生 0 个动作，实际产生 %d", len(batch.Effects))
-		}
-	}
-}
-
-func TestConfirmPrompt_Deduplication(t *testing.T) {
-	m := matcher.NewStreamMatcher()
-	m.SetConfirmPatterns(matcher.DefaultConfirmPatterns)
-
-	reducer := NewSessionReducer([]string{"reset saved-configuration"}, m)
-	reducer.ctx.SetConfirmPolicy("auto_yes")
-	reducer.state = NewStateRunning
-	reducer.ctx.AdvanceCommand()
-
-	// 首次触发确认
-	batch1 := reducer.ReduceBatch(EvConfirmSeen{Prompt: "Continue? [Y/N]:"})
-	if len(batch1.Effects) != 1 {
-		t.Fatalf("首次期望产生 1 个动作，实际产生 %d", len(batch1.Effects))
-	}
-
-	// 单命令生命周期内再次收到相同提示，应被有效去重，避免重复发送 Y\n
-	batch2 := reducer.ReduceBatch(EvConfirmSeen{Prompt: "Continue? [Y/N]:"})
-	if len(batch2.Effects) != 0 {
-		t.Errorf("重复触发期望被去重（产生 0 动作），实际产生 %d", len(batch2.Effects))
-	}
-}
-
-func TestConfirmPrompt_ReducerDoesNotTriggerOnPendingLines(t *testing.T) {
-	m := matcher.NewStreamMatcher()
-	m.SetConfirmPatterns(matcher.DefaultConfirmPatterns)
-
-	reducer := NewSessionReducer([]string{"display current-configuration"}, m)
-	reducer.ctx.SetConfirmPolicy("auto_yes")
-	reducer.state = NewStateRunning
-	reducer.ctx.AdvanceCommand()
-
-	// 历史行或者已提交行中包含了看起来像确认提示符的行，但不应该在 processPendingLines 中触发确认动作
-	batch := reducer.ReduceBatch(EvCommittedLine{
-		Line: "Warning: The operation will take effect immediately. Continue? [Y/N]:",
+	t.Run("auto_yes sends Y", func(t *testing.T) {
+		runPolicyCase(t, "auto_yes", nil, "Y", nil)
 	})
+	t.Run("auto_no sends N", func(t *testing.T) {
+		runPolicyCase(t, "auto_no", nil, "N", nil)
+	})
+	t.Run("ask_user approve sends Y", func(t *testing.T) {
+		runPolicyCase(t, "ask_user", func(ctx context.Context, prompt string, view matcher.View) ConfirmAnswer {
+			return ConfirmAnswerYes
+		}, "Y", nil)
+	})
+	t.Run("ask_user abort returns ErrConfirmRejected", func(t *testing.T) {
+		runPolicyCase(t, "ask_user", func(ctx context.Context, prompt string, view matcher.View) ConfirmAnswer {
+			return ConfirmAnswerAbort
+		}, "N", ErrConfirmRejected)
+	})
+}
 
-	for _, act := range batch.Effects {
-		if _, ok := act.(ActAnswerConfirm); ok {
-			t.Fatalf("processPendingLines 不应触发 ActAnswerConfirm，确认应严格由 EvConfirmSeen 驱动")
+func TestConfirmPrompt_MultiRoundSaveAndTimerPause(t *testing.T) {
+	serverConn, clientConn := newPipePair()
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	var replies []string
+	go func() {
+		_, _ = serverConn.Write([]byte("<SW1>"))
+		buf := make([]byte, 1024)
+		var pending string
+		stage := 0
+		for {
+			n, err := serverConn.Read(buf)
+			if n > 0 {
+				pending += string(buf[:n])
+				for {
+					idx := strings.Index(pending, "\n")
+					if idx < 0 {
+						break
+					}
+					line := strings.TrimSpace(pending[:idx])
+					pending = pending[idx+1:]
+					switch {
+					case line == "":
+						_, _ = serverConn.Write([]byte("\r\n<SW1>"))
+					case line == "save":
+						stage = 1
+						_, _ = serverConn.Write([]byte("save\r\nAre you sure to continue? [Y/N]:"))
+					case line == "Y" && stage == 1:
+						replies = append(replies, line)
+						stage = 2
+						_, _ = serverConn.Write([]byte("\r\nOverwrite the file? [Y/N]:"))
+					case line == "Y" && stage == 2:
+						replies = append(replies, line)
+						stage = 3
+						_, _ = serverConn.Write([]byte("\r\nSaved successfully.\r\n<SW1>"))
+					}
+				}
+			}
+			if err != nil {
+				return
+			}
 		}
-		if _, ok := act.(ActRequestConfirmDecision); ok {
-			t.Fatalf("processPendingLines 不应触发 ActRequestConfirmDecision，确认应严格由 EvConfirmSeen 驱动")
-		}
+	}()
+
+	tr := connutil.NewStreamTransport(clientConn, 1024)
+	ch := NewCLIChannel(CLIChannelConfig{
+		Transport:           tr,
+		Matcher:             matcher.NewStreamMatcher(),
+		Vendor:              "huawei",
+		ConfirmQuiescenceMs: 10,
+	})
+	defer ch.Close()
+
+	ctx := context.Background()
+	if err := ch.Open(ctx, OpenConfig{Timeout: time.Second}); err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	// Simulate human approval taking LONGER than TotalTimeout (120ms > 80ms) — must NOT timeout because timers pause!
+	var seenPrompts []string
+	ex, err := ch.SendCommand(ctx, "save", SendOptions{
+		TotalTimeout:  120 * time.Millisecond,
+		ConfirmPolicy: "ask_user",
+		ConfirmHandler: func(ctx context.Context, prompt string, view matcher.View) ConfirmAnswer {
+			seenPrompts = append(seenPrompts, prompt)
+			time.Sleep(150 * time.Millisecond)
+			return ConfirmAnswerYes
+		},
+	})
+	if err != nil {
+		t.Fatalf("multi-round save failed: %v", err)
+	}
+	if !ex.Result.Success {
+		t.Fatalf("expected save to succeed, got %+v", ex.Result)
+	}
+	if len(seenPrompts) != 2 {
+		t.Fatalf("expected 2 distinct confirm prompts, got %d: %v", len(seenPrompts), seenPrompts)
 	}
 }
 
-func TestSessionAdapter_RawBufferLimitEnforcement(t *testing.T) {
-	m := matcher.NewStreamMatcher()
-	adapter := NewSessionAdapter(80, []string{"disp cur"}, m)
-	adapter.SetRawBufferLimitBytes(50) // 限制 50 字节
+func TestCommandContext_RawBufferLimitEnforcement(t *testing.T) {
+	ctx := NewCommandContext(0, "disp cur")
+	ctx.SetMaxBufferSize(50)
+	largeChunk := []byte(strings.Repeat("1234567890", 6))
+	ctx.AppendRawData(largeChunk)
 
-	ctx := adapter.newContext
-	ctx.AdvanceCommand()
-
-	// 喂入超过 50 字节的数据
-	largeChunk := []byte("123456789012345678901234567890123456789012345678901234567890") // 60 bytes
-	ctx.Current.AppendRawData(largeChunk)
-
-	if len(ctx.Current.RawBuffer) > 50 {
-		t.Fatalf("RawBuffer 大小超过了上限 50 字节: %d", len(ctx.Current.RawBuffer))
+	if len(ctx.RawBuffer) > 50 {
+		t.Fatalf("RawBuffer 大小超过了上限 50 字节: %d", len(ctx.RawBuffer))
 	}
-	if !ctx.Current.Truncated {
+	if !ctx.Truncated {
 		t.Fatalf("期望 Truncated 标志被置为 true")
 	}
 }

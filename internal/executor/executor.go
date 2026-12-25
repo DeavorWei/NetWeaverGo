@@ -33,6 +33,7 @@ type SuspendHandler func(ctx context.Context, ip string, deviceLog string, faile
 type ExecutorOptions struct {
 	EventBus          chan report.ExecutorEvent
 	SuspendHandler    SuspendHandler
+	DecisionHandler   DecisionHandler
 	LogSession        *report.DeviceLogSession
 	Algorithms        *models.SSHAlgorithmSettings
 	Vendor            string
@@ -48,12 +49,8 @@ type ExecutorOptions struct {
 	ErrorMode         string                     // 错误处理模式: pause | skip | abort（为空时保留默认行为）
 }
 
-type streamReadChunk struct {
-	data []byte
-	err  error
-}
-
 // DeviceExecutor 封装特定设备的连接数据流及命令步进下发生命周期
+// 重构后作为兼容门面，内部委托给 StreamTransport + CLIChannel + linear Runner。
 type DeviceExecutor struct {
 	IP       string
 	Port     int
@@ -70,28 +67,26 @@ type DeviceExecutor struct {
 	// connectionFactory 连接工厂，用于创建设备连接
 	connectionFactory connutil.ConnectionFactory
 
-	EventBus  chan report.ExecutorEvent
-	OnSuspend SuspendHandler
+	EventBus   chan report.ExecutorEvent
+	OnSuspend  SuspendHandler
+	OnDecision DecisionHandler
 
 	// 构造阶段注入的连接与日志配置。
 	algorithms    *models.SSHAlgorithmSettings
 	logSession    *report.DeviceLogSession
 	deviceProfile *config.DeviceProfile
-	preCommands   []string // 前置命令序列（跳板跳转等）
-	charset       string   // 字符集编码
+	preCommands   []string                // 前置命令序列（跳板跳转等）
+	charset       string                  // 字符集编码
 	proxyAddr     string                  // 代理服务器地址
 	jumpHost      *sshutil.JumpHostConfig // SSH 跳板机隧道配置
 	shadowMode    bool                    // 影子对比是否启用（用于汇总差异率输出）
-	errorMode     string // 错误处理模式: pause | skip | abort
+	errorMode     string                  // 错误处理模式: pause | skip | abort
 
-	// 连接级单一读取泵状态（消除同一连接多次 ExecuteCommandSync 时的幽灵读协程与字节窃取）
-	readPumpMu            sync.Mutex
-	readPumpConn          connutil.DeviceConnection
-	readCh                chan streamReadChunk
-	readPumpCancel        context.CancelFunc
-	sessionReady          bool
-	lastPromptFingerprint string
-	lastView              matcher.View
+	// 连接级单一传输泵与锁步 CLI 通道
+	sessionMu   sync.Mutex
+	transport   *connutil.StreamTransport
+	channel     *CLIChannel
+	initialized bool
 
 	// vendor 设备厂商（来自 ExecutorOptions，作为视图反解 vendor 的兜底来源）
 	vendor string
@@ -99,8 +94,7 @@ type DeviceExecutor struct {
 	// runID 所属运行 ID，用于按运行维度上报指标（方案 §10.2）
 	runID string
 
-	// Terminal Replayer - 实验性集成
-	// 用于将 SSH 字节流正确转换为规范化逻辑文本
+	// Terminal Replayer - 保留用于兼容调试辅助方法
 	replayer *terminal.Replayer
 
 	// commandCache 任务级单设备命令缓存 (100条 / 512KB / 32MB LRU)
@@ -177,6 +171,7 @@ func NewDeviceExecutor(ip string, port int, user, pass string, opts ExecutorOpti
 		connectionFactory: factory,
 		EventBus:          opts.EventBus,
 		OnSuspend:         opts.SuspendHandler,
+		OnDecision:        opts.DecisionHandler,
 		algorithms:        opts.Algorithms,
 		logSession:        opts.LogSession,
 		deviceProfile:     profile,
@@ -292,20 +287,27 @@ func (e *DeviceExecutor) logShadowMetrics() {
 		metrics.TotalEvaluations, metrics.Discrepancies, metrics.DiscrepancyRate*100)
 }
 
-// ensureReadPump 为当前连接启动且仅启动一个常驻读取协程，避免多次 ExecuteCommandSync 并发抢读。
-func (e *DeviceExecutor) ensureReadPump(conn connutil.DeviceConnection) <-chan streamReadChunk {
-	if e == nil || conn == nil {
-		return nil
-	}
-	e.readPumpMu.Lock()
-	defer e.readPumpMu.Unlock()
+// ensureChannel 创建或复用当前连接绑定的 StreamTransport + CLIChannel。
+func (e *DeviceExecutor) ensureChannel(ptyWidth int, vendor string) *CLIChannel {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
 
-	if e.readCh != nil && e.readPumpConn == conn {
-		return e.readCh
+	if e.channel != nil && e.transport != nil && e.transport.Conn() == e.conn {
+		if e.Matcher != nil {
+			e.channel.SetMatcher(e.Matcher)
+		}
+		return e.channel
 	}
-	if e.readPumpCancel != nil {
-		e.readPumpCancel()
-		e.readPumpCancel = nil
+
+	if e.channel != nil {
+		_ = e.channel.Close()
+		e.channel = nil
+		e.transport = nil
+		e.initialized = false
+	}
+
+	if e.Matcher == nil {
+		e.Matcher = matcher.NewStreamMatcher()
 	}
 
 	bufferSize := config.DefaultBufferSize
@@ -315,62 +317,54 @@ func (e *DeviceExecutor) ensureReadPump(conn connutil.DeviceConnection) <-chan s
 		}
 	}
 
-	pumpCtx, pumpCancel := context.WithCancel(context.Background())
-	readCh := make(chan streamReadChunk, 16)
-	e.readPumpConn = conn
-	e.readCh = readCh
-	e.readPumpCancel = pumpCancel
+	var pagerBytes []byte
+	if e.deviceProfile != nil && len(e.deviceProfile.Pager.ContinueBytes) > 0 {
+		pagerBytes = e.deviceProfile.Pager.ContinueBytes
+	}
 
-	go func() {
-		defer close(readCh)
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Warn("Executor", e.IP, "读取泵协程 panic 已恢复: %v", r)
-			}
-		}()
+	rawBufferLimitMB := 8
+	if gs := config.GetGlobalSettings(); gs != nil && gs.RawBufferLimitMB > 0 {
+		rawBufferLimitMB = gs.RawBufferLimitMB
+	}
 
-		buf := make([]byte, bufferSize)
-		for {
-			select {
-			case <-pumpCtx.Done():
-				return
-			default:
+	tr := connutil.NewStreamTransport(e.conn, bufferSize)
+	ch := NewCLIChannel(CLIChannelConfig{
+		Transport:           tr,
+		Matcher:             e.Matcher,
+		Vendor:              vendor,
+		PTYWidth:            ptyWidth,
+		PagerContinueBytes:  pagerBytes,
+		MaxPaginationCount:  DefaultMaxPaginationCount,
+		RawBufferLimitBytes: rawBufferLimitMB * 1024 * 1024,
+		OnNormalizedLines: func(lines []string) {
+			if e.logSession != nil && len(lines) > 0 {
+				if err := e.logSession.Detail.WriteNormalizedLines(lines); err != nil {
+					logger.Warn("Executor", e.IP, "写入规范化日志失败: %v", err)
+				}
 			}
-			n, err := conn.Read(buf)
-			var data []byte
-			if n > 0 {
-				data = make([]byte, n)
-				copy(data, buf[:n])
-			}
-			select {
-			case readCh <- streamReadChunk{data: data, err: err}:
-			case <-pumpCtx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+		},
+		DeviceIP: e.IP,
+		RunID:    e.runID,
+	})
 
-	return readCh
+	e.transport = tr
+	e.channel = ch
+	e.initialized = false
+	return ch
 }
 
-func (e *DeviceExecutor) stopReadPump() {
+// effectiveDecisionHandler 返回可用的 DecisionHandler（优先使用显式 OnDecision，次之安全适配 OnSuspend）。
+func (e *DeviceExecutor) effectiveDecisionHandler() DecisionHandler {
 	if e == nil {
-		return
+		return nil
 	}
-	e.readPumpMu.Lock()
-	cancel := e.readPumpCancel
-	e.readPumpCancel = nil
-	e.readPumpConn = nil
-	e.readCh = nil
-	e.sessionReady = false
-	e.readPumpMu.Unlock()
-
-	if cancel != nil {
-		cancel()
+	if e.OnDecision != nil {
+		return e.OnDecision
 	}
+	if e.OnSuspend != nil {
+		return AdaptLegacySuspendHandler(e.OnSuspend, e.errorMode)
+	}
+	return nil
 }
 
 // Close 断开所有的流和连接
@@ -378,9 +372,22 @@ func (e *DeviceExecutor) Close() {
 	// P0-4：关闭前输出影子对比差异率汇总
 	e.logShadowMetrics()
 
-	// 先取消连接级读取泵，避免关闭连接后继续阻塞投递
-	e.stopReadPump()
+	e.sessionMu.Lock()
+	ch := e.channel
+	tr := e.transport
+	e.channel = nil
+	e.transport = nil
+	e.initialized = false
+	e.sessionMu.Unlock()
 
+	if ch != nil {
+		_ = ch.Close()
+		return
+	}
+	if tr != nil {
+		_ = tr.Close()
+		return
+	}
 	// 优先通过统一连接接口关闭
 	if e.conn != nil {
 		e.conn.Close()

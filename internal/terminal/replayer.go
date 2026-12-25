@@ -183,6 +183,11 @@ func (r *Replayer) ActiveLine() string {
 	return r.lineBuf.String()
 }
 
+// ClearActiveLine 清空当前活动行缓冲，用于分页续页后消除残留的 "--More--" 字符。
+func (r *Replayer) ClearActiveLine() {
+	r.lineBuf.EraseAll()
+}
+
 // Lines 返回所有已提交的逻辑行
 func (r *Replayer) Lines() []string {
 	result := make([]string, len(r.committed))

@@ -154,20 +154,93 @@ func BuildDefaultSuspendHandler(runID string, errorMode string) executor.Suspend
 		}
 
 		// 3. 默认 pause：进入全局挂起审批通道
-		reqID := fmt.Sprintf("%s_%s_%d", runID, ip, time.Now().UnixNano())
-		req := &SuspendRequest{
-			ID:        reqID,
-			RunID:     runID,
-			DeviceIP:  ip,
-			Prompt:    deviceLog,
-			Command:   failedCmd,
-			CreatedAt: time.Now(),
-		}
-
-		mgr := GetGlobalSuspendManager()
-		mgr.Register(req)
-
-		// 等待工程师决策或 5 分钟超时
-		return mgr.WaitDecision(ctx, req, 5*time.Minute)
+		return waitViaSuspendManager(ctx, runID, ip, deviceLog, failedCmd)
 	}
+}
+
+// BuildDefaultDecisionHandler 为任务执行构建分类型安全决策处理器。
+// 安全铁律：
+//   - DecisionDeviceError: skip -> ActionContinue; abort -> ActionAbort; pause -> 人工挂起。
+//   - DecisionViewShiftFailed: pause -> 人工挂起（强警告）；skip/abort/空 -> 强制中止（防配置跑偏）。
+//   - DecisionRiskApproval: abort/空 -> 阻断；pause/skip -> 人工审批（绝不自动放行高危命令）。
+//   - DecisionInteractiveConfirm: abort/空 -> 拒绝；pause/skip -> 人工确认（绝不自动发送 Y）。
+//   - DecisionTimeout: 通道已 tainted，始终返回 ActionAbort。
+func BuildDefaultDecisionHandler(runID string, errorMode string) executor.DecisionHandler {
+	return func(ctx context.Context, req executor.DecisionRequest) executor.ErrorAction {
+		switch req.Kind {
+		case executor.DecisionTimeout:
+			logger.Warn("TaskExec", runID, "[超时熔断] 设备 %s 命令 %q 超时，会话已污染，中止执行", req.DeviceIP, req.Command)
+			return executor.ActionAbort
+
+		case executor.DecisionViewShiftFailed:
+			if errorMode == "pause" {
+				prompt := fmt.Sprintf("[视图切换失败，继续可能导致后续配置下发到错误视图] %s", req.Detail)
+				return waitViaSuspendManager(ctx, runID, req.DeviceIP, prompt, req.Command)
+			}
+			logger.Warn("TaskExec", runID, "[ConfigViewGuard] 设备 %s 视图切换命令 %q 失败，禁止 skip 自动放行，中止后续命令",
+				req.DeviceIP, req.Command)
+			return executor.ActionAbort
+
+		case executor.DecisionRiskApproval:
+			if errorMode == "abort" {
+				logger.Warn("TaskExec", runID, "[高危阻断] 设备 %s errorMode=abort 直接拒绝高危命令 %q", req.DeviceIP, req.Command)
+				return executor.ActionAbort
+			}
+			// Both pause and skip MUST require explicit human approval for high-risk commands.
+			prompt := req.Detail
+			if prompt == "" {
+				prompt = req.Prompt
+			}
+			return waitViaSuspendManager(ctx, runID, req.DeviceIP, prompt, req.Command)
+
+		case executor.DecisionInteractiveConfirm:
+			if errorMode == "abort" {
+				logger.Warn("TaskExec", runID, "[确认拒绝] 设备 %s errorMode=abort 拒绝交互确认: %s", req.DeviceIP, req.Prompt)
+				return executor.ActionAbort
+			}
+			// Both pause and skip MUST NOT silently answer Y to interactive [Y/N] prompts.
+			prompt := req.Detail
+			if prompt == "" {
+				prompt = "需要确认: " + req.Prompt
+			}
+			return waitViaSuspendManager(ctx, runID, req.DeviceIP, prompt, req.Command)
+
+		case executor.DecisionDeviceError:
+			fallthrough
+		default:
+			if errorMode == "skip" {
+				logger.Info("TaskExec", runID, "[策略放行] 设备 %s 命令报错，根据 errorMode=skip 自动跳过并保留失败记录: %s",
+					req.DeviceIP, req.Detail)
+				return executor.ActionContinue
+			}
+			if errorMode == "abort" {
+				logger.Warn("TaskExec", runID, "[策略终止] 设备 %s 命令报错，根据 errorMode=abort 直接终止: %s",
+					req.DeviceIP, req.Detail)
+				return executor.ActionAbort
+			}
+			prompt := req.Detail
+			if prompt == "" {
+				prompt = req.Prompt
+			}
+			return waitViaSuspendManager(ctx, runID, req.DeviceIP, prompt, req.Command)
+		}
+	}
+}
+
+func waitViaSuspendManager(ctx context.Context, runID, ip, prompt, cmd string) executor.ErrorAction {
+	reqID := fmt.Sprintf("%s_%s_%d", runID, ip, time.Now().UnixNano())
+	req := &SuspendRequest{
+		ID:        reqID,
+		RunID:     runID,
+		DeviceIP:  ip,
+		Prompt:    prompt,
+		Command:   cmd,
+		CreatedAt: time.Now(),
+	}
+
+	mgr := GetGlobalSuspendManager()
+	mgr.Register(req)
+
+	// 等待工程师决策或 5 分钟超时
+	return mgr.WaitDecision(ctx, req, 5*time.Minute)
 }

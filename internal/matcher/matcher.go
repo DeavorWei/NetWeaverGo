@@ -328,7 +328,10 @@ func (m *StreamMatcher) IsPromptStrict(line string) bool {
 		}
 	}
 
-	// 检查正则模式匹配
+	// 检查正则模式匹配（同样拒绝不含任何字母或数字的纯符号行，如 "--->", "[---]", "<--->"）
+	if !hasAlphaNumeric(line) {
+		return false
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, pattern := range m.PromptPatterns {

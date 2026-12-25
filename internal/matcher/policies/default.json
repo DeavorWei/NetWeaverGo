@@ -3,9 +3,9 @@
   "vendor": "*",
   "deviceType": "*",
   "promptPatterns": [
-    ">(?:\\s*)$",
-    "#(?:\\s*)$",
-    "\\](?:\\s*)$"
+    "^(?:HRP_[MS])?<[^\\s<>]+>\\s*$",
+    "^(?:HRP_[MS])?\\[[^\\s\\[\\]]+\\]\\s*$",
+    "^[A-Za-z0-9_.-]+(?:\\([^\\s)]+\\))?[>#]\\s*$"
   ],
   "pagerPatterns": [
     "---- More ----",
@@ -15,9 +15,13 @@
     "More:"
   ],
   "confirmPatterns": [
-    "\\[Y/N\\]",
-    "\\[y/n\\]",
-    "\\[confirm\\]"
+    "(?i)\\[y/n\\][:?]?\\s*$",
+    "(?i)\\(y/n\\)[:?]?\\s*$",
+    "(?i)\\[yes/no\\][:?]?\\s*$",
+    "(?i)\\(yes/no\\)[:?]?\\s*$",
+    "(?i)\\[confirm\\][:?]?\\s*$",
+    "(?i)continue\\?\\s*$",
+    "(?i)are you sure.*[:?]\\s*$"
   ],
   "errorRules": [
     {
@@ -29,7 +33,7 @@
     },
     {
       "name": "Info告警",
-      "pattern": "(?i)(% ?info:|\binfo:|information:)",
+      "pattern": "(?i)(% ?info:|\\binfo:|information:)",
       "severity": "warning",
       "vendor": "generic",
       "message": "设备返回一般性通知"
@@ -50,7 +54,7 @@
     },
     {
       "name": "输入错误",
-      "pattern": "(?i)(^Error:|^% ?Error:|^\\\\s*\\\\^\\\\s*$)",
+      "pattern": "(?i)(^Error:|^% ?Error:|^\\s*\\^\\s*$)",
       "severity": "critical",
       "vendor": "generic",
       "message": "设备执行输入返回 Error"

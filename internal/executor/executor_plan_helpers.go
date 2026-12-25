@@ -24,23 +24,23 @@ func (e *DeviceExecutor) buildUnifiedPlanCommands(commands []PlannedCommand) ([]
 	return merged, len(initCommands)
 }
 
-func (e *DeviceExecutor) buildInitCommands(commands []PlannedCommand) []PlannedCommand {
+func (e *DeviceExecutor) buildInitCommandGroups(commands []PlannedCommand) (preCmds, disablePagerCmds, extraCmds []PlannedCommand) {
 	initTimeout := e.getInitTimeout(commands)
 	if initTimeout <= 0 {
 		initTimeout = 30 * time.Second
 	}
 
-	result := make([]PlannedCommand, 0)
 	for i, cmd := range e.preCommands {
 		cmd = strings.TrimSpace(cmd)
 		if cmd == "" {
 			continue
 		}
-		result = append(result, PlannedCommand{
+		preCmds = append(preCmds, PlannedCommand{
 			Key:             fmt.Sprintf("__init_pre_%d", i),
 			Command:         cmd,
 			Timeout:         initTimeout,
 			ContinueOnError: false,
+			StopOnError:     true,
 		})
 	}
 
@@ -50,11 +50,11 @@ func (e *DeviceExecutor) buildInitCommands(commands []PlannedCommand) []PlannedC
 			if cmd == "" {
 				continue
 			}
-			result = append(result, PlannedCommand{
+			disablePagerCmds = append(disablePagerCmds, PlannedCommand{
 				Key:             fmt.Sprintf("__init_disable_pager_%d", i),
 				Command:         cmd,
 				Timeout:         initTimeout,
-				ContinueOnError: false,
+				ContinueOnError: true,
 			})
 		}
 		for i, cmd := range e.deviceProfile.Init.ExtraCommands {
@@ -62,15 +62,24 @@ func (e *DeviceExecutor) buildInitCommands(commands []PlannedCommand) []PlannedC
 			if cmd == "" {
 				continue
 			}
-			result = append(result, PlannedCommand{
+			extraCmds = append(extraCmds, PlannedCommand{
 				Key:             fmt.Sprintf("__init_extra_%d", i),
 				Command:         cmd,
 				Timeout:         initTimeout,
-				ContinueOnError: false,
+				ContinueOnError: true,
 			})
 		}
 	}
 
+	return preCmds, disablePagerCmds, extraCmds
+}
+
+func (e *DeviceExecutor) buildInitCommands(commands []PlannedCommand) []PlannedCommand {
+	preCmds, disablePagerCmds, extraCmds := e.buildInitCommandGroups(commands)
+	result := make([]PlannedCommand, 0, len(preCmds)+len(disablePagerCmds)+len(extraCmds))
+	result = append(result, preCmds...)
+	result = append(result, disablePagerCmds...)
+	result = append(result, extraCmds...)
 	return result
 }
 
@@ -233,24 +242,42 @@ const (
 )
 
 // classifyRunError 对执行错误进行分类
-// P1修复：新增错误分类函数，支持策略语义
+// 优先匹配结构化哨兵错误，彻底移除泛化中文关键词 "失败"/"错误" 防止传输故障被误判为命令错误。
 func classifyRunError(err error) ErrorClass {
 	if err == nil {
 		return ""
 	}
 
-	// 检查上下文取消
+	// 1. 优先检查结构化哨兵与标准上下文错误
 	if errors.Is(err, context.Canceled) {
 		return ErrorClassContextCancel
 	}
+	if errors.Is(err, ErrCommandTotalTimeout) ||
+		errors.Is(err, ErrCommandIdleTimeout) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return ErrorClassTimeout
+	}
+	if errors.Is(err, ErrTransportClosed) ||
+		errors.Is(err, ErrTransportIO) ||
+		errors.Is(err, ErrSessionTainted) ||
+		errors.Is(err, ErrPaginationLimitExceeded) {
+		return ErrorClassTransport
+	}
+	if errors.Is(err, ErrDeviceCommandFailed) ||
+		errors.Is(err, ErrRiskBlocked) ||
+		errors.Is(err, ErrRiskRejected) ||
+		errors.Is(err, ErrConfirmRejected) ||
+		errors.Is(err, ErrViewShiftFailed) ||
+		errors.Is(err, ErrInvalidCommandInput) {
+		return ErrorClassCommand
+	}
 
-	// 检查超时错误
+	// 2. 兜底：网络超时接口
 	if isTimeoutError(err) {
 		return ErrorClassTimeout
 	}
 
-	// 检查传输层错误
-	// P1修复：使用大小写不敏感匹配
+	// 3. 兜底：大小写不敏感英文传输关键字（兼容底层库直接抛出的原始错误）
 	errStrLower := strings.ToLower(err.Error())
 	transportKeywords := []string{
 		"connection reset", "connection refused", "broken pipe",
@@ -265,10 +292,10 @@ func classifyRunError(err error) ErrorClass {
 		}
 	}
 
-	// 检查命令错误（设备返回的错误提示）
+	// 4. 兜底：明确英文 CLI 错误特征（不含泛化中文 "失败"/"错误"）
 	commandKeywords := []string{
 		"invalid", "unknown command", "syntax error",
-		"unrecognized", "not found", "失败", "错误",
+		"unrecognized", "not found",
 	}
 	for _, kw := range commandKeywords {
 		if strings.Contains(errStrLower, kw) {
@@ -280,10 +307,19 @@ func classifyRunError(err error) ErrorClass {
 }
 
 // isFatalError 基于策略矩阵判断是否为致命错误
-// P1修复：从"默认全fatal"改为"基于分类+策略矩阵"
+// 重要：当 Runner 已决定中止并返回 ErrViewShiftFailed / ErrConfirmRejected / ErrRiskRejected /
+// ErrRiskBlocked / ErrInvalidCommandInput 时，说明安全护栏已明确拦截，绝不可被 plan.ContinueOnCmdError 吞掉。
 func (e *DeviceExecutor) isFatalError(err error, plan ExecutionPlan) bool {
 	if err == nil {
 		return false
+	}
+
+	if errors.Is(err, ErrViewShiftFailed) ||
+		errors.Is(err, ErrConfirmRejected) ||
+		errors.Is(err, ErrRiskRejected) ||
+		errors.Is(err, ErrRiskBlocked) ||
+		errors.Is(err, ErrInvalidCommandInput) {
+		return true
 	}
 
 	errorClass := classifyRunError(err)

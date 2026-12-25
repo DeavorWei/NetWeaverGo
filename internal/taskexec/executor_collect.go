@@ -345,10 +345,12 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 
 	// Execute plan
 	plan := executor.ExecutionPlan{
-		Name:               fmt.Sprintf("topology_collect_%s", deviceIP),
-		Commands:           commands,
-		ContinueOnCmdError: true,
-		Mode:               executor.PlanModeDiscovery,
+		Name:                  fmt.Sprintf("topology_collect_%s", deviceIP),
+		Commands:              commands,
+		AbortOnTransportErr:   true,
+		AbortOnCommandTimeout: true,
+		ContinueOnCmdError:    true,
+		Mode:                  executor.PlanModeDiscovery,
 	}
 
 	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionStarting, fmt.Sprintf("开始采集命令，总数: %d", len(commands)), len(commands), 0)

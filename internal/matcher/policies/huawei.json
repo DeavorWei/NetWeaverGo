@@ -3,10 +3,8 @@
   "vendor": "huawei",
   "deviceType": "*",
   "promptPatterns": [
-    "^<[^>]+>$",
-    "^\\[[^\\]]+\\]$",
-    ">(?:\\s*)$",
-    "\\](?:\\s*)$"
+    "^(?:HRP_[MS])?<[^\\s<>]+>\\s*$",
+    "^(?:HRP_[MS])?\\[[^\\s\\[\\]]+\\]\\s*$"
   ],
   "pagerPatterns": [
     "---- More ----",
@@ -14,11 +12,13 @@
     "More:"
   ],
   "confirmPatterns": [
-    "\\[Y/N\\]",
-    "\\[y/n\\]",
-    "\\(y/n\\)",
-    "Are you sure",
-    "continue"
+    "(?i)\\[y/n\\][:?]?\\s*$",
+    "(?i)\\(y/n\\)[:?]?\\s*$",
+    "(?i)\\[yes/no\\][:?]?\\s*$",
+    "(?i)\\(yes/no\\)[:?]?\\s*$",
+    "(?i)\\[confirm\\][:?]?\\s*$",
+    "(?i)continue\\?\\s*$",
+    "(?i)are you sure.*[:?]\\s*$"
   ],
   "errorRules": [
     {
@@ -51,7 +51,7 @@
     },
     {
       "name": "输入错误",
-      "pattern": "(?i)(^Error:|^% ?Error:|^\\\\s*\\\\^\\\\s*$)",
+      "pattern": "(?i)(^Error:|^% ?Error:|^\\s*\\^\\s*$)",
       "severity": "critical",
       "vendor": "generic",
       "message": "设备执行输入返回 Error"

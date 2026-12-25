@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/models"
@@ -158,11 +157,15 @@ func TestStreamEngine_RiskCommandGate_FallsBackToExecutorVendor(t *testing.T) {
 	})
 	exec.conn = conn
 
-	engine := NewStreamEngine(exec, conn, []string{"reset saved-configuration"}, 80)
-	// 不允许继续，预期被厂商专属规则直接阻断
-	engine.adapter.SetContinueOnCmdError(false)
-
-	_, err := engine.RunPlaybook(context.Background(), 2*time.Second)
+	_, err := exec.ExecutePlan(context.Background(), ExecutionPlan{
+		Name: "risk-vendor-fallback",
+		Commands: []PlannedCommand{
+			{Key: "reset", Command: "reset saved-configuration", StopOnError: true},
+		},
+		ContinueOnCmdError:    false,
+		AbortOnTransportErr:   true,
+		AbortOnCommandTimeout: true,
+	})
 	if err == nil {
 		t.Fatal("预期华为专属高危命令 reset saved-configuration 被阻断，实际返回 nil")
 	}

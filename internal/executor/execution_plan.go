@@ -20,14 +20,16 @@ const (
 type PlannedCommand struct {
 	Key             string        // 命令标识: version, lldp_neighbor等
 	Command         string        // 实际命令文本
-	Timeout         time.Duration // 命令级超时
-	ContinueOnError bool          // 错误时是否继续
+	Timeout         time.Duration // 显式命令级超时（0 表示依次回退到画像级/计划默认级）
+	ContinueOnError bool          // 错误时是否继续（兼容字段）
+	StopOnError     bool          // 强制覆盖计划级 ContinueOnCmdError：此命令失败即停止/挂起
 }
 
 // ExecutionPlan 执行计划
 type ExecutionPlan struct {
 	Name                  string            // 计划名称
 	Commands              []PlannedCommand  // 命令列表
+	DefaultTimeout        time.Duration     // 默认单命令超时（低于内联/显式/画像级超时）
 	AbortOnTransportErr   bool              // 传输错误时中止
 	AbortOnCommandTimeout bool              // 命令超时时中止
 	ContinueOnCmdError    bool              // 命令错误时继续(全局默认)

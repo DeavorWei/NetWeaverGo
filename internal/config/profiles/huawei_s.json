@@ -15,8 +15,8 @@
   },
   "prompt": {
     "suffixes": [">", "#", "]"],
-    "patterns": ["<[^>]+>[#>\\x5D]", "\\[[^\\]]+\\][#>\\x5D]"],
-    "confirmPatterns": ["\\[Y/N\\]", "\\(y/n\\)"],
+    "patterns": ["^(?:HRP_[MS])?<[^\\s<>]+>\\s*$", "^(?:HRP_[MS])?\\[[^\\s\\[\\]]+\\]\\s*$"],
+    "confirmPatterns": ["(?i)\\[y/n\\][:?]?\\s*$", "(?i)\\(y/n\\)[:?]?\\s*$", "(?i)\\[yes/no\\][:?]?\\s*$", "(?i)continue\\?\\s*$", "(?i)are you sure.*[:?]\\s*$"],
     "confirmPolicy": "ask_user"
   },
   "pager": {

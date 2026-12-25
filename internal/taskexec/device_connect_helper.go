@@ -125,6 +125,7 @@ func buildDeviceExecutorOptions(
 		ErrorMode:     errorMode,
 	}
 	if errorMode != "" {
+		opts.DecisionHandler = BuildDefaultDecisionHandler(runID, errorMode)
 		opts.SuspendHandler = BuildDefaultSuspendHandler(runID, errorMode)
 	}
 	return opts, nil

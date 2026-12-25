@@ -13,6 +13,17 @@ const MaxRawBufferSize = 8 * 1024 * 1024
 // MaxConfirmCount 单条命令最多允许响应的交互确认轮次（支持 save 等多轮确认，防死循环）
 const MaxConfirmCount = 5
 
+// CommandOutcome describes the final disposition of a planned command for audit ledgers.
+type CommandOutcome string
+
+const (
+	OutcomeApplied     CommandOutcome = "applied"      // Executed and returned cleanly to prompt without device error
+	OutcomeDeviceError CommandOutcome = "device_error" // Returned to prompt, but device reported a critical error
+	OutcomeUncertain   CommandOutcome = "uncertain"    // Timeout/EOF/cancel; device-side state is unknown
+	OutcomeBlocked     CommandOutcome = "blocked"      // Blocked by risk/confirm/view-shift policy before completion
+	OutcomeSkipped     CommandOutcome = "skipped"      // Never sent (e.g. aborted on an earlier command)
+)
+
 // CommandContext 每条命令执行过程的独立上下文
 type CommandContext struct {
 	// Index 命令在队列中的索引
@@ -133,9 +144,7 @@ func (c *CommandContext) AppendRawData(data []byte) {
 // AddNormalizedLine 添加规范化行（若首行与命令匹配则触发 EchoConsumed，超出 MaxBufferSize 则打标截断）
 func (c *CommandContext) AddNormalizedLine(line string) {
 	if !c.EchoConsumed && len(c.NormalizedLines) == 0 && c.Command != "" {
-		cleanLine := strings.TrimSpace(line)
-		cleanCmd := strings.TrimSpace(c.Command)
-		if cleanLine == cleanCmd || strings.HasPrefix(cleanLine, cleanCmd) {
+		if matchesCommandEcho(line, c.Command) {
 			c.EchoConsumed = true
 			c.EchoAligned = true
 		} else {
@@ -152,6 +161,27 @@ func (c *CommandContext) AddNormalizedLine(line string) {
 	}
 	c.normalizedBytes += len(line) + 1
 	c.NormalizedLines = append(c.NormalizedLines, line)
+}
+
+func matchesCommandEcho(line, cmd string) bool {
+	cleanLine := strings.TrimSpace(line)
+	cleanCmd := strings.TrimSpace(cmd)
+	if cleanLine == "" || cleanCmd == "" {
+		return false
+	}
+	if cleanLine == cleanCmd || strings.HasPrefix(cleanLine, cleanCmd) {
+		return true
+	}
+	// Support prompt-prefixed echo such as "<SW1>display version" or "[SW1]display this".
+	for _, sep := range []string{">", "]", "#"} {
+		if idx := strings.Index(cleanLine, sep); idx > 0 && idx < len(cleanLine)-1 {
+			after := strings.TrimSpace(cleanLine[idx+1:])
+			if after == cleanCmd || strings.HasPrefix(after, cleanCmd) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MarkCompleted 标记命令完成
@@ -191,13 +221,30 @@ func (c *CommandContext) Duration() time.Duration {
 // EffectiveLines 返回去除首行 Echo 后的有效逻辑行
 func (c *CommandContext) EffectiveLines() []string {
 	if c.EchoConsumed && len(c.NormalizedLines) > 0 {
-		cleanFirst := strings.TrimSpace(c.NormalizedLines[0])
-		cleanCmd := strings.TrimSpace(c.Command)
-		if cleanFirst == cleanCmd {
+		if matchesCommandEchoExact(c.NormalizedLines[0], c.Command) {
 			return c.NormalizedLines[1:]
 		}
 	}
 	return c.NormalizedLines
+}
+
+func matchesCommandEchoExact(line, cmd string) bool {
+	cleanFirst := strings.TrimSpace(line)
+	cleanCmd := strings.TrimSpace(cmd)
+	if cleanFirst == "" || cleanCmd == "" {
+		return false
+	}
+	if cleanFirst == cleanCmd {
+		return true
+	}
+	for _, sep := range []string{">", "]", "#"} {
+		if idx := strings.Index(cleanFirst, sep); idx > 0 && idx < len(cleanFirst)-1 {
+			if strings.TrimSpace(cleanFirst[idx+1:]) == cleanCmd {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // NormalizedText 返回规范化文本（若 EchoConsumed 生效则自动剥离首行命令行）
@@ -282,6 +329,9 @@ type CommandResult struct {
 
 	// Success 是否成功
 	Success bool
+
+	// Outcome 四态/五态执行结果账本（applied / device_error / uncertain / blocked / skipped）
+	Outcome CommandOutcome
 
 	// ErrorMessage 错误信息
 	ErrorMessage string

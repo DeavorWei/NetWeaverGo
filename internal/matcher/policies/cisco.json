@@ -3,17 +3,19 @@
   "vendor": "cisco",
   "deviceType": "*",
   "promptPatterns": [
-    "#(?:\\s*)$",
-    ">(?:\\s*)$"
+    "^[A-Za-z0-9_.-]+(?:\\([^\\s)]+\\))?[>#]\\s*$"
   ],
   "pagerPatterns": [
     "--More--",
     "-- More --"
   ],
   "confirmPatterns": [
-    "\\[confirm\\]",
-    "\\[yes/no\\]",
-    "\\(yes/no\\)"
+    "(?i)\\[confirm\\][:?]?\\s*$",
+    "(?i)\\[yes/no\\][:?]?\\s*$",
+    "(?i)\\(yes/no\\)[:?]?\\s*$",
+    "(?i)\\[y/n\\][:?]?\\s*$",
+    "(?i)continue\\?\\s*$",
+    "(?i)are you sure.*[:?]\\s*$"
   ],
   "errorRules": [
     {

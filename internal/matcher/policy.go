@@ -155,12 +155,16 @@ func (pm *PolicyMatcher) Resolve(scene, vendor, deviceType string) *MatchPolicy 
 
 	// 最终保底默认对象
 	return &MatchPolicy{
-		Scene:          "*",
-		Vendor:         "*",
-		DeviceType:     "*",
-		PromptPatterns: []string{">(?:\\s*)$", "#(?:\\s*)$", "\\](?:\\s*)$"},
-		PagerPatterns:  DefaultPaginationPrompts,
-		NeedPrompt:     true,
+		Scene:      "*",
+		Vendor:     "*",
+		DeviceType: "*",
+		PromptPatterns: []string{
+			"^(?:HRP_[MS])?<[^\\s<>]+>\\s*$",
+			"^(?:HRP_[MS])?\\[[^\\s\\[\\]]+\\]\\s*$",
+			"^[A-Za-z0-9_.-]+(?:\\([^\\s)]+\\))?[>#]\\s*$",
+		},
+		PagerPatterns: DefaultPaginationPrompts,
+		NeedPrompt:    true,
 	}
 }
 
