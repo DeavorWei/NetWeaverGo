@@ -130,7 +130,14 @@ loop:
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
-	return firstErr
+	// 设备级容错：仅当无任何设备判定成功时返回错误，其余交给 reconcileStageStatus 汇总为 partial
+	if completedCount == 0 && (failedCount > 0 || cancelledCount > 0) {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("巡检判定阶段全量设备失败")
+		}
+		return firstErr
+	}
+	return nil
 }
 
 // executeCheckOnly 三阶段编排下的纯判定路径：消费采集/解析阶段产出的内存快照，不连接设备。
@@ -328,7 +335,13 @@ func (e *InspectionCheckExecutor) executeCheckOnly(
 		unitStatus = string(UnitStatusPartial)
 	}
 
-	return completeUnitExecution(handler, ctx, unit.ID, unitStatus, len(results), "巡检判定完成", deviceIP)
+	if err := completeUnitExecution(handler, ctx, unit.ID, unitStatus, len(results), "巡检判定完成", deviceIP); err != nil {
+		return err
+	}
+	if unitStatus == string(UnitStatusFailed) {
+		return fmt.Errorf("设备 %s 巡检判定失败: %d 项不合格", deviceIP, failCount)
+	}
+	return nil
 }
 
 // resolveAlarmFamily 将设备型号映射为内置告警规则的产品族（P0-6）。
@@ -687,6 +700,9 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 
 	emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelInfo,
 		fmt.Sprintf("设备 %s 巡检完成: 通过 %d 项, 不合格 %d 项, 警告 %d 项", deviceIP, passCount, failCount, warnCount))
+	if unitStatus == string(UnitStatusFailed) {
+		return fmt.Errorf("设备 %s 巡检判定失败: %d 项不合格", deviceIP, failCount)
+	}
 	return nil
 }
 

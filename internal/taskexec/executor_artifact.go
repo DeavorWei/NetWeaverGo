@@ -297,11 +297,18 @@ func failUnitExecution(handler *ErrorHandler, ctx RuntimeContext, unitID, target
 }
 
 func completeUnitExecution(handler *ErrorHandler, ctx RuntimeContext, unitID, status string, doneSteps int, operation string, targetKey string) error {
+	return completeUnitExecutionWithMessage(handler, ctx, unitID, status, doneSteps, "", operation, targetKey)
+}
+
+func completeUnitExecutionWithMessage(handler *ErrorHandler, ctx RuntimeContext, unitID, status string, doneSteps int, errMsg string, operation string, targetKey string) error {
 	finishedAt := time.Now()
 	patch := &UnitPatch{
 		Status:     &status,
 		DoneSteps:  &doneSteps,
 		FinishedAt: &finishedAt,
+	}
+	if errMsg != "" {
+		patch.ErrorMessage = &errMsg
 	}
 	// 添加日志路径到 patch
 	if targetKey != "" {

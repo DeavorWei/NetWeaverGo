@@ -201,3 +201,59 @@ func TestNormalizeAndBuildInspectionTask(t *testing.T) {
 	assert.Equal(t, 5, cfg.Concurrency)
 	assert.Equal(t, 90, cfg.TimeoutSec)
 }
+
+func TestNormalizeNormal_PreservesCommandOrderAndDuplicates(t *testing.T) {
+	mockRepo := repository.NewMockDeviceRepository()
+	mockRepo.Devices[1] = models.DeviceAsset{ID: 1, IP: "10.0.0.1", Vendor: "huawei"}
+
+	normalizer := &LaunchNormalizer{deviceRepo: mockRepo}
+	expectedCmds := []string{
+		"system-view",
+		"interface GE0/0/1",
+		"description uplink",
+		"quit",
+		"interface GE0/0/2",
+		"description downlink",
+		"quit",
+		"save",
+	}
+
+	t.Run("group mode keeps order and duplicates", func(t *testing.T) {
+		group := &models.TaskGroup{
+			ID:       4001,
+			Name:     "normal-group-order",
+			TaskType: string(RunKindNormal),
+			Mode:     "group",
+			Items: []models.TaskItem{
+				{
+					DeviceIDs: []uint{1},
+					Commands:  []string{"  system-view  ", "", "interface GE0/0/1", "description uplink", "quit", "interface GE0/0/2", "description downlink", "quit", "save"},
+				},
+			},
+		}
+		spec, err := normalizer.NormalizeTaskGroup(group)
+		require.NoError(t, err)
+		require.NotNil(t, spec.Normal)
+		assert.Equal(t, expectedCmds, spec.Normal.GroupCommands)
+	})
+
+	t.Run("binding mode keeps order and duplicates", func(t *testing.T) {
+		group := &models.TaskGroup{
+			ID:       4002,
+			Name:     "normal-binding-order",
+			TaskType: string(RunKindNormal),
+			Mode:     "binding",
+			Items: []models.TaskItem{
+				{
+					DeviceIDs: []uint{1},
+					Commands:  []string{"system-view", " ", "interface GE0/0/1", "description uplink", "quit", "interface GE0/0/2", "description downlink", "quit", "save"},
+				},
+			},
+		}
+		spec, err := normalizer.NormalizeTaskGroup(group)
+		require.NoError(t, err)
+		require.NotNil(t, spec.Normal)
+		require.Len(t, spec.Normal.Items, 1)
+		assert.Equal(t, expectedCmds, spec.Normal.Items[0].Commands)
+	})
+}

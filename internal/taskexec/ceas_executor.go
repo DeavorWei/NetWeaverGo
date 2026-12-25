@@ -125,7 +125,14 @@ loop:
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
-	return firstErr
+	// 设备级容错：仅当无任何设备采集成功时返回错误，其余交给 reconcileStageStatus 汇总为 partial
+	if completedCount == 0 && (failedCount > 0 || cancelledCount > 0) {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("CEAS 采集阶段全量设备失败")
+		}
+		return firstErr
+	}
+	return nil
 }
 
 // executeCEASUnit 执行单台设备的CEAS采集

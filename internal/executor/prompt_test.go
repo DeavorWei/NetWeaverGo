@@ -119,3 +119,12 @@ func TestPrompt_HuaweiTestdataConfirm(t *testing.T) {
 		t.Errorf("期望识别到提示符文本")
 	}
 }
+
+func TestPromptStrict_RejectsPureSymbols(t *testing.T) {
+	m := matcher.NewStreamMatcher()
+	for _, line := range []string{"###", "--->", "====#", "[---]", "<--->"} {
+		if m.IsPromptStrict(line) {
+			t.Errorf("纯符号行 %q 不应被 IsPromptStrict 识别为提示符", line)
+		}
+	}
+}

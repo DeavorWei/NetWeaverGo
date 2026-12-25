@@ -42,10 +42,12 @@ func (e *DeviceExecutor) ExecutePlaybookWithEvents(
 	}
 
 	plan := ExecutionPlan{
-		Name:               "playbook",
-		Commands:           plannedCmds,
-		ContinueOnCmdError: true,
-		Mode:               PlanModePlaybook,
+		Name:                  "playbook",
+		Commands:              plannedCmds,
+		ContinueOnCmdError:    true,
+		AbortOnTransportErr:   true,
+		AbortOnCommandTimeout: true,
+		Mode:                  PlanModePlaybook,
 	}
 
 	report, err := e.executeInternal(ctx, plan, eventCallback)
@@ -88,10 +90,12 @@ func (e *DeviceExecutor) ExecutePlaybookWithReport(
 	}
 
 	plan := ExecutionPlan{
-		Name:               "playbook",
-		Commands:           plannedCmds,
-		ContinueOnCmdError: true,
-		Mode:               PlanModePlaybook,
+		Name:                  "playbook",
+		Commands:              plannedCmds,
+		ContinueOnCmdError:    true,
+		AbortOnTransportErr:   true,
+		AbortOnCommandTimeout: true,
+		Mode:                  PlanModePlaybook,
 	}
 
 	// 直接返回 report，不因命令失败而返回错误

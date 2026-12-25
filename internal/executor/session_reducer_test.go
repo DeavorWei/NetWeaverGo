@@ -889,3 +889,76 @@ func TestReducerReduceBatchWrapsLegacyActions(t *testing.T) {
 		t.Fatalf("ToActions[0] 应为 ActSendWarmup，实际是 %T", actions[0])
 	}
 }
+
+func TestReducerProcessPendingLines_IgnoresNonMatchingBodyBracketsAndSymbols(t *testing.T) {
+	m := matcher.NewStreamMatcher()
+	reducer := NewSessionReducer([]string{"display elabel", "display version"}, m)
+
+	// 初始化指纹为 <SW1>
+	reduceEffects(reducer, EvInitPromptStable{Prompt: "<SW1>"})
+	reduceEffects(reducer, EvWarmupPromptSeen{Prompt: "<SW1>"})
+
+	// 这些正文行在 display elabel / 配置输出中非常常见，绝不能误判为命令结束
+	bodyLines := []string{
+		"[BackPlane_1]",
+		"[Slot_0]",
+		"[Main_Board]",
+		"[Port_1]",
+		"<configuration>",
+		"[Default]",
+		"###",
+		"--->",
+		"====#",
+	}
+	for _, line := range bodyLines {
+		actions := reduceEffects(reducer, EvCommittedLine{Line: line})
+		if len(actions) != 0 {
+			t.Fatalf("正文行 %q 不应触发命令结束或动作，实际产生 %+v", line, actions)
+		}
+		if reducer.State() != NewStateRunning {
+			t.Fatalf("正文行 %q 不应改变 Running 状态，实际为 %s", line, reducer.State())
+		}
+	}
+
+	// 真正匹配主机名的提示符应正常结束当前命令并推进下一条命令
+	actions := reduceEffects(reducer, EvCommittedLine{Line: "[SW1-GE0/0/1]"})
+	if len(actions) != 2 {
+		t.Fatalf("匹配主机名的提示符 [SW1-GE0/0/1] 应触发完成+下一条命令，实际动作: %+v", actions)
+	}
+	if _, ok := actions[0].(ActEmitCommandDone); !ok {
+		t.Fatalf("第一个动作应为 ActEmitCommandDone，实际是 %T", actions[0])
+	}
+	sendNext, ok := actions[1].(ActSendCommand)
+	if !ok || sendNext.Command != "display version" {
+		t.Fatalf("第二个动作应发送 display version，实际是 %+v", actions[1])
+	}
+}
+
+func TestMatchesSessionPromptHost(t *testing.T) {
+	cases := []struct {
+		line        string
+		fingerprint string
+		want        bool
+	}{
+		{"<SW1>", "<SW1>", true},
+		{"[SW1]", "<SW1>", true},
+		{"[SW1-GE0/0/1]", "<SW1>", true},
+		{"HRP_M[SW1]", "<SW1>", true},
+		{"SW1(config-if)#", "SW1#", true},
+		{"[SW1]", "[SW1-GE0/0/1]", true},
+		{"[BackPlane_1]", "<SW1>", false},
+		{"[Slot_0]", "<SW1>", false},
+		{"[Main_Board]", "<SW1>", false},
+		{"<configuration>", "<SW1>", false},
+		{"[SW10]", "<SW1>", false},
+		{"[SW1]", "", true},
+		{"[Core-Switch-BuildingA-GE0/0/1]", extractPromptHint("<Core-Switch-BuildingA>"), true},
+		{"[BackPlane_1]", extractPromptHint("<Core-Switch-BuildingA>"), false},
+	}
+	for _, tc := range cases {
+		got := matchesSessionPromptHost(tc.line, tc.fingerprint)
+		if got != tc.want {
+			t.Errorf("matchesSessionPromptHost(%q, %q) = %v, want %v", tc.line, tc.fingerprint, got, tc.want)
+		}
+	}
+}

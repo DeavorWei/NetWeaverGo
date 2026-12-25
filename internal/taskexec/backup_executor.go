@@ -135,7 +135,14 @@ loop:
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
-	return firstErr
+	// 设备级容错：仅当无任何设备备份成功时返回错误，其余交给 reconcileStageStatus 汇总为 partial
+	if completedCount == 0 && (failedCount > 0 || cancelledCount > 0) {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("配置备份阶段全量设备失败")
+		}
+		return firstErr
+	}
+	return nil
 }
 
 // executeBackupUnit 执行单个设备的备份单元

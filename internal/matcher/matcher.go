@@ -265,6 +265,16 @@ func isValidPromptPrefix(prefix string) bool {
 	return false
 }
 
+// hasAlphaNumeric 检查字符串中是否至少包含一个字母或数字，避免纯符号行被误判为提示符
+func hasAlphaNumeric(s string) bool {
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			return true
+		}
+	}
+	return false
+}
+
 // IsPromptStrict 严格提示符检测（用于初始化阶段和分页后）
 // 只接受"整行就是提示符"的格式，不接受混合行
 // 华为格式: <主机名> 或 已知前缀<主机名>（如 HRP_M<FW-1>、HRP_S<FW-2>）
@@ -283,8 +293,8 @@ func (m *StreamMatcher) IsPromptStrict(line string) bool {
 		if strings.HasSuffix(line, ">") {
 			inner := line[idx+1 : len(line)-1]
 			prefix := line[:idx]
-			// 主机名不能包含空格，前缀必须是已知的（或为空）
-			if inner != "" && !strings.Contains(inner, " ") && isValidPromptPrefix(prefix) {
+			// 主机名不能包含空格且必须包含字母或数字，前缀必须是已知的（或为空）
+			if inner != "" && !strings.Contains(inner, " ") && hasAlphaNumeric(inner) && isValidPromptPrefix(prefix) {
 				//logger.Verbose("Matcher", "-", "严格模式检测到华为尖括号格式提示符: '%s'", line)
 				return true
 			}
@@ -297,8 +307,8 @@ func (m *StreamMatcher) IsPromptStrict(line string) bool {
 		if strings.HasSuffix(line, "]") {
 			inner := line[idx+1 : len(line)-1]
 			prefix := line[:idx]
-			// 主机名不能包含空格，前缀必须是已知的（或为空）
-			if inner != "" && !strings.Contains(inner, " ") && isValidPromptPrefix(prefix) {
+			// 主机名不能包含空格且必须包含字母或数字，前缀必须是已知的（或为空）
+			if inner != "" && !strings.Contains(inner, " ") && hasAlphaNumeric(inner) && isValidPromptPrefix(prefix) {
 				//logger.Verbose("Matcher", "-", "严格模式检测到方括号格式提示符: '%s'", line)
 				return true
 			}
@@ -310,8 +320,8 @@ func (m *StreamMatcher) IsPromptStrict(line string) bool {
 	for _, suffix := range []string{"#", ">"} {
 		if strings.HasSuffix(line, suffix) {
 			prefix := strings.TrimSuffix(line, suffix)
-			// 主机名不能包含空格，不能包含 < 或 [（排除华为格式的变体）
-			if prefix != "" && !strings.Contains(prefix, " ") && !strings.Contains(prefix, "<") && !strings.Contains(prefix, "[") {
+			// 主机名不能包含空格、必须包含字母或数字，不能包含 < 或 [（排除华为格式的变体）
+			if prefix != "" && !strings.Contains(prefix, " ") && !strings.Contains(prefix, "<") && !strings.Contains(prefix, "[") && hasAlphaNumeric(prefix) {
 				//logger.Verbose("Matcher", "-", "严格模式检测到特权模式提示符: '%s'", line)
 				return true
 			}

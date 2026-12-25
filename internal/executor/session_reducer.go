@@ -237,6 +237,11 @@ func (r *SessionReducer) handleConfirmSeen(e EvConfirmSeen) []SessionEffect {
 func (r *SessionReducer) handleActivePromptSeen(e EvActivePromptSeen) []SessionEffect {
 	// 命令结束提示符即为当前真实视图（视图切换命令在此生效）
 	r.ctx.SetCurrentView(matcher.ResolveView(r.ctx.Vendor, e.Prompt))
+	if r.ctx.Current != nil && isHostnameChangeCommand(r.ctx.Current.Command) && e.Prompt != "" {
+		r.ctx.PromptFingerprint = extractPromptHint(e.Prompt)
+	} else if r.ctx.PromptFingerprint == "" && e.Prompt != "" {
+		r.ctx.PromptFingerprint = extractPromptHint(e.Prompt)
+	}
 
 	switch r.state {
 	case NewStateRunning:
@@ -519,12 +524,22 @@ func (r *SessionReducer) processPendingLines() []SessionEffect {
 			return actions
 		}
 
-		// 检查提示符
+		// 检查提示符：已提交正文行必须同时匹配会话主机名指纹（除非执行了改名命令），
+		// 防止 display elabel 的 [BackPlane_1]/[Slot_0]/[Main_Board] 等块头误截断输出。
 		if r.matcher.IsPromptStrict(line) {
-			// 当前命令已结束，清理同一批次中紧随提示符之后的残留空行/回显，
-			// 避免 completeCurrentCommand -> trySendCommand 因 PendingLines 非空进入 Ready 死锁。
-			r.ctx.PendingLines = r.ctx.PendingLines[:0]
-			return r.completeCurrentCommand()
+			currentCmd := ""
+			if r.ctx.Current != nil {
+				currentCmd = r.ctx.Current.Command
+			}
+			if isHostnameChangeCommand(currentCmd) || matchesSessionPromptHost(line, r.ctx.PromptFingerprint) {
+				if isHostnameChangeCommand(currentCmd) {
+					r.ctx.PromptFingerprint = extractPromptHint(line)
+				}
+				// 当前命令已结束，清理同一批次中紧随提示符之后的残留空行/回显，
+				// 避免 completeCurrentCommand -> trySendCommand 因 PendingLines 非空进入 Ready 死锁。
+				r.ctx.PendingLines = r.ctx.PendingLines[:0]
+				return r.completeCurrentCommand()
+			}
 		}
 	}
 

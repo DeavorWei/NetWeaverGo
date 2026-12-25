@@ -1,8 +1,12 @@
 package executor
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -128,5 +132,44 @@ func TestRiskValidator_Matches(t *testing.T) {
 		if actionCustom != models.RiskActionBlock {
 			t.Errorf("期望自定义规则热重载后生效为 block，实际 action=%s", actionCustom)
 		}
+	}
+}
+
+func TestStreamEngine_RiskCommandGate_FallsBackToExecutorVendor(t *testing.T) {
+	st := *config.GetGlobalSettings()
+	oldMode := st.RiskCommandMode
+	st.RiskCommandMode = "enforce"
+	config.SetGlobalSettings(st)
+	defer func() {
+		st.RiskCommandMode = oldMode
+		config.SetGlobalSettings(st)
+	}()
+
+	InitGlobalRiskValidator(nil)
+
+	writer := &writeBuffer{}
+	conn := &mockDeviceConnection{
+		reader: &scriptReader{chunks: []string{"<SW1>", "\r\n<SW1>"}},
+		writer: writer,
+	}
+	// 故意不注入 DeviceProfile，仅设置 vendor="huawei"
+	exec := NewDeviceExecutor("10.0.0.1", 22, "admin", "pass", ExecutorOptions{
+		Vendor: "huawei",
+	})
+	exec.conn = conn
+
+	engine := NewStreamEngine(exec, conn, []string{"reset saved-configuration"}, 80)
+	// 不允许继续，预期被厂商专属规则直接阻断
+	engine.adapter.SetContinueOnCmdError(false)
+
+	_, err := engine.RunPlaybook(context.Background(), 2*time.Second)
+	if err == nil {
+		t.Fatal("预期华为专属高危命令 reset saved-configuration 被阻断，实际返回 nil")
+	}
+	if !strings.Contains(err.Error(), "风险命令阻断") {
+		t.Fatalf("期望错误信息包含风险命令阻断，实际: %v", err)
+	}
+	if strings.Contains(writer.String(), "reset saved-configuration") {
+		t.Fatalf("被阻断的高危命令不应发送到设备，实际写入: %q", writer.String())
 	}
 }

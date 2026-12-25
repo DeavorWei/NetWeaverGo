@@ -147,7 +147,14 @@ loop:
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
-	return firstErr
+	// 设备级容错：仅当无任何设备采集成功时返回错误，避免单台离线拖垮整批并丢弃其他设备已采数据
+	if completedCount == 0 && (failedCount > 0 || cancelledCount > 0) {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("拓扑采集阶段全量设备失败")
+		}
+		return firstErr
+	}
+	return nil
 }
 
 func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID string, unit *UnitPlan) error {
@@ -429,5 +436,8 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionSucceeded, fmt.Sprintf("采集完成: status=%s, success=%d/%d", status, successCount, len(report.Results)), len(report.Results), successCount)
 
 	logger.Debug("TaskExec", ctx.RunID(), "Collection completed for device: %s", deviceIP)
+	if status == string(UnitStatusFailed) {
+		return fmt.Errorf("设备 %s 拓扑采集全部命令失败 (0/%d)", deviceIP, len(report.Results))
+	}
 	return nil
 }

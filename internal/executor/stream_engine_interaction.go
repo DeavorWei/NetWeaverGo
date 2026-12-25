@@ -109,8 +109,13 @@ func (e *StreamEngine) handleRiskCommandGate(
 
 	vendor := ""
 	deviceIP := e.deviceIP()
-	if e.executor != nil && e.executor.deviceProfile != nil {
-		vendor = e.executor.deviceProfile.Vendor
+	if e.executor != nil {
+		if e.executor.deviceProfile != nil {
+			vendor = strings.TrimSpace(e.executor.deviceProfile.Vendor)
+		}
+		if vendor == "" {
+			vendor = strings.TrimSpace(e.executor.vendor)
+		}
 	}
 
 	// 0. 检查是否命中动态紧急放行凭证

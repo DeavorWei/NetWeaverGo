@@ -259,7 +259,7 @@ func (n *LaunchNormalizer) normalizeNormal(taskGroup *models.TaskGroup) (*Canoni
 		}
 
 		normal.GroupCommandID = canonicalCommandGroupID
-		normal.GroupCommands = uniqueSortedStrings(canonicalCommands)
+		normal.GroupCommands = normalizeCommands(canonicalCommands)
 		normal.DeviceIDs = uniqueSortedUint(deviceIDs)
 		normal.DeviceIPs = uniqueSortedStrings(deviceIPs)
 		logger.Verbose("TaskLaunchService", "-", "普通任务归一化完成(group): taskGroupID=%d, commandGroupID=%s, deviceIDs=%d, deviceIPs=%d, commands=%d", taskGroup.ID, normal.GroupCommandID, len(normal.DeviceIDs), len(normal.DeviceIPs), len(normal.GroupCommands))
@@ -275,7 +275,7 @@ func (n *LaunchNormalizer) normalizeNormal(taskGroup *models.TaskGroup) (*Canoni
 				DeviceIDs:      uniqueSortedUint(item.DeviceIDs),
 				DeviceIPs:      uniqueSortedStrings(ips),
 				CommandGroupID: commandGroupID,
-				Commands:       uniqueSortedStrings(commands),
+				Commands:       normalizeCommands(commands),
 			})
 		}
 		normal.Items = items
