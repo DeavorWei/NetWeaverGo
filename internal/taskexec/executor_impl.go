@@ -195,6 +195,7 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 	}
 	scope := LogScope{RunID: ctx.RunID(), StageID: stageID, UnitID: unit.ID, UnitKey: deviceIP}
 	runtimeLogger := ctx.Logger(scope)
+	defer func() { _ = runtimeLogger.Close(scope) }()
 	logSession := runtimeLogger.Session(scope)
 	logger.Debug("TaskExec", ctx.RunID(), "Execute unit for device: %s", deviceIP)
 
@@ -204,8 +205,8 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 		logger.Error("TaskExec", ctx.RunID(), "Failed to find device %s: %v", deviceIP, err)
 		errMsg := fmt.Sprintf("Device not found: %s", deviceIP)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入设备不存在失败状态", nil)
-		// H-002 说明：logSession 生命周期由 RuntimeLogger 管理，随 run 结束时统一清理（通过
-		// ExecutionLogStore.Close），此处无需显式关闭。
+		// L-25 说明：logSession 的写句柄由函数入口的 defer runtimeLogger.Close(scope) 在 Unit 结束时释放；
+		// 此处提前返回同样会触发该 defer。
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordDeviceMissing, fmt.Sprintf("设备不存在: %s", deviceIP), 0, 0)
 		emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelError, fmt.Sprintf("Device not found: %s", deviceIP))
 		return string(UnitStatusFailed), fmt.Errorf("%s", errMsg)

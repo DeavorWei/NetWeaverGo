@@ -10,20 +10,6 @@ import (
 	"github.com/NetWeaverGo/core/internal/logger"
 )
 
-func (e *DeviceExecutor) buildUnifiedPlanCommands(commands []PlannedCommand) ([]PlannedCommand, int) {
-	initCommands := e.buildInitCommands(commands)
-	if len(initCommands) == 0 {
-		merged := make([]PlannedCommand, len(commands))
-		copy(merged, commands)
-		return merged, 0
-	}
-
-	merged := make([]PlannedCommand, 0, len(initCommands)+len(commands))
-	merged = append(merged, initCommands...)
-	merged = append(merged, commands...)
-	return merged, len(initCommands)
-}
-
 func (e *DeviceExecutor) buildInitCommandGroups(commands []PlannedCommand) (preCmds, disablePagerCmds, extraCmds []PlannedCommand) {
 	initTimeout := e.getInitTimeout(commands)
 	if initTimeout <= 0 {
@@ -72,59 +58,6 @@ func (e *DeviceExecutor) buildInitCommandGroups(commands []PlannedCommand) (preC
 	}
 
 	return preCmds, disablePagerCmds, extraCmds
-}
-
-func (e *DeviceExecutor) buildInitCommands(commands []PlannedCommand) []PlannedCommand {
-	preCmds, disablePagerCmds, extraCmds := e.buildInitCommandGroups(commands)
-	result := make([]PlannedCommand, 0, len(preCmds)+len(disablePagerCmds)+len(extraCmds))
-	result = append(result, preCmds...)
-	result = append(result, disablePagerCmds...)
-	result = append(result, extraCmds...)
-	return result
-}
-
-func (e *DeviceExecutor) computeInitDuration(results []*CommandResult, initCmdCount int) time.Duration {
-	if initCmdCount <= 0 || len(results) == 0 {
-		return 0
-	}
-	limit := initCmdCount
-	if limit > len(results) {
-		limit = len(results)
-	}
-	var total time.Duration
-	for i := 0; i < limit; i++ {
-		if results[i] != nil {
-			total += results[i].Duration
-		}
-	}
-	return total
-}
-
-func (e *DeviceExecutor) dropInitResults(results []*CommandResult, initCmdCount int) []*CommandResult {
-	if initCmdCount <= 0 {
-		return results
-	}
-	if len(results) <= initCmdCount {
-		// L-001 修复：添加 Warning 日志记录初始化阶段失败
-		logger.Warn("Executor", e.IP, "初始化命令结果被丢弃: initCmdCount=%d, resultsCount=%d, 初始化阶段可能失败",
-			initCmdCount, len(results))
-		return []*CommandResult{}
-	}
-	trimmed := make([]*CommandResult, len(results)-initCmdCount)
-	copy(trimmed, results[initCmdCount:])
-	return trimmed
-}
-
-func (e *DeviceExecutor) dropInitKeys(keys []string, initCmdCount int) []string {
-	if initCmdCount <= 0 {
-		return keys
-	}
-	if len(keys) <= initCmdCount {
-		return []string{}
-	}
-	trimmed := make([]string, len(keys)-initCmdCount)
-	copy(trimmed, keys[initCmdCount:])
-	return trimmed
 }
 
 // processResultsWithKeys 处理结果并回填 CommandKey

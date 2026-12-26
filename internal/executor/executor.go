@@ -288,28 +288,8 @@ func (e *DeviceExecutor) logShadowMetrics() {
 }
 
 // ensureChannel 创建或复用当前连接绑定的 StreamTransport + CLIChannel。
+// L-26 修复：将全局配置读取与旧通道 Close() I/O 全部移出 sessionMu 临界区，避免锁内阻塞 Close()。
 func (e *DeviceExecutor) ensureChannel(ptyWidth int, vendor string) *CLIChannel {
-	e.sessionMu.Lock()
-	defer e.sessionMu.Unlock()
-
-	if e.channel != nil && e.transport != nil && e.transport.Conn() == e.conn {
-		if e.Matcher != nil {
-			e.channel.SetMatcher(e.Matcher)
-		}
-		return e.channel
-	}
-
-	if e.channel != nil {
-		_ = e.channel.Close()
-		e.channel = nil
-		e.transport = nil
-		e.initialized = false
-	}
-
-	if e.Matcher == nil {
-		e.Matcher = matcher.NewStreamMatcher()
-	}
-
 	bufferSize := config.DefaultBufferSize
 	if manager := config.GetRuntimeManagerIfInitialized(); manager != nil {
 		if size := manager.GetBufferSize(); size > 0 {
@@ -317,14 +297,34 @@ func (e *DeviceExecutor) ensureChannel(ptyWidth int, vendor string) *CLIChannel 
 		}
 	}
 
-	var pagerBytes []byte
-	if e.deviceProfile != nil && len(e.deviceProfile.Pager.ContinueBytes) > 0 {
-		pagerBytes = e.deviceProfile.Pager.ContinueBytes
-	}
-
 	rawBufferLimitMB := 8
 	if gs := config.GetGlobalSettings(); gs != nil && gs.RawBufferLimitMB > 0 {
 		rawBufferLimitMB = gs.RawBufferLimitMB
+	}
+
+	e.sessionMu.Lock()
+
+	if e.channel != nil && e.transport != nil && e.transport.Conn() == e.conn {
+		if e.Matcher != nil {
+			e.channel.SetMatcher(e.Matcher)
+		}
+		ch := e.channel
+		e.sessionMu.Unlock()
+		return ch
+	}
+
+	oldCh := e.channel
+	e.channel = nil
+	e.transport = nil
+	e.initialized = false
+
+	if e.Matcher == nil {
+		e.Matcher = matcher.NewStreamMatcher()
+	}
+
+	var pagerBytes []byte
+	if e.deviceProfile != nil && len(e.deviceProfile.Pager.ContinueBytes) > 0 {
+		pagerBytes = e.deviceProfile.Pager.ContinueBytes
 	}
 
 	tr := connutil.NewStreamTransport(e.conn, bufferSize)
@@ -350,6 +350,11 @@ func (e *DeviceExecutor) ensureChannel(ptyWidth int, vendor string) *CLIChannel 
 	e.transport = tr
 	e.channel = ch
 	e.initialized = false
+	e.sessionMu.Unlock()
+
+	if oldCh != nil {
+		_ = oldCh.Close()
+	}
 	return ch
 }
 

@@ -290,8 +290,12 @@ func TestCLIChannelZeroRemainingBudgetSkipsConfirmHandler(t *testing.T) {
 					case "":
 						_, _ = serverConn.Write([]byte("\r\n<SW1>"))
 					case "save":
-						// 立即弹出确认提示，借助 confirmQuiescence 消耗完极短 totalTimeout
-						_, _ = serverConn.Write([]byte("save\r\nContinue?[Y/N]:"))
+						// 先在 45ms 输出进展重置 idleTimer（使其远晚于 totalTimeout=80ms），
+						// 再在 75ms 输出确认提示（叠加 15ms quiescence 耗尽预算），避免 idleTimer 在同刻竞争。
+						time.Sleep(45 * time.Millisecond)
+						_, _ = serverConn.Write([]byte("save\r\nSaving...\r\n"))
+						time.Sleep(30 * time.Millisecond)
+						_, _ = serverConn.Write([]byte("Continue?[Y/N]:"))
 					case "Y", "N":
 						answerSent.Store(true)
 					}
@@ -308,7 +312,7 @@ func TestCLIChannelZeroRemainingBudgetSkipsConfirmHandler(t *testing.T) {
 		Transport:           tr,
 		Matcher:             newTestHuaweiMatcher(t),
 		Vendor:              "huawei",
-		ConfirmQuiescenceMs: 120,
+		ConfirmQuiescenceMs: 15,
 	})
 	defer ch.Close()
 

@@ -111,9 +111,6 @@ func (p *ProgressTracker) SetTaskName(name string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.taskName = name
-	if p.logStore != nil {
-		p.logStore.SetTaskName(name)
-	}
 }
 
 // GetStartTime 获取开始时间

@@ -41,6 +41,25 @@ func NewRawLogger(filePath string) (*RawLogger, error) {
 	}, nil
 }
 
+// newRawLoggerAppend 以追加模式重开已有原始日志（L-25：多阶段复用同设备时不截断前序日志）。
+func newRawLoggerAppend(filePath string) (*RawLogger, error) {
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return nil, err
+	}
+
+	file, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, err
+	}
+
+	return &RawLogger{
+		file:    file,
+		writer:  bufio.NewWriterSize(file, 32*1024),
+		lineBuf: make([]byte, 0, 1024),
+		path:    filePath,
+	}, nil
+}
+
 // Write 写入原始字节（按行缓冲并脱敏处理，防止跨 chunk 导致敏感口令泄露）。
 func (l *RawLogger) Write(p []byte) (int, error) {
 	if l == nil {

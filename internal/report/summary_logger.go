@@ -44,6 +44,33 @@ func NewSummaryLogger(filePath string) (*SummaryLogger, error) {
 	}, nil
 }
 
+// newSummaryLoggerAppend 以追加模式重开已有简略日志（L-25：多阶段复用同设备时不截断前序日志）。
+func newSummaryLoggerAppend(filePath string, priorLines int, priorTail []string) (*SummaryLogger, error) {
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return nil, err
+	}
+
+	file, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, err
+	}
+
+	tail := make([]string, 0, defaultSummaryTailCapacity)
+	if len(priorTail) > defaultSummaryTailCapacity {
+		priorTail = priorTail[len(priorTail)-defaultSummaryTailCapacity:]
+	}
+	tail = append(tail, priorTail...)
+
+	return &SummaryLogger{
+		file:    file,
+		writer:  bufio.NewWriterSize(file, 32*1024),
+		path:    filePath,
+		lines:   priorLines,
+		tail:    tail,
+		tailCap: defaultSummaryTailCapacity,
+	}, nil
+}
+
 // WriteLine 写入单行简略日志。
 func (l *SummaryLogger) WriteLine(message string) error {
 	if l == nil {

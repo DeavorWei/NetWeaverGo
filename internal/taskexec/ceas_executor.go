@@ -161,6 +161,7 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	}
 	scope := LogScope{RunID: ctx.RunID(), StageID: stageID, UnitID: unit.ID, UnitKey: deviceIP}
 	runtimeLogger := ctx.Logger(scope)
+	defer func() { _ = runtimeLogger.Close(scope) }()
 	logSession := runtimeLogger.Session(scope)
 
 	device, err := e.repo.FindByIP(deviceIP)

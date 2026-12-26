@@ -88,13 +88,22 @@ func (s *DeviceLogSession) WriteJournalRecord(record interface{}) error {
 	return s.Journal.WriteRecord(record)
 }
 
+// closedDeviceLogMeta 保存已关闭写句柄设备的只读元数据，供 CloseDevice 后继续查询路径、行数与尾部摘要（L-25）。
+type closedDeviceLogMeta struct {
+	paths        DeviceLogPaths
+	summaryLines int
+	detailLines  int
+	summaryTail  []string
+	hasRaw       bool
+}
+
 // ExecutionLogStore 统一管理单次执行中的所有设备日志。
 type ExecutionLogStore struct {
 	mu         sync.RWMutex
 	storageDir string
-	taskName   string
 	startTime  time.Time
 	sessions   map[string]*DeviceLogSession
+	closedMeta map[string]closedDeviceLogMeta
 }
 
 // NewExecutionLogStore 创建日志存储管理器。
@@ -130,9 +139,9 @@ func NewExecutionLogStore(taskName string, startTime time.Time) (*ExecutionLogSt
 
 	return &ExecutionLogStore{
 		storageDir: storageDir,
-		taskName:   strings.TrimSpace(taskName),
 		startTime:  startTime,
 		sessions:   make(map[string]*DeviceLogSession),
+		closedMeta: make(map[string]closedDeviceLogMeta),
 	}, nil
 }
 
@@ -158,14 +167,8 @@ func (ls *ExecutionLogStore) StorageDir() string {
 	return ls.storageDir
 }
 
-// SetTaskName 设置任务名称，用于后续创建的文件名。
-func (ls *ExecutionLogStore) SetTaskName(taskName string) {
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	ls.taskName = strings.TrimSpace(taskName)
-}
-
 // EnsureDevice 初始化单台设备的日志会话。
+// L-25: 若该设备此前已通过 CloseDevice 关闭句柄，则以追加模式重开并延续行数与尾部缓存，避免多阶段截断前序日志。
 func (ls *ExecutionLogStore) EnsureDevice(ip string, enableRaw bool) (*DeviceLogSession, error) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
@@ -189,6 +192,62 @@ func (ls *ExecutionLogStore) EnsureDevice(ip string, enableRaw bool) (*DeviceLog
 			}
 			session.Raw = rawLogger
 		}
+		return session, nil
+	}
+
+	if meta, wasClosed := ls.closedMeta[ip]; wasClosed {
+		summaryPath := meta.paths.SummaryPath
+		if summaryPath == "" {
+			summaryPath = ls.buildFilePath(ip, "summary")
+		}
+		detailPath := meta.paths.DetailPath
+		if detailPath == "" {
+			detailPath = ls.buildFilePath(ip, "detail")
+		}
+		journalPath := meta.paths.JournalPath
+		if journalPath == "" {
+			journalPath = ls.buildFilePath(ip, "journal")
+		}
+
+		summaryLogger, err := newSummaryLoggerAppend(summaryPath, meta.summaryLines, meta.summaryTail)
+		if err != nil {
+			return nil, err
+		}
+		detailLogger, err := newDetailLoggerAppend(detailPath, meta.detailLines)
+		if err != nil {
+			_ = summaryLogger.Close()
+			return nil, err
+		}
+		journalLogger, err := newJournalLoggerAppend(journalPath)
+		if err != nil {
+			_ = detailLogger.Close()
+			_ = summaryLogger.Close()
+			return nil, err
+		}
+
+		session := &DeviceLogSession{
+			IP:      ip,
+			Summary: summaryLogger,
+			Detail:  detailLogger,
+			Journal: journalLogger,
+		}
+		if enableRaw || meta.hasRaw {
+			rawPath := meta.paths.RawPath
+			if rawPath == "" {
+				rawPath = ls.buildFilePath(ip, "raw")
+			}
+			rawLogger, rawErr := newRawLoggerAppend(rawPath)
+			if rawErr != nil {
+				_ = journalLogger.Close()
+				_ = detailLogger.Close()
+				_ = summaryLogger.Close()
+				return nil, rawErr
+			}
+			session.Raw = rawLogger
+		}
+
+		delete(ls.closedMeta, ip)
+		ls.sessions[ip] = session
 		return session, nil
 	}
 
@@ -239,62 +298,145 @@ func (ls *ExecutionLogStore) GetDeviceSession(ip string) *DeviceLogSession {
 	return ls.sessions[ip]
 }
 
+// CloseDevice 关闭并释放单台设备的写文件句柄，同时保留路径、行数与尾部摘要元数据以支持后续只读查询（L-25）。
+// 完成后活跃 FD 峰值仅受并发度约束，与总设备数彻底解耦。
+func (ls *ExecutionLogStore) CloseDevice(ip string) {
+	if ls == nil || strings.TrimSpace(ip) == "" {
+		return
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+
+	session, ok := ls.sessions[ip]
+	if !ok || session == nil {
+		return
+	}
+	closeSessionHandles(ip, session)
+	if ls.closedMeta == nil {
+		ls.closedMeta = make(map[string]closedDeviceLogMeta)
+	}
+	ls.closedMeta[ip] = snapshotSessionMeta(session)
+	delete(ls.sessions, ip)
+}
+
 // GetDetailLogCount 获取详细日志总行数。
 func (ls *ExecutionLogStore) GetDetailLogCount(ip string) int {
 	ls.mu.RLock()
 	session := ls.sessions[ip]
+	meta, hasClosed := ls.closedMeta[ip]
 	ls.mu.RUnlock()
-	if session == nil || session.Detail == nil {
-		return 0
+	if session != nil && session.Detail != nil {
+		return session.Detail.LineCount()
 	}
-	return session.Detail.LineCount()
+	if hasClosed {
+		return meta.detailLines
+	}
+	return 0
 }
 
 // GetSummaryLogCount 获取简略日志总行数。
 func (ls *ExecutionLogStore) GetSummaryLogCount(ip string) int {
 	ls.mu.RLock()
 	session := ls.sessions[ip]
+	meta, hasClosed := ls.closedMeta[ip]
 	ls.mu.RUnlock()
-	if session == nil || session.Summary == nil {
-		return 0
+	if session != nil && session.Summary != nil {
+		return session.Summary.LineCount()
 	}
-	return session.Summary.LineCount()
+	if hasClosed {
+		return meta.summaryLines
+	}
+	return 0
 }
 
 // GetDetailLastLogs 获取详细日志最后 N 条。
 func (ls *ExecutionLogStore) GetDetailLastLogs(ip string, n int) ([]string, error) {
 	ls.mu.RLock()
 	session := ls.sessions[ip]
+	meta, hasClosed := ls.closedMeta[ip]
 	ls.mu.RUnlock()
-	if session == nil || session.Detail == nil {
-		return []string{}, nil
+	if session != nil && session.Detail != nil {
+		return readLastLogLines(session.Detail.Path(), n)
 	}
-	return readLastLogLines(session.Detail.Path(), n)
+	if hasClosed && meta.paths.DetailPath != "" {
+		return readLastLogLines(meta.paths.DetailPath, n)
+	}
+	return []string{}, nil
 }
 
-// GetSummaryLastLogs 获取简略日志最后 N 条（L-13 优化：优先直读内存环形缓存，消除事件热路径磁盘扫描）。
+// GetSummaryLastLogs 获取简略日志最后 N 条（L-13 & L-25：活跃或已关闭设备均优先直读内存尾部缓冲，超范围按需读盘即关）。
 func (ls *ExecutionLogStore) GetSummaryLastLogs(ip string, n int) ([]string, error) {
-	ls.mu.RLock()
-	session := ls.sessions[ip]
-	ls.mu.RUnlock()
-	if session == nil || session.Summary == nil {
+	if n <= 0 {
 		return []string{}, nil
 	}
-	if lines, ok := session.Summary.TailLines(n); ok {
-		return lines, nil
+	ls.mu.RLock()
+	session := ls.sessions[ip]
+	meta, hasClosed := ls.closedMeta[ip]
+	ls.mu.RUnlock()
+	if session != nil && session.Summary != nil {
+		if lines, ok := session.Summary.TailLines(n); ok {
+			return lines, nil
+		}
+		return readLastLogLines(session.Summary.Path(), n)
 	}
-	return readLastLogLines(session.Summary.Path(), n)
+	if hasClosed {
+		if len(meta.summaryTail) > 0 && (n <= len(meta.summaryTail) || meta.summaryLines <= len(meta.summaryTail)) {
+			start := 0
+			if len(meta.summaryTail) > n {
+				start = len(meta.summaryTail) - n
+			}
+			out := make([]string, len(meta.summaryTail)-start)
+			copy(out, meta.summaryTail[start:])
+			return out, nil
+		}
+		if meta.summaryLines == 0 {
+			return []string{}, nil
+		}
+		if meta.paths.SummaryPath != "" {
+			return readLastLogLines(meta.paths.SummaryPath, n)
+		}
+	}
+	return []string{}, nil
 }
 
 // GetDeviceLogPaths 获取设备日志路径集合。
 func (ls *ExecutionLogStore) GetDeviceLogPaths(ip string) DeviceLogPaths {
 	ls.mu.RLock()
 	session := ls.sessions[ip]
+	meta, hasClosed := ls.closedMeta[ip]
 	ls.mu.RUnlock()
+	if session != nil {
+		return sessionLogPaths(session)
+	}
+	if hasClosed {
+		return meta.paths
+	}
+	return DeviceLogPaths{}
+}
+
+// Close 关闭全部仍在打开的日志句柄，并保留只读元数据。
+func (ls *ExecutionLogStore) Close() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+
+	if ls.closedMeta == nil {
+		ls.closedMeta = make(map[string]closedDeviceLogMeta)
+	}
+	for ip, session := range ls.sessions {
+		if session == nil {
+			continue
+		}
+		closeSessionHandles(ip, session)
+		ls.closedMeta[ip] = snapshotSessionMeta(session)
+	}
+
+	ls.sessions = make(map[string]*DeviceLogSession)
+}
+
+func sessionLogPaths(session *DeviceLogSession) DeviceLogPaths {
 	if session == nil {
 		return DeviceLogPaths{}
 	}
-
 	paths := DeviceLogPaths{}
 	if session.Summary != nil {
 		paths.SummaryPath = session.Summary.Path()
@@ -311,35 +453,50 @@ func (ls *ExecutionLogStore) GetDeviceLogPaths(ip string) DeviceLogPaths {
 	return paths
 }
 
-// Close 关闭全部日志句柄。
-func (ls *ExecutionLogStore) Close() {
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-
-	for ip, session := range ls.sessions {
-		if session.Detail != nil {
-			if err := session.Detail.Close(); err != nil {
-				logger.Error("LogStore", ip, "关闭详细日志失败: %v", err)
-			}
-		}
-		if session.Summary != nil {
-			if err := session.Summary.Close(); err != nil {
-				logger.Error("LogStore", ip, "关闭简略日志失败: %v", err)
-			}
-		}
-		if session.Raw != nil {
-			if err := session.Raw.Close(); err != nil {
-				logger.Error("LogStore", ip, "关闭原始日志失败: %v", err)
-			}
-		}
-		if session.Journal != nil {
-			if err := session.Journal.Close(); err != nil {
-				logger.Error("LogStore", ip, "关闭结构化事件日志失败: %v", err)
-			}
+func snapshotSessionMeta(session *DeviceLogSession) closedDeviceLogMeta {
+	meta := closedDeviceLogMeta{
+		paths:  sessionLogPaths(session),
+		hasRaw: session != nil && session.Raw != nil,
+	}
+	if session == nil {
+		return meta
+	}
+	if session.Summary != nil {
+		meta.summaryLines = session.Summary.LineCount()
+		if tail, ok := session.Summary.TailLines(defaultSummaryTailCapacity); ok {
+			meta.summaryTail = tail
 		}
 	}
+	if session.Detail != nil {
+		meta.detailLines = session.Detail.LineCount()
+	}
+	return meta
+}
 
-	ls.sessions = make(map[string]*DeviceLogSession)
+func closeSessionHandles(ip string, session *DeviceLogSession) {
+	if session == nil {
+		return
+	}
+	if session.Detail != nil {
+		if err := session.Detail.Close(); err != nil {
+			logger.Error("LogStore", ip, "关闭详细日志失败: %v", err)
+		}
+	}
+	if session.Summary != nil {
+		if err := session.Summary.Close(); err != nil {
+			logger.Error("LogStore", ip, "关闭简略日志失败: %v", err)
+		}
+	}
+	if session.Raw != nil {
+		if err := session.Raw.Close(); err != nil {
+			logger.Error("LogStore", ip, "关闭原始日志失败: %v", err)
+		}
+	}
+	if session.Journal != nil {
+		if err := session.Journal.Close(); err != nil {
+			logger.Error("LogStore", ip, "关闭结构化事件日志失败: %v", err)
+		}
+	}
 }
 
 func (ls *ExecutionLogStore) buildFilePath(ip string, suffix string) string {

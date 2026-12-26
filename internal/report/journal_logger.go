@@ -37,6 +37,24 @@ func NewJournalLogger(filePath string) (*JournalLogger, error) {
 	}, nil
 }
 
+// newJournalLoggerAppend 以追加模式重开已有结构化事件日志（L-25：多阶段复用同设备时不截断前序日志）。
+func newJournalLoggerAppend(filePath string) (*JournalLogger, error) {
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return nil, err
+	}
+
+	file, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, err
+	}
+
+	return &JournalLogger{
+		file:   file,
+		writer: bufio.NewWriterSize(file, 32*1024),
+		path:   filePath,
+	}, nil
+}
+
 // WriteRecord 以 JSON Lines 形式写入单条结构化事件（经过脱敏处理）。
 func (l *JournalLogger) WriteRecord(record interface{}) error {
 	if l == nil {

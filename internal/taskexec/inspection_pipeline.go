@@ -164,7 +164,9 @@ func (e *InspectionCollectExecutor) executeCollectUnit(ctx RuntimeContext, stage
 
 	taskID := ctx.RunID()
 	scope := LogScope{RunID: taskID, StageID: stageID, UnitID: unit.ID, UnitKey: deviceIP}
-	logSession := ctx.Logger(scope).Session(scope)
+	runtimeLogger := ctx.Logger(scope)
+	defer func() { _ = runtimeLogger.Close(scope) }()
+	logSession := runtimeLogger.Session(scope)
 
 	settings := e.effectiveSettings()
 	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, logSession, taskID, "", nil)

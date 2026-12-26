@@ -194,6 +194,7 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 	}
 	scope := LogScope{RunID: ctx.RunID(), StageID: stageID, UnitID: unit.ID, UnitKey: deviceIP}
 	runtimeLogger := ctx.Logger(scope)
+	defer func() { _ = runtimeLogger.Close(scope) }()
 	logSession := runtimeLogger.Session(scope)
 	logger.Debug("TaskExec", ctx.RunID(), "Collecting from device: %s", deviceIP)
 

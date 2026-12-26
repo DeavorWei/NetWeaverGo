@@ -65,6 +65,9 @@ type TaskScheduler struct {
 	// bgWg 追踪启动异步清理协程，Stop 时等待其退出避免访问已关闭 DB。
 	lifecycleMu sync.Mutex
 	mu          sync.RWMutex
+	// opMu 串行化调度配置变更（Add/Update/Remove/Start/Stop 的状态切换）与锁外 DB 写回，
+	// 避免 NextRunAt 的锁外写入乱序覆盖；不保护 GetStatus 等只读查询，查询仅受 mu 影响。
+	opMu sync.Mutex
 	bgWg        sync.WaitGroup
 }
 
@@ -92,6 +95,8 @@ func NewTaskScheduler(launchService *TaskLaunchService, eventBus *EventBus, db *
 func (s *TaskScheduler) Start() error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 
 	s.mu.RLock()
 	alreadyRunning := s.running
@@ -146,7 +151,7 @@ func (s *TaskScheduler) Start() error {
 	var lateExpired []*models.TaskGroup
 	for i := range activeGroups {
 		group := activeGroups[i]
-		if err := s.addJobUnsafe(&group); err != nil {
+		if _, err := s.addJobMemoryLocked(&group); err != nil {
 			if errors.Is(err, errExpiredOnceSchedule) {
 				gCopy := group
 				lateExpired = append(lateExpired, &gCopy)
@@ -185,11 +190,42 @@ func (s *TaskScheduler) Start() error {
 		}
 	}
 
-	// 启动 cron 调度器
+	// 启动 cron 调度器并在锁内摘出所有已注册任务的 NextRun 快照（L-26：锁外批量写回 DB，绝不持 s.mu 做 DB I/O）
 	s.scheduler.Start()
+	type nextRunSnapshot struct {
+		taskGroupID uint
+		cronID      cron.EntryID
+		next        time.Time
+	}
+	nextSnapshots := make([]nextRunSnapshot, 0, len(s.jobs))
+	for groupID, job := range s.jobs {
+		nextSnapshots = append(nextSnapshots, nextRunSnapshot{
+			taskGroupID: groupID,
+			cronID:      job.CronID,
+			next:        s.scheduler.Entry(job.CronID).Next,
+		})
+	}
 	s.running = true
 	s.startTime = time.Now()
 	s.mu.Unlock()
+
+	for _, snap := range nextSnapshots {
+		if s.stopping.Load() {
+			break
+		}
+		s.mu.RLock()
+		cur, ok := s.jobs[snap.taskGroupID]
+		stillSame := ok && cur != nil && cur.CronID == snap.cronID
+		s.mu.RUnlock()
+		if stillSame {
+			if snap.next.IsZero() {
+				s.updateNextRunAt(snap.taskGroupID, nil)
+			} else {
+				nextCopy := snap.next
+				s.updateNextRunAt(snap.taskGroupID, &nextCopy)
+			}
+		}
+	}
 
 	// L-22: 启动后异步执行一次调度日志保留策略清理（由 bgWg 跟踪并在 Stop 时等待结束）
 	if s.db != nil && !s.stopping.Load() {
@@ -215,10 +251,12 @@ func (s *TaskScheduler) Start() error {
 func (s *TaskScheduler) Stop() error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
+	s.opMu.Lock()
 
 	s.mu.Lock()
 	if !s.running {
 		s.mu.Unlock()
+		s.opMu.Unlock()
 		logger.Debug("TaskScheduler", "-", "调度器未运行，无需停止")
 		return nil
 	}
@@ -235,6 +273,7 @@ func (s *TaskScheduler) Stop() error {
 	s.running = false
 	stopCtx := s.scheduler.Stop()
 	s.mu.Unlock()
+	s.opMu.Unlock()
 
 	// 在锁外等待正在执行的 job 与启动清理协程退出，允许回调安全获取 s.mu
 	<-stopCtx.Done()
@@ -249,111 +288,184 @@ func (s *TaskScheduler) Stop() error {
 // ==================== 动态增删调度任务 ====================
 
 // AddSchedule 为指定 TaskGroup 添加调度
+// L-26 修复：DB 读取与 NextRunAt 写回全部在 s.mu 外执行，s.mu 仅保护内存 jobs 与 cron 注册。
 func (s *TaskScheduler) AddSchedule(taskGroupID uint) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	if s.stopping.Load() {
 		return fmt.Errorf("调度器正在停止，无法添加调度")
 	}
-	s.mu.Lock()
-	if s.stopping.Load() || !s.running {
-		s.mu.Unlock()
+	s.mu.RLock()
+	running := s.running
+	s.mu.RUnlock()
+	if s.stopping.Load() || !running {
 		return fmt.Errorf("调度器未运行或正在停止，无法添加调度")
 	}
 
 	group, err := config.GetTaskGroup(taskGroupID)
 	if err != nil {
-		s.mu.Unlock()
 		return fmt.Errorf("获取任务组失败: %w", err)
 	}
 
-	addErr := s.addJobUnsafe(group)
+	s.mu.Lock()
+	if s.stopping.Load() || !s.running {
+		s.mu.Unlock()
+		return fmt.Errorf("调度器未运行或正在停止，无法添加调度")
+	}
+	nextRun, addErr := s.addJobMemoryLocked(group)
 	s.mu.Unlock()
+
 	if errors.Is(addErr, errExpiredOnceSchedule) {
 		return fmt.Errorf("一次性调度时间已过，无法注册调度: %w", addErr)
 	}
-	return addErr
+	if addErr != nil {
+		return addErr
+	}
+	if !s.stopping.Load() {
+		if nextRun.IsZero() {
+			s.updateNextRunAt(group.ID, nil)
+		} else {
+			nextCopy := nextRun
+			s.updateNextRunAt(group.ID, &nextCopy)
+		}
+	}
+	return nil
 }
 
 // RemoveSchedule 移除指定 TaskGroup 的调度
+// L-26 修复：仅在 s.mu 内摘除内存映射与 cron entry，释放锁后再清除 DB 中 NextRunAt。
 func (s *TaskScheduler) RemoveSchedule(taskGroupID uint) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	if s.stopping.Load() {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	removed := s.removeJobMemoryLocked(taskGroupID)
+	s.mu.Unlock()
 
-	return s.removeJobUnsafe(taskGroupID)
+	if removed {
+		s.updateNextRunAt(taskGroupID, nil)
+		logger.Info("TaskScheduler", "-", "已移除调度任务: ID=%d", taskGroupID)
+	}
+	return nil
 }
 
-// UpdateSchedule 更新指定 TaskGroup 的调度（先移除再添加）
+// UpdateSchedule 更新指定 TaskGroup 的调度（先校验再替换，L-26：零锁内 DB I/O）
 func (s *TaskScheduler) UpdateSchedule(taskGroupID uint) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	if s.stopping.Load() {
 		return fmt.Errorf("调度器正在停止，无法更新调度")
 	}
+	s.mu.RLock()
+	running := s.running
+	s.mu.RUnlock()
+	if s.stopping.Load() || !running {
+		return fmt.Errorf("调度器未运行或正在停止，无法更新调度")
+	}
+
+	group, err := config.GetTaskGroup(taskGroupID)
+	if err != nil {
+		return fmt.Errorf("获取任务组失败: %w", err)
+	}
+
+	// 预先拦截过期一次性调度，避免先摘除旧任务再报错留下空窗（H-2）
+	if group.ScheduleEnabled && group.ScheduleType == "once" && group.OnceScheduledAt != nil && !group.OnceScheduledAt.After(time.Now()) {
+		return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", errExpiredOnceSchedule)
+	}
+
+	// 若启用调度，预先解析校验 cronSpec，避免无效配置先删掉旧任务
+	if group.ScheduleEnabled {
+		if _, _, specErr := resolveScheduleCronSpec(group); specErr != nil {
+			if errors.Is(specErr, errExpiredOnceSchedule) {
+				return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", specErr)
+			}
+			return specErr
+		}
+	}
+
 	s.mu.Lock()
 	if s.stopping.Load() || !s.running {
 		s.mu.Unlock()
 		return fmt.Errorf("调度器未运行或正在停止，无法更新调度")
 	}
 
-	group, err := config.GetTaskGroup(taskGroupID)
-	if err != nil {
-		s.mu.Unlock()
-		return fmt.Errorf("获取任务组失败: %w", err)
-	}
-
-	// 预先拦截过期一次性调度，避免先摘除旧任务再报错留下空窗（H-2）
-	if group.ScheduleEnabled && group.ScheduleType == "once" && group.OnceScheduledAt != nil && !group.OnceScheduledAt.After(time.Now()) {
-		s.mu.Unlock()
-		return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", errExpiredOnceSchedule)
-	}
-
-	// 移除旧任务
-	if _, exists := s.jobs[taskGroupID]; exists {
-		if err := s.removeJobUnsafe(taskGroupID); err != nil {
-			logger.Warn("TaskScheduler", "-", "移除旧调度失败: ID=%d, %v", taskGroupID, err)
-		}
-	}
-
-	addErr := s.addJobUnsafe(group)
-	s.mu.Unlock()
-	if errors.Is(addErr, errExpiredOnceSchedule) {
-		return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", addErr)
-	}
-	return addErr
-}
-
-// addJobUnsafe 添加调度任务（需在锁内调用）
-func (s *TaskScheduler) addJobUnsafe(group *models.TaskGroup) error {
+	removedOld := s.removeJobMemoryLocked(taskGroupID)
 	if !group.ScheduleEnabled {
-		logger.Debug("TaskScheduler", "-", "任务组未启用调度，跳过: ID=%d", group.ID)
+		s.mu.Unlock()
+		if removedOld {
+			s.updateNextRunAt(taskGroupID, nil)
+			logger.Info("TaskScheduler", "-", "已移除调度任务: ID=%d", taskGroupID)
+		}
 		return nil
 	}
 
-	var cronSpec string
-	var scheduleType string
+	nextRun, addErr := s.addJobMemoryLocked(group)
+	s.mu.Unlock()
 
+	if errors.Is(addErr, errExpiredOnceSchedule) {
+		return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", addErr)
+	}
+	if addErr != nil {
+		return addErr
+	}
+	if !s.stopping.Load() {
+		if nextRun.IsZero() {
+			s.updateNextRunAt(group.ID, nil)
+		} else {
+			nextCopy := nextRun
+			s.updateNextRunAt(group.ID, &nextCopy)
+		}
+	}
+	return nil
+}
+
+func resolveScheduleCronSpec(group *models.TaskGroup) (string, string, error) {
 	switch group.ScheduleType {
 	case "once":
-		// 一次性调度：使用绝对时间的 cron 表达式
 		if group.OnceScheduledAt == nil {
-			return fmt.Errorf("一次性调度缺少计划时间: ID=%d", group.ID)
+			return "", "", fmt.Errorf("一次性调度缺少计划时间: ID=%d", group.ID)
 		}
 		if !group.OnceScheduledAt.After(time.Now()) {
-			return errExpiredOnceSchedule
+			return "", "", errExpiredOnceSchedule
 		}
 		t := *group.OnceScheduledAt
-		cronSpec = fmt.Sprintf("%d %d %d %d *", t.Minute(), t.Hour(), t.Day(), t.Month())
-		scheduleType = "once"
+		return fmt.Sprintf("%d %d %d %d *", t.Minute(), t.Hour(), t.Day(), t.Month()), "once", nil
 
 	case "cron":
-		cronSpec = group.CronExpression
-		scheduleType = "cron"
-		if cronSpec == "" {
-			return fmt.Errorf("Cron 表达式为空: ID=%d", group.ID)
+		if group.CronExpression == "" {
+			return "", "", fmt.Errorf("Cron 表达式为空: ID=%d", group.ID)
 		}
+		if _, err := cron.ParseStandard(group.CronExpression); err != nil {
+			return "", "", fmt.Errorf("Cron 表达式无效: ID=%d, expr=%s: %w", group.ID, group.CronExpression, err)
+		}
+		return group.CronExpression, "cron", nil
 
 	default:
-		return fmt.Errorf("不支持的调度类型: %s", group.ScheduleType)
+		return "", "", fmt.Errorf("不支持的调度类型: %s", group.ScheduleType)
+	}
+}
+
+// addJobMemoryLocked 仅在 s.mu 锁内完成内存 cron entry 注册与 s.jobs 更新，不执行任何 DB I/O（L-26）。
+func (s *TaskScheduler) addJobMemoryLocked(group *models.TaskGroup) (time.Time, error) {
+	if !group.ScheduleEnabled {
+		logger.Debug("TaskScheduler", "-", "任务组未启用调度，跳过: ID=%d", group.ID)
+		return time.Time{}, nil
+	}
+
+	cronSpec, scheduleType, err := resolveScheduleCronSpec(group)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	// 若同 ID 已有旧 entry，先摘除避免内存泄露重复 entry
+	if existing, ok := s.jobs[group.ID]; ok && existing != nil && s.scheduler != nil {
+		s.scheduler.Remove(existing.CronID)
+		delete(s.jobs, group.ID)
 	}
 
 	job := &scheduledTaskGroup{
@@ -365,38 +477,29 @@ func (s *TaskScheduler) addJobUnsafe(group *models.TaskGroup) error {
 
 	cronID, err := s.scheduler.AddFunc(cronSpec, s.createExecuteFunc(job))
 	if err != nil {
-		return fmt.Errorf("注册 cron 任务失败: %w", err)
+		return time.Time{}, fmt.Errorf("注册 cron 任务失败: %w", err)
 	}
 
 	job.CronID = cronID
 	s.jobs[group.ID] = job
 
-	// 更新 NextRunAt（仅在非零时间时写回，避免未启动状态写入零值时间）
 	nextRun := s.scheduler.Entry(cronID).Next
-	if !nextRun.IsZero() {
-		s.updateNextRunAt(group.ID, &nextRun)
-	}
-
 	logger.Info("TaskScheduler", "-", "已注册调度任务: ID=%d, Name=%s, Type=%s, Cron=%s, NextRun=%v",
 		group.ID, group.Name, scheduleType, cronSpec, nextRun)
-	return nil
+	return nextRun, nil
 }
 
-// removeJobUnsafe 移除调度任务（需在锁内调用）
-func (s *TaskScheduler) removeJobUnsafe(taskGroupID uint) error {
+// removeJobMemoryLocked 仅在 s.mu 锁内移除内存调度映射与 cron entry，不执行任何 DB I/O（L-26）。
+func (s *TaskScheduler) removeJobMemoryLocked(taskGroupID uint) bool {
 	job, exists := s.jobs[taskGroupID]
 	if !exists {
-		return nil
+		return false
 	}
-
-	s.scheduler.Remove(job.CronID)
+	if s.scheduler != nil {
+		s.scheduler.Remove(job.CronID)
+	}
 	delete(s.jobs, taskGroupID)
-
-	// 清除 NextRunAt
-	s.updateNextRunAt(taskGroupID, nil)
-
-	logger.Info("TaskScheduler", "-", "已移除调度任务: ID=%d", taskGroupID)
-	return nil
+	return true
 }
 
 // ==================== 触发执行 ====================
@@ -524,6 +627,9 @@ func (s *TaskScheduler) disableExpiredOnceSchedule(group *models.TaskGroup) {
 
 // disableOnceSchedule 一次性调度触发后自动禁用（L-09 & L-26：锁内只摘除内存映射，锁外执行列级 DB 更新）
 func (s *TaskScheduler) disableOnceSchedule(taskGroupID uint) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	s.mu.Lock()
 	if job, exists := s.jobs[taskGroupID]; exists {
 		if s.scheduler != nil {

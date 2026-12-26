@@ -52,6 +52,25 @@ func NewDetailLogger(filePath string) (*DetailLogger, error) {
 	}, nil
 }
 
+// newDetailLoggerAppend 以追加模式重开已有详细日志（L-25：多阶段复用同设备时不截断前序日志）。
+func newDetailLoggerAppend(filePath string, priorLines int) (*DetailLogger, error) {
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return nil, err
+	}
+
+	file, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, err
+	}
+
+	return &DetailLogger{
+		file:      file,
+		writer:    bufio.NewWriterSize(file, 32*1024),
+		path:      filePath,
+		lineCount: priorLines,
+	}, nil
+}
+
 // WriteCommand 写入发送命令记录（带时间戳）。
 func (l *DetailLogger) WriteCommand(cmd string) error {
 	if l == nil {

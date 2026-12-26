@@ -93,6 +93,11 @@ type LoggerFactory interface {
 	CreateLogger(scope LogScope) *report.DeviceLogSession
 }
 
+// LoggerCloser 可选日志关闭接口（L-25：支持单设备单元完成后立即释放文件句柄）。
+type LoggerCloser interface {
+	CloseLogger(scope LogScope) error
+}
+
 // DefaultLoggerFactory 默认日志工厂
 type DefaultLoggerFactory struct {
 	basePath  string
@@ -109,6 +114,13 @@ func NewDefaultLoggerFactory(basePath string, store *report.ExecutionLogStore, e
 	}
 }
 
+func normalizeScopeUnitKey(scope LogScope) string {
+	if scope.UnitKey == "" {
+		return "default"
+	}
+	return scope.UnitKey
+}
+
 // CreateLogger 创建日志记录器
 func (f *DefaultLoggerFactory) CreateLogger(scope LogScope) *report.DeviceLogSession {
 	if f == nil || f.store == nil {
@@ -116,18 +128,27 @@ func (f *DefaultLoggerFactory) CreateLogger(scope LogScope) *report.DeviceLogSes
 	}
 
 	// 使用ExecutionLogStore确保设备日志会话
-	if scope.UnitKey == "" {
-		scope.UnitKey = "default"
-	}
+	unitKey := normalizeScopeUnitKey(scope)
 
-	session, err := f.store.EnsureDevice(scope.UnitKey, f.enableRaw)
+	session, err := f.store.EnsureDevice(unitKey, f.enableRaw)
 	if err != nil {
-		logger.Error("TaskExecLog", scope.UnitKey, "创建设备日志会话失败: %v", err)
+		logger.Error("TaskExecLog", unitKey, "创建设备日志会话失败: %v", err)
 		return nil
 	}
 
-	logger.Verbose("TaskExecLog", scope.UnitKey, "日志会话已就绪: run=%s, stage=%s, unit=%s, raw=%t", scope.RunID, scope.StageID, scope.UnitID, f.enableRaw)
+	logger.Verbose("TaskExecLog", unitKey, "日志会话已就绪: run=%s, stage=%s, unit=%s, raw=%t", scope.RunID, scope.StageID, scope.UnitID, f.enableRaw)
 	return session
+}
+
+// CloseLogger 关闭单台设备的日志写句柄并保留只读元数据（L-25）。
+func (f *DefaultLoggerFactory) CloseLogger(scope LogScope) error {
+	if f == nil || f.store == nil {
+		return nil
+	}
+	unitKey := normalizeScopeUnitKey(scope)
+	f.store.CloseDevice(unitKey)
+	logger.Verbose("TaskExecLog", unitKey, "已释放设备日志写句柄: run=%s, stage=%s, unit=%s", scope.RunID, scope.StageID, scope.UnitID)
+	return nil
 }
 
 // RuntimeLogger Runtime日志接口 - 供StageExecutor使用
@@ -148,16 +169,20 @@ type RuntimeLogger interface {
 
 // DefaultRuntimeLogger 默认Runtime日志实现
 type DefaultRuntimeLogger struct {
-	mu       sync.Mutex
-	factory  LoggerFactory
-	sessions map[string]*report.DeviceLogSession
+	mu           sync.Mutex
+	factory      LoggerFactory
+	sessions     map[string]*report.DeviceLogSession
+	scopeUnitKey map[string]string // sessionKey -> unitKey
+	activeByKey  map[string]int    // unitKey -> 当前活跃引用该设备日志的 Unit 数量（L-25 防并发误关）
 }
 
 // NewDefaultRuntimeLogger 创建默认Runtime日志
 func NewDefaultRuntimeLogger(factory LoggerFactory) *DefaultRuntimeLogger {
 	return &DefaultRuntimeLogger{
-		factory:  factory,
-		sessions: make(map[string]*report.DeviceLogSession),
+		factory:      factory,
+		sessions:     make(map[string]*report.DeviceLogSession),
+		scopeUnitKey: make(map[string]string),
+		activeByKey:  make(map[string]int),
 	}
 }
 
@@ -181,9 +206,17 @@ func (l *DefaultRuntimeLogger) getOrCreateSession(scope LogScope) *report.Device
 	if session, ok := l.sessions[key]; ok {
 		return session
 	}
+	if l.factory == nil {
+		return nil
+	}
 
 	session := l.factory.CreateLogger(scope)
-	l.sessions[key] = session
+	if session != nil {
+		unitKey := normalizeScopeUnitKey(scope)
+		l.sessions[key] = session
+		l.scopeUnitKey[key] = unitKey
+		l.activeByKey[unitKey]++
+	}
 	return session
 }
 
@@ -224,13 +257,33 @@ func (l *DefaultRuntimeLogger) WriteRaw(scope LogScope, data []byte) {
 	}
 }
 
-// Close 关闭日志
+// Close 关闭单元作用域日志；当该设备（unitKey）的最后一个活跃作用域退出时，同步释放底层文件写句柄（L-25）。
 func (l *DefaultRuntimeLogger) Close(scope LogScope) error {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-
 	key := l.getSessionKey(scope)
-	delete(l.sessions, key)
+	_, exists := l.sessions[key]
+	var shouldCloseDevice bool
+	if exists {
+		delete(l.sessions, key)
+		unitKey := l.scopeUnitKey[key]
+		delete(l.scopeUnitKey, key)
+		if unitKey != "" {
+			if cnt := l.activeByKey[unitKey] - 1; cnt <= 0 {
+				delete(l.activeByKey, unitKey)
+				shouldCloseDevice = true
+			} else {
+				l.activeByKey[unitKey] = cnt
+			}
+		}
+	}
+	factory := l.factory
+	l.mu.Unlock()
+
+	if shouldCloseDevice {
+		if closer, ok := factory.(LoggerCloser); ok {
+			return closer.CloseLogger(scope)
+		}
+	}
 	return nil
 }
 
@@ -239,6 +292,8 @@ func (l *DefaultRuntimeLogger) CloseAll() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sessions = make(map[string]*report.DeviceLogSession)
+	l.scopeUnitKey = make(map[string]string)
+	l.activeByKey = make(map[string]int)
 }
 
 // noopRuntimeLogger 在日志链路不可用时提供空实现，避免执行器判空分支四散。
