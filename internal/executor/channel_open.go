@@ -30,20 +30,27 @@ func (ch *CLIChannel) Open(ctx context.Context, cfg OpenConfig) error {
 		ctx = context.Background()
 	}
 
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.execMu.Lock()
+	defer ch.execMu.Unlock()
 
+	ch.stateMu.Lock()
 	if ch.opened && !ch.tainted && ch.transport != nil && !ch.transport.IsClosed() {
+		ch.stateMu.Unlock()
 		return nil
 	}
 	if ch.tainted {
-		return fmt.Errorf("%w: %s", ErrSessionTainted, ch.taintReason)
+		reason := ch.taintReason
+		ch.stateMu.Unlock()
+		return fmt.Errorf("%w: %s", ErrSessionTainted, reason)
 	}
 	if ch.transport == nil {
 		ch.tainted = true
 		ch.taintReason = "nil_transport"
+		ch.stateMu.Unlock()
 		return fmt.Errorf("%w: nil transport", ErrTransportClosed)
 	}
+	initWakeupDelay := ch.initWakeupDelay
+	ch.stateMu.Unlock()
 
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -59,8 +66,8 @@ func (ch *CLIChannel) Open(ctx context.Context, cfg OpenConfig) error {
 	wakeupSent := false
 	var wakeupTimer *time.Timer
 	var wakeupCh <-chan time.Time
-	if ch.initWakeupDelay > 0 {
-		wakeupTimer = time.NewTimer(time.Duration(ch.initWakeupDelay) * time.Millisecond)
+	if initWakeupDelay > 0 {
+		wakeupTimer = time.NewTimer(time.Duration(initWakeupDelay) * time.Millisecond)
 		wakeupCh = wakeupTimer.C
 		defer stopAndDrainTimer(wakeupTimer)
 	}
@@ -86,12 +93,25 @@ func (ch *CLIChannel) Open(ctx context.Context, cfg OpenConfig) error {
 		return err
 	}
 
+	ch.stateMu.Lock()
+	if ch.tainted || ch.transport == nil || ch.transport.IsClosed() {
+		reason := ch.taintReason
+		closed := ch.transport == nil || ch.transport.IsClosed()
+		ch.stateMu.Unlock()
+		if closed {
+			return ErrTransportClosed
+		}
+		return fmt.Errorf("%w: %s", ErrSessionTainted, reason)
+	}
 	ch.recognizer.Calibrate(calibratedPrompt)
 	ch.lastPrompt = calibratedPrompt
 	ch.currentView = matcher.ResolveView(ch.vendor, calibratedPrompt)
 	ch.opened = true
+	hostID := ch.recognizer.HostIdentity()
+	view := ch.currentView
+	ch.stateMu.Unlock()
 	logger.Debug("CLIChannel", ch.logTarget(), "Open Phase B 校准完成: prompt=%q host=%q view=%s",
-		calibratedPrompt, ch.recognizer.HostIdentity(), ch.currentView)
+		calibratedPrompt, hostID, view)
 	return nil
 }
 
@@ -138,7 +158,10 @@ func (ch *CLIChannel) awaitInitialPrompt(
 				if len(newLines) > 0 && ch.onNormalizedLines != nil {
 					ch.onNormalizedLines(newLines)
 				}
-				if prompt, found := findStrictPrompt(ch.matcher, newLines, replayer.ActiveLine()); found {
+				ch.stateMu.RLock()
+				curMatcher := ch.matcher
+				ch.stateMu.RUnlock()
+				if prompt, found := findStrictPrompt(curMatcher, newLines, replayer.ActiveLine()); found {
 					return prompt, nil
 				}
 			}
@@ -183,7 +206,10 @@ func (ch *CLIChannel) awaitCalibrationPrompt(
 				if len(newLines) > 0 && ch.onNormalizedLines != nil {
 					ch.onNormalizedLines(newLines)
 				}
-				if prompt, found := findStrictPrompt(ch.matcher, newLines, replayer.ActiveLine()); found {
+				ch.stateMu.RLock()
+				curMatcher := ch.matcher
+				ch.stateMu.RUnlock()
+				if prompt, found := findStrictPrompt(curMatcher, newLines, replayer.ActiveLine()); found {
 					return prompt, nil
 				}
 			}
@@ -199,14 +225,19 @@ func (ch *CLIChannel) awaitCalibrationPrompt(
 }
 
 func (ch *CLIChannel) markTaintedLocked(reason string) {
+	ch.stateMu.Lock()
 	if !ch.tainted {
 		ch.tainted = true
 		ch.taintReason = strings.TrimSpace(reason)
 		if ch.taintReason == "" {
 			ch.taintReason = "unknown"
 		}
-		logger.Warn("CLIChannel", ch.logTarget(), "通道已标记为 tainted: reason=%s", ch.taintReason)
+		tReason := ch.taintReason
+		ch.stateMu.Unlock()
+		logger.Warn("CLIChannel", ch.logTarget(), "通道已标记为 tainted: reason=%s", tReason)
+		return
 	}
+	ch.stateMu.Unlock()
 }
 
 func collectCommittedLines(events []terminal.LineEvent) []string {

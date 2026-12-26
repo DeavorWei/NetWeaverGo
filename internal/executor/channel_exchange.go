@@ -30,7 +30,8 @@ type SendOptions struct {
 	Index          int
 	TotalTimeout   time.Duration
 	IdleTimeout    time.Duration
-	ConfirmPolicy  string // auto_yes | auto_no | ask_user | off
+	MaxWallTimeout time.Duration // 命令级绝对墙钟上限（含人工确认等待），0 时按默认策略派生
+	ConfirmPolicy  string        // auto_yes | auto_no | ask_user | off
 	ConfirmHandler ConfirmHandler
 	ValidateModel  string
 	// AllowHostChange allows recalibrating the hostname fingerprint on this command.
@@ -64,8 +65,8 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 		ctx = context.Background()
 	}
 
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.execMu.Lock()
+	defer ch.execMu.Unlock()
 
 	if err := ch.checkSendable(); err != nil {
 		return nil, err
@@ -87,6 +88,13 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 	if idleTimeout <= 0 || idleTimeout > totalTimeout {
 		idleTimeout = totalTimeout
 	}
+	wallTimeout := opts.MaxWallTimeout
+	if wallTimeout <= 0 {
+		wallTimeout = totalTimeout + 10*time.Minute
+		if doubled := totalTimeout * 2; doubled > wallTimeout {
+			wallTimeout = doubled
+		}
+	}
 
 	confirmPolicy := strings.ToLower(strings.TrimSpace(opts.ConfirmPolicy))
 	if confirmPolicy == "" {
@@ -95,11 +103,18 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 
 	allowHostChange := opts.AllowHostChange || isHostnameChangeCommand(cmdToSend)
 
+	ch.stateMu.RLock()
+	initialView := ch.currentView
+	rawLimit := ch.rawBufferLimitBytes
+	confirmQuiescence := ch.confirmQuiescence
+	curMatcher := ch.matcher
+	ch.stateMu.RUnlock()
+
 	cmdCtx := NewCommandContext(opts.Index, rawCmd)
 	cmdCtx.SetCommand(cmdToSend)
 	cmdCtx.ValidateModel = opts.ValidateModel
-	cmdCtx.View = ch.currentView
-	cmdCtx.SetMaxBufferSize(ch.rawBufferLimitBytes)
+	cmdCtx.View = initialView
+	cmdCtx.SetMaxBufferSize(rawLimit)
 	if inlineTimeout > 0 {
 		cmdCtx.SetCustomTimeout(inlineTimeout)
 	}
@@ -113,13 +128,19 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 		cmdCtx.MarkFailed(fmt.Sprintf("发送命令失败: %v", err))
 		res := cmdCtx.ToResult()
 		res.Outcome = OutcomeUncertain
-		return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %v", ErrTransportIO, err)
+		return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, err)
 	}
 
-	totalTimer := time.NewTimer(totalTimeout)
+	// L-07 修复：区分“扣除挂起前已耗时的有效执行预算（totalTimer）”与“命令级绝对墙钟上限（wallTimer）”，
+	// 既避免每次人工确认后把总超时重置回满额，又不因人工思考时间正常超出 totalTimeout 而误杀合法命令。
+	remainingExecBudget := totalTimeout
+	activeStart := time.Now()
+	totalTimer := time.NewTimer(remainingExecBudget)
 	idleTimer := time.NewTimer(idleTimeout)
+	wallTimer := time.NewTimer(wallTimeout)
 	defer stopAndDrainTimer(totalTimer)
 	defer stopAndDrainTimer(idleTimer)
+	defer stopAndDrainTimer(wallTimer)
 
 	var (
 		confirmTimer         *time.Timer
@@ -148,14 +169,14 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 		cancelConfirmTimer()
 		pendingConfirmPrompt = prompt
 		pendingConfirmKey = dedupKey
-		if ch.confirmQuiescence < 0 {
+		if confirmQuiescence < 0 {
 			// Negative quiescence fires immediately (useful for deterministic unit tests).
 			immediate := make(chan time.Time, 1)
 			immediate <- time.Now()
 			confirmTimerCh = immediate
 			return
 		}
-		confirmTimer = time.NewTimer(time.Duration(ch.confirmQuiescence) * time.Millisecond)
+		confirmTimer = time.NewTimer(time.Duration(confirmQuiescence) * time.Millisecond)
 		confirmTimerCh = confirmTimer.C
 	}
 
@@ -167,13 +188,27 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 	pauseTimers := func() {
 		stopAndDrainTimer(totalTimer)
 		stopAndDrainTimer(idleTimer)
+		elapsed := time.Since(activeStart)
+		if elapsed > 0 {
+			remainingExecBudget -= elapsed
+			if remainingExecBudget < 0 {
+				remainingExecBudget = 0
+			}
+		}
 	}
 
-	resumeTimers := func() {
+	resumeTimers := func() bool {
+		if remainingExecBudget <= 0 {
+			return false
+		}
+		activeStart = time.Now()
 		stopAndDrainTimer(totalTimer)
-		totalTimer.Reset(totalTimeout)
+		totalTimer.Reset(remainingExecBudget)
+		// 保持 idleTimer 按独立空闲超时重置，不截断为 remainingExecBudget，
+		// 避免两个 timer 同刻到期导致误报 ErrCommandIdleTimeout 而非 ErrCommandTotalTimeout。
 		stopAndDrainTimer(idleTimer)
 		idleTimer.Reset(idleTimeout)
+		return true
 	}
 
 	for !completed {
@@ -183,7 +218,15 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed("上下文取消")
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
-			return &CommandExchange{Result: res, NewView: ch.currentView}, ctx.Err()
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ctx.Err()
+
+		case <-wallTimer.C:
+			ch.markTaintedLocked("command_wall_timeout")
+			msg := fmt.Sprintf("命令 %q 超过绝对墙钟超时上限 %v", cmdToSend, wallTimeout)
+			cmdCtx.MarkFailed(msg)
+			res := cmdCtx.ToResult()
+			res.Outcome = OutcomeUncertain
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
 
 		case <-totalTimer.C:
 			ch.markTaintedLocked("command_total_timeout")
@@ -191,7 +234,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed(msg)
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
-			return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
 
 		case <-idleTimer.C:
 			ch.markTaintedLocked("command_idle_timeout")
@@ -199,7 +242,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed(msg)
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
-			return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %s", ErrCommandIdleTimeout, msg)
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandIdleTimeout, msg)
 
 		case <-confirmTimerCh:
 			prompt := pendingConfirmPrompt
@@ -218,26 +261,87 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.LastConfirmPrompt = dedupKey
 			cmdCtx.ConfirmCount++
 
-			// Pause both timers while waiting for policy/human decision.
+			// Pause both timers while waiting for policy/human decision (preserving remaining budget).
 			pauseTimers()
+			if remainingExecBudget <= 0 {
+				ch.markTaintedLocked("command_total_timeout")
+				msg := fmt.Sprintf("命令 %q 超过总超时 %v", cmdToSend, totalTimeout)
+				cmdCtx.MarkFailed(msg)
+				res := cmdCtx.ToResult()
+				res.Outcome = OutcomeUncertain
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+			}
 
 			answer := ConfirmAnswerAbort
+			wallExpiredDuringConfirm := false
+			transportClosedDuringConfirm := false
 			switch confirmPolicy {
 			case "auto_yes":
 				answer = ConfirmAnswerYes
 			case "auto_no":
 				answer = ConfirmAnswerNo
 			case "off":
-				resumeTimers()
+				if !resumeTimers() {
+					ch.markTaintedLocked("command_total_timeout")
+					msg := fmt.Sprintf("命令 %q 超过总超时 %v", cmdToSend, totalTimeout)
+					cmdCtx.MarkFailed(msg)
+					res := cmdCtx.ToResult()
+					res.Outcome = OutcomeUncertain
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+				}
 				continue
 			case "ask_user":
 				fallthrough
 			default:
 				if opts.ConfirmHandler != nil {
-					answer = opts.ConfirmHandler(ctx, prompt, ch.currentView)
+					// L-07 修复：派生 confirmCtx，联动 Close()/transport.Done() 与绝对墙钟上限 wallTimer，
+					// 当外部调用 ch.Close() 或超出墙钟上限时可立刻唤醒并中止等待，避免死等 5 分钟。
+					confirmCtx, cancelConfirm := context.WithCancel(ctx)
+					watchStop := make(chan struct{})
+					watchDone := make(chan struct{})
+					go func() {
+						defer close(watchDone)
+						select {
+						case <-watchStop:
+						case <-ch.transport.Done():
+							transportClosedDuringConfirm = true
+							cancelConfirm()
+						case <-wallTimer.C:
+							wallExpiredDuringConfirm = true
+							cancelConfirm()
+						case <-ctx.Done():
+							cancelConfirm()
+						}
+					}()
+					answer = opts.ConfirmHandler(confirmCtx, prompt, ch.CurrentView())
+					close(watchStop)
+					<-watchDone
+					cancelConfirm()
 				} else {
 					answer = ConfirmAnswerAbort
 				}
+			}
+
+			if wallExpiredDuringConfirm {
+				ch.markTaintedLocked("command_wall_timeout")
+				msg := fmt.Sprintf("命令 %q 在人工确认期间超过绝对墙钟超时上限 %v", cmdToSend, wallTimeout)
+				cmdCtx.MarkFailed(msg)
+				res := cmdCtx.ToResult()
+				res.Outcome = OutcomeUncertain
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+			}
+			if transportClosedDuringConfirm || ch.transport.IsClosed() {
+				ch.markTaintedLocked("transport_closed_during_confirm")
+				cmdCtx.MarkFailed("交互确认期间连接已关闭")
+				res := cmdCtx.ToResult()
+				res.Outcome = OutcomeUncertain
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
+			}
+			if ch.IsTainted() {
+				cmdCtx.MarkFailed("交互确认期间通道已标记为不可用")
+				res := cmdCtx.ToResult()
+				res.Outcome = OutcomeUncertain
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrSessionTainted, ch.TaintReason())
 			}
 
 			if ctx.Err() != nil {
@@ -245,7 +349,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 				cmdCtx.MarkFailed("交互确认期间上下文取消")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
-				return &CommandExchange{Result: res, NewView: ch.currentView}, ctx.Err()
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ctx.Err()
 			}
 
 			switch answer {
@@ -256,10 +360,17 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 					cmdCtx.MarkFailed(fmt.Sprintf("发送确认应答失败: %v", err))
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %v", ErrTransportIO, err)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, err)
 				}
 				replayer.ClearActiveLine()
-				resumeTimers()
+				if !resumeTimers() {
+					ch.markTaintedLocked("command_total_timeout")
+					msg := fmt.Sprintf("命令 %q 超过总超时 %v", cmdToSend, totalTimeout)
+					cmdCtx.MarkFailed(msg)
+					res := cmdCtx.ToResult()
+					res.Outcome = OutcomeUncertain
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+				}
 
 			case ConfirmAnswerNo:
 				logger.Info("CLIChannel", ch.logTarget(), ">>> [应答确认提示]: N (%q)", prompt)
@@ -268,10 +379,17 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 					cmdCtx.MarkFailed(fmt.Sprintf("发送确认应答失败: %v", err))
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %v", ErrTransportIO, err)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, err)
 				}
 				replayer.ClearActiveLine()
-				resumeTimers()
+				if !resumeTimers() {
+					ch.markTaintedLocked("command_total_timeout")
+					msg := fmt.Sprintf("命令 %q 超过总超时 %v", cmdToSend, totalTimeout)
+					cmdCtx.MarkFailed(msg)
+					res := cmdCtx.ToResult()
+					res.Outcome = OutcomeUncertain
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+				}
 
 			case ConfirmAnswerAbort:
 				logger.Warn("CLIChannel", ch.logTarget(), "交互确认被拒绝/中止，发送 N 并尝试回收提示符: %q", prompt)
@@ -283,11 +401,11 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 				cmdCtx.MarkFailed(fmt.Sprintf("交互确认被拒绝: %s", prompt))
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
-				if ch.tainted {
-					return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %s", ErrConfirmRejected, prompt)
+				if ch.IsTainted() {
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrConfirmRejected, prompt)
 				}
 				res.Outcome = OutcomeBlocked
-				return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %s", ErrConfirmRejected, prompt)
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrConfirmRejected, prompt)
 			}
 
 		case <-ch.transport.Done():
@@ -295,7 +413,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed("读取流意外关闭")
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
-			return &CommandExchange{Result: res, NewView: ch.currentView}, ErrTransportClosed
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 
 		case chunk, ok := <-ch.transport.ReadCh():
 			// New bytes arrived: any pending tail confirm prompt was not quiescent.
@@ -306,7 +424,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 				cmdCtx.MarkFailed("读取流意外关闭")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
-				return &CommandExchange{Result: res, NewView: ch.currentView}, ErrTransportClosed
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 			}
 
 			if len(chunk.Data) > 0 {
@@ -331,18 +449,18 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 
 				// 1. Inspect committed lines strictly in order.
 				for _, line := range newLines {
-					if ch.matcher.IsPaginationPrompt(line) {
+					if curMatcher.IsPaginationPrompt(line) {
 						if rawBytesSeen != lastPagerOffset {
 							if err := ch.handlePagerLocked(cmdCtx); err != nil {
 								res := cmdCtx.ToResult()
 								res.Outcome = OutcomeUncertain
-								return &CommandExchange{Result: res, NewView: ch.currentView}, err
+								return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 							}
 							lastPagerOffset = rawBytesSeen
 						}
 						continue
 					}
-					if okPrompt, prompt := ch.recognizer.Match(line, allowHostChange); okPrompt {
+					if okPrompt, prompt := ch.matchPrompt(line, allowHostChange); okPrompt {
 						completed = true
 						matchedPrompt = prompt
 						break
@@ -353,22 +471,22 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 				// 2. If still running, inspect active line (pager -> strict prompt -> confirm).
 				if !completed && activeUpdated {
 					active := replayer.ActiveLine()
-					if ch.matcher.IsPaginationPrompt(active) {
+					if curMatcher.IsPaginationPrompt(active) {
 						if rawBytesSeen != lastPagerOffset {
 							if err := ch.handlePagerLocked(cmdCtx); err != nil {
 								res := cmdCtx.ToResult()
 								res.Outcome = OutcomeUncertain
-								return &CommandExchange{Result: res, NewView: ch.currentView}, err
+								return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 							}
 							lastPagerOffset = rawBytesSeen
 							// Clear pager residue so subsequent "\rshort\n" never turns into "shortMore ----".
 							replayer.ClearActiveLine()
 						}
-					} else if okPrompt, prompt := ch.recognizer.Match(active, allowHostChange); okPrompt {
+					} else if okPrompt, prompt := ch.matchPrompt(active, allowHostChange); okPrompt {
 						completed = true
 						matchedPrompt = prompt
 					} else if confirmPolicy != "off" {
-						if okConfirm, confirmPrompt := ch.matcher.CheckConfirmPrompt(active); okConfirm {
+						if okConfirm, confirmPrompt := curMatcher.CheckConfirmPrompt(active); okConfirm {
 							dedupKey := strings.TrimSpace(active)
 							if dedupKey == "" {
 								dedupKey = confirmPrompt
@@ -394,23 +512,19 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 						cmdCtx.MarkFailed("设备连接被远端断开")
 						res := cmdCtx.ToResult()
 						res.Outcome = OutcomeUncertain
-						return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %v", ErrTransportClosed, chunk.Err)
+						return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportClosed, chunk.Err)
 					}
 					cmdCtx.MarkFailed(fmt.Sprintf("读取错误: %v", chunk.Err))
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
 				}
 			}
 		}
 	}
 
 	// Prompt returned cleanly: update session prompt/view state.
-	ch.lastPrompt = matchedPrompt
-	ch.currentView = matcher.ResolveView(ch.vendor, matchedPrompt)
-	if allowHostChange && matchedPrompt != "" {
-		ch.recognizer.Calibrate(matchedPrompt)
-	}
+	newView := ch.updatePromptState(matchedPrompt, allowHostChange)
 	if trailingErr != nil {
 		// The command finished cleanly before EOF/error, but mark transport tainted for future calls.
 		ch.markTaintedLocked("eof_after_prompt")
@@ -418,7 +532,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 
 	// Post-command pure error analysis over the complete echo-stripped output.
 	effectiveLines := cmdCtx.EffectiveLines()
-	critErr, warnings := matcher.AnalyzeOutputErrors(ch.matcher, effectiveLines)
+	critErr, warnings := matcher.AnalyzeOutputErrors(curMatcher, effectiveLines)
 	for _, w := range warnings {
 		logger.Warn("CLIChannel", ch.logTarget(), "[告警放行] %s: %s", w.Rule.Name, w.Rule.Message)
 	}
@@ -434,7 +548,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			CriticalError: critErr,
 			Warnings:      warnings,
 			Prompt:        matchedPrompt,
-			NewView:       ch.currentView,
+			NewView:       newView,
 		}, nil
 	}
 
@@ -445,7 +559,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 		Result:   res,
 		Warnings: warnings,
 		Prompt:   matchedPrompt,
-		NewView:  ch.currentView,
+		NewView:  newView,
 	}, nil
 }
 
@@ -462,8 +576,8 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 		}, nil
 	}
 
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.execMu.Lock()
+	defer ch.execMu.Unlock()
 
 	if err := ch.checkSendable(); err != nil {
 		return nil, err
@@ -472,10 +586,15 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 		timeout = 30 * time.Second
 	}
 
+	ch.stateMu.RLock()
+	initialView := ch.currentView
+	rawLimit := ch.rawBufferLimitBytes
+	ch.stateMu.RUnlock()
+
 	cmdCtx := NewCommandContext(0, steps[0].Command)
 	cmdCtx.SetCommand(steps[0].Command)
-	cmdCtx.View = ch.currentView
-	cmdCtx.SetMaxBufferSize(ch.rawBufferLimitBytes)
+	cmdCtx.View = initialView
+	cmdCtx.SetMaxBufferSize(rawLimit)
 
 	replayer := terminal.NewReplayer(ch.ptyWidth)
 	timer := time.NewTimer(timeout)
@@ -491,7 +610,7 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 			cmdCtx.MarkFailed(fmt.Sprintf("发送交互步骤 %d 失败: %v", i, err))
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
-			return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %v", ErrTransportIO, err)
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, err)
 		}
 
 		matchedStep := false
@@ -502,26 +621,26 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 				cmdCtx.MarkFailed("上下文取消")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
-				return &CommandExchange{Result: res, NewView: ch.currentView}, ctx.Err()
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ctx.Err()
 			case <-timer.C:
 				ch.markTaintedLocked("interactive_timeout")
 				cmdCtx.MarkFailed("交互命令超时")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
-				return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: 交互步骤 %d 超时", ErrCommandTotalTimeout, i)
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: 交互步骤 %d 超时", ErrCommandTotalTimeout, i)
 			case <-ch.transport.Done():
 				ch.markTaintedLocked("interactive_closed")
 				cmdCtx.MarkFailed("读取流意外关闭")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
-				return &CommandExchange{Result: res, NewView: ch.currentView}, ErrTransportClosed
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 			case chunk, ok := <-ch.transport.ReadCh():
 				if !ok {
 					ch.markTaintedLocked("interactive_stream_closed")
 					cmdCtx.MarkFailed("读取流意外关闭")
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.currentView}, ErrTransportClosed
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 				}
 				if len(chunk.Data) > 0 {
 					cmdCtx.AppendRawData(chunk.Data)
@@ -534,7 +653,7 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 							break
 						}
 						if step.ExpectRegex == nil {
-							if okP, p := ch.recognizer.Match(line, false); okP {
+							if okP, p := ch.matchPrompt(line, false); okP {
 								matchedPrompt = p
 								matchedStep = true
 								break
@@ -548,7 +667,7 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 							replayer.ClearActiveLine()
 							matchedStep = true
 						} else if step.ExpectRegex == nil {
-							if okP, p := ch.recognizer.Match(active, false); okP {
+							if okP, p := ch.matchPrompt(active, false); okP {
 								matchedPrompt = p
 								matchedStep = true
 							}
@@ -560,32 +679,34 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 					cmdCtx.MarkFailed(chunk.Err.Error())
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.currentView}, fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
 				}
 			}
 		}
 	}
 
-	if matchedPrompt != "" {
-		ch.lastPrompt = matchedPrompt
-		ch.currentView = matcher.ResolveView(ch.vendor, matchedPrompt)
-	}
+	newView := ch.updatePromptState(matchedPrompt, false)
 	cmdCtx.MarkCompleted()
 	res := cmdCtx.ToResult()
 	res.Outcome = OutcomeApplied
-	return &CommandExchange{Result: res, Prompt: matchedPrompt, NewView: ch.currentView}, nil
+	return &CommandExchange{Result: res, Prompt: matchedPrompt, NewView: newView}, nil
 }
 
 func (ch *CLIChannel) handlePagerLocked(cmdCtx *CommandContext) error {
+	ch.stateMu.RLock()
+	maxPager := ch.maxPaginationCount
+	pagerBytes := ch.pagerContinueBytes
+	ch.stateMu.RUnlock()
+
 	cmdCtx.IncrementPagination()
-	if ch.maxPaginationCount > 0 && cmdCtx.PaginationCount > ch.maxPaginationCount {
+	if maxPager > 0 && cmdCtx.PaginationCount > maxPager {
 		ch.markTaintedLocked("pagination_limit_exceeded")
-		msg := fmt.Sprintf("分页次数超限: current=%d limit=%d", cmdCtx.PaginationCount, ch.maxPaginationCount)
+		msg := fmt.Sprintf("分页次数超限: current=%d limit=%d", cmdCtx.PaginationCount, maxPager)
 		cmdCtx.MarkFailed(msg)
 		return fmt.Errorf("%w: %s", ErrPaginationLimitExceeded, msg)
 	}
 	logger.Debug("CLIChannel", ch.logTarget(), "[自动翻页] 发送续页字节 (count=%d)", cmdCtx.PaginationCount)
-	if err := ch.transport.WriteRaw(ch.pagerContinueBytes); err != nil {
+	if err := ch.transport.WriteRaw(pagerBytes); err != nil {
 		ch.markTaintedLocked("pager_write_failed")
 		cmdCtx.MarkFailed(fmt.Sprintf("发送翻页字节失败: %v", err))
 		return fmt.Errorf("%w: %v", ErrTransportIO, err)
@@ -597,6 +718,7 @@ func (ch *CLIChannel) tryRecoverPromptLocked(ctx context.Context, allowHostChang
 	if wait <= 0 {
 		wait = 2 * time.Second
 	}
+
 	timer := time.NewTimer(wait)
 	defer stopAndDrainTimer(timer)
 	replayer := terminal.NewReplayer(ch.ptyWidth)
@@ -616,15 +738,13 @@ func (ch *CLIChannel) tryRecoverPromptLocked(ctx context.Context, allowHostChang
 				events := replayer.Process(string(chunk.Data))
 				newLines := collectCommittedLines(events)
 				for _, line := range newLines {
-					if okP, p := ch.recognizer.Match(line, allowHostChange); okP {
-						ch.lastPrompt = p
-						ch.currentView = matcher.ResolveView(ch.vendor, p)
+					if okP, p := ch.matchPrompt(line, allowHostChange); okP {
+						ch.updatePromptState(p, false)
 						return true
 					}
 				}
-				if okP, p := ch.recognizer.Match(replayer.ActiveLine(), allowHostChange); okP {
-					ch.lastPrompt = p
-					ch.currentView = matcher.ResolveView(ch.vendor, p)
+				if okP, p := ch.matchPrompt(replayer.ActiveLine(), allowHostChange); okP {
+					ch.updatePromptState(p, false)
 					return true
 				}
 			}

@@ -2,6 +2,7 @@ package taskexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -161,9 +162,9 @@ func (h *ErrorHandler) MarkUnitCancelled(ctx RuntimeContext, unitID string, targ
 	}
 }
 
-// IsNotFoundError 判断是否为记录不存在
+// IsNotFoundError 判断是否为记录不存在（支持 %w 包装错误）
 func IsNotFoundError(err error) bool {
-	return err == gorm.ErrRecordNotFound
+	return errors.Is(err, gorm.ErrRecordNotFound)
 }
 
 // timeNow 为便于后续测试替换预留

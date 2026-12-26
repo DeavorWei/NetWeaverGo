@@ -3,9 +3,11 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
+	"gorm.io/gorm"
 )
 
 // ========== 任务组管理 API ==========
@@ -39,7 +41,7 @@ func GetTaskGroup(id uint) (*models.TaskGroup, error) {
 	}
 	var group models.TaskGroup
 	if err := DB.First(&group, id).Error; err != nil {
-		return nil, fmt.Errorf("未找到任务组: %d", id)
+		return nil, fmt.Errorf("未找到任务组 %d: %w", id, err)
 	}
 	return &group, nil
 }
@@ -70,7 +72,9 @@ func CreateTaskGroup(group models.TaskGroup) (*models.TaskGroup, error) {
 	return &group, nil
 }
 
-// UpdateTaskGroup 更新任务组
+// UpdateTaskGroup 更新任务组的业务配置字段。
+// L-09 修复：严格采用列级 Select 更新，仅写入业务配置域字段，绝不覆盖调度配置与调度运行态字段，
+// 从根源上消除 UI 保存与调度器运行态写回之间的双向竞态覆盖。
 func UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error) {
 	if DB == nil {
 		return nil, fmt.Errorf("数据库未初始化")
@@ -78,7 +82,7 @@ func UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error)
 
 	var existing models.TaskGroup
 	if err := DB.First(&existing, id).Error; err != nil {
-		return nil, fmt.Errorf("任务组不存在: %d", id)
+		return nil, fmt.Errorf("任务组不存在 %d: %w", id, err)
 	}
 
 	group.ID = id
@@ -88,12 +92,100 @@ func UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error)
 		return nil, err
 	}
 
-	if err := DB.Save(&group).Error; err != nil {
+	businessColumns := []string{
+		"name",
+		"description",
+		"device_group",
+		"command_group",
+		"max_workers",
+		"timeout",
+		"task_type",
+		"topology_vendor",
+		"topology_field_overrides",
+		"auto_build_topology",
+		"mode",
+		"items",
+		"status",
+		"tags",
+		"enable_raw_log",
+		"backup_save_root_path",
+		"backup_dir_name_pattern",
+		"backup_file_name_pattern",
+		"backup_startup_command",
+		"backup_sftp_timeout_sec",
+		"updated_at",
+	}
+	group.UpdatedAt = time.Now()
+	if err := DB.Model(&models.TaskGroup{}).Where("id = ?", id).Select(businessColumns).Updates(&group).Error; err != nil {
 		return nil, err
 	}
 
-	logger.Info("Config", "-", "更新任务组: %s (%d)", group.Name, id)
-	return &group, nil
+	var latest models.TaskGroup
+	if err := DB.First(&latest, id).Error; err != nil {
+		return &group, nil
+	}
+	normalizeTaskGroup(&latest)
+	logger.Info("Config", "-", "更新任务组: %s (%d)", latest.Name, id)
+	return &latest, nil
+}
+
+// UpdateTaskGroupScheduleConfig 仅更新任务组的调度配置域字段（L-09 列级更新，不触碰业务配置与运行态）。
+func UpdateTaskGroupScheduleConfig(id uint, enabled bool, scheduleType, cronExpr string, onceAt *time.Time) error {
+	if DB == nil {
+		return fmt.Errorf("数据库未初始化")
+	}
+	updates := map[string]interface{}{
+		"schedule_enabled":  enabled,
+		"schedule_type":     scheduleType,
+		"cron_expression":   cronExpr,
+		"once_scheduled_at": onceAt,
+		"updated_at":        time.Now(),
+	}
+	res := DB.Model(&models.TaskGroup{}).Where("id = ?", id).Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("更新任务组调度配置失败，任务组不存在 %d: %w", id, gorm.ErrRecordNotFound)
+	}
+	return nil
+}
+
+// UpdateTaskGroupScheduleRuntime 仅更新任务组的调度运行态字段（next_run_at / last_scheduled_* / schedule_error）。
+func UpdateTaskGroupScheduleRuntime(id uint, updates map[string]interface{}) error {
+	if DB == nil {
+		return fmt.Errorf("数据库未初始化")
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	patch := make(map[string]interface{}, len(updates)+1)
+	for k, v := range updates {
+		patch[k] = v
+	}
+	patch["updated_at"] = time.Now()
+	res := DB.Model(&models.TaskGroup{}).Where("id = ?", id).Updates(patch)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("更新任务组调度状态失败，任务组不存在 %d: %w", id, gorm.ErrRecordNotFound)
+	}
+	return nil
+}
+
+// DisableTaskGroupOnceSchedule 原子禁用一次性调度（列级更新，可选写入 schedule_error）。
+func DisableTaskGroupOnceSchedule(id uint, scheduleErr *string) error {
+	updates := map[string]interface{}{
+		"schedule_enabled":  false,
+		"schedule_type":     "",
+		"once_scheduled_at": nil,
+		"next_run_at":       nil,
+	}
+	if scheduleErr != nil {
+		updates["schedule_error"] = *scheduleErr
+	}
+	return UpdateTaskGroupScheduleRuntime(id, updates)
 }
 
 // DeleteTaskGroup 删除任务组

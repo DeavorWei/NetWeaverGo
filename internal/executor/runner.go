@@ -362,6 +362,10 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 		}
 
 		// 6. Handle transport/timeout/cancel/limit/confirm/hygiene errors.
+		// 安全铁律（L-08 语义澄清）：命令超时瞬间 CLIChannel 已被 markTaintedLocked 永久熔断，
+		// 此处调用 decisionHandler(DecisionTimeout) 仅用于超时审计与告警通知；
+		// 生产处理器 BuildDefaultDecisionHandler 与 AdaptLegacySuspendHandler 均强制返回 ActionAbort 且绝不挂起，
+		// 返回值必须被忽略以防任何自定义处理器违反 tainted 通道安全不变量继续向错乱会话下发后续命令。
 		if err != nil {
 			if errors.Is(err, ErrCommandTotalTimeout) || errors.Is(err, ErrCommandIdleTimeout) {
 				if r.decisionHandler != nil {

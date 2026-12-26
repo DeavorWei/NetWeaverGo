@@ -62,23 +62,17 @@ func (s *ScheduleUIService) UpdateScheduleConfig(taskGroupID uint, req ScheduleC
 		return nil, fmt.Errorf("调度配置校验失败: %w", err)
 	}
 
-	// 5. 更新数据库
-	updatedGroup, err := config.UpdateTaskGroup(taskGroupID, *group)
-	if err != nil {
-		return nil, fmt.Errorf("更新任务组失败: %w", err)
+	// 5. 列级更新数据库调度配置字段（L-09 修复：不触碰业务配置与运行态字段）
+	if err := config.UpdateTaskGroupScheduleConfig(taskGroupID, req.ScheduleEnabled, req.ScheduleType, req.CronExpression, req.OnceScheduledAt); err != nil {
+		return nil, fmt.Errorf("更新任务组调度配置失败: %w", err)
 	}
 
 	// 6. 尝试更新调度器
-	scheduleErr := s.syncScheduler(taskGroupID, updatedGroup)
+	scheduleErr := s.syncScheduler(taskGroupID, group)
 	if scheduleErr != nil {
-		// 回滚数据库
-		logger.Warn("ScheduleUIService", "-", "调度器更新失败，回滚数据库: ID=%d, %v", taskGroupID, scheduleErr)
-		rollbackGroup := *updatedGroup
-		rollbackGroup.ScheduleEnabled = origEnabled
-		rollbackGroup.ScheduleType = origType
-		rollbackGroup.CronExpression = origCron
-		rollbackGroup.OnceScheduledAt = origOnce
-		if _, rbErr := config.UpdateTaskGroup(taskGroupID, rollbackGroup); rbErr != nil {
+		// 回滚数据库调度配置列
+		logger.Warn("ScheduleUIService", "-", "调度器更新失败，回滚数据库调度配置: ID=%d, %v", taskGroupID, scheduleErr)
+		if rbErr := config.UpdateTaskGroupScheduleConfig(taskGroupID, origEnabled, origType, origCron, origOnce); rbErr != nil {
 			logger.Error("ScheduleUIService", "-", "回滚数据库失败: ID=%d, %v", taskGroupID, rbErr)
 		}
 		return nil, fmt.Errorf("调度器更新失败: %w", scheduleErr)
@@ -137,9 +131,8 @@ func (s *ScheduleUIService) EnableSchedule(taskGroupID uint) error {
 		return nil // 已启用，无需操作
 	}
 
-	group.ScheduleEnabled = true
-	if _, err := config.UpdateTaskGroup(taskGroupID, *group); err != nil {
-		return fmt.Errorf("更新任务组失败: %w", err)
+	if err := config.UpdateTaskGroupScheduleConfig(taskGroupID, true, group.ScheduleType, group.CronExpression, group.OnceScheduledAt); err != nil {
+		return fmt.Errorf("更新任务组调度配置失败: %w", err)
 	}
 
 	// 重新读取最新数据
@@ -150,8 +143,7 @@ func (s *ScheduleUIService) EnableSchedule(taskGroupID uint) error {
 
 	if err := s.syncScheduler(taskGroupID, group); err != nil {
 		// 回滚
-		group.ScheduleEnabled = false
-		config.UpdateTaskGroup(taskGroupID, *group)
+		_ = config.UpdateTaskGroupScheduleConfig(taskGroupID, false, group.ScheduleType, group.CronExpression, group.OnceScheduledAt)
 		return fmt.Errorf("调度器注册失败: %w", err)
 	}
 
@@ -171,17 +163,15 @@ func (s *ScheduleUIService) DisableSchedule(taskGroupID uint) error {
 	}
 
 	origEnabled := group.ScheduleEnabled
-	group.ScheduleEnabled = false
-	if _, err := config.UpdateTaskGroup(taskGroupID, *group); err != nil {
-		return fmt.Errorf("更新任务组失败: %w", err)
+	if err := config.UpdateTaskGroupScheduleConfig(taskGroupID, false, group.ScheduleType, group.CronExpression, group.OnceScheduledAt); err != nil {
+		return fmt.Errorf("更新任务组调度配置失败: %w", err)
 	}
 
 	// 从调度器移除
 	if err := s.scheduler.RemoveSchedule(taskGroupID); err != nil {
 		// 回滚
 		logger.Warn("ScheduleUIService", "-", "从调度器移除失败，回滚: ID=%d, %v", taskGroupID, err)
-		group.ScheduleEnabled = origEnabled
-		config.UpdateTaskGroup(taskGroupID, *group)
+		_ = config.UpdateTaskGroupScheduleConfig(taskGroupID, origEnabled, group.ScheduleType, group.CronExpression, group.OnceScheduledAt)
 		return fmt.Errorf("调度器移除失败: %w", err)
 	}
 

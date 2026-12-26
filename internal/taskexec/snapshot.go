@@ -19,7 +19,9 @@ type ExecutionSnapshot struct {
 	Units                []UnitSnapshot    `json:"units"`
 	StartedAt            *time.Time        `json:"startedAt"`
 	FinishedAt           *time.Time        `json:"finishedAt"`
-	Events               []EventSnapshot   `json:"events"` // 最近事件
+	// Events 最近事件快照，按时间倒序排列（最新在前，最多保留 50 条），
+	// 与 SnapshotHub.AppendEvent / GetEventsByRun 及前端 unshift 约定保持一致。
+	Events               []EventSnapshot   `json:"events"`
 	LastSessionSeqByUnit map[string]uint64 `json:"lastSessionSeqByUnit,omitempty"`
 	MetricsJSON          string            `json:"metricsJson,omitempty"` // 本次运行指标快照（方案 §10.2）
 }
@@ -177,6 +179,7 @@ func NewExecutionSnapshotFromRun(run *TaskRun) *ExecutionSnapshot {
 		Units:                []UnitSnapshot{},
 		Events:               []EventSnapshot{},
 		LastSessionSeqByUnit: map[string]uint64{},
+		MetricsJSON:          run.MetricsJSON,
 	}
 }
 
@@ -211,18 +214,22 @@ func NewUnitSnapshotFromModel(unit *TaskRunUnit) UnitSnapshot {
 		progress = unit.DoneSteps * 100 / unit.TotalSteps
 	}
 	return UnitSnapshot{
-		ID:           unit.ID,
-		StageID:      unit.TaskRunStageID,
-		Kind:         unit.UnitKind,
-		TargetType:   unit.TargetType,
-		TargetKey:    unit.TargetKey,
-		Status:       unit.Status,
-		Progress:     progress,
-		TotalSteps:   unit.TotalSteps,
-		DoneSteps:    unit.DoneSteps,
-		ErrorMessage: unit.ErrorMessage,
-		StartedAt:    unit.StartedAt,
-		FinishedAt:   unit.FinishedAt,
+		ID:             unit.ID,
+		StageID:        unit.TaskRunStageID,
+		Kind:           unit.UnitKind,
+		TargetType:     unit.TargetType,
+		TargetKey:      unit.TargetKey,
+		Status:         unit.Status,
+		Progress:       progress,
+		TotalSteps:     unit.TotalSteps,
+		DoneSteps:      unit.DoneSteps,
+		ErrorMessage:   unit.ErrorMessage,
+		SummaryLogPath: unit.SummaryLogPath,
+		DetailLogPath:  unit.DetailLogPath,
+		RawLogPath:     unit.RawLogPath,
+		JournalLogPath: unit.JournalLogPath,
+		StartedAt:      unit.StartedAt,
+		FinishedAt:     unit.FinishedAt,
 	}
 }
 
@@ -359,6 +366,7 @@ func (b *SnapshotBuilder) Build(run *TaskRun, stages []TaskRunStage, units []Tas
 		Units:                make([]UnitSnapshot, 0, len(units)),
 		Events:               make([]EventSnapshot, 0, len(events)),
 		LastSessionSeqByUnit: map[string]uint64{},
+		MetricsJSON:          run.MetricsJSON,
 	}
 
 	// 构建 Stage 快照

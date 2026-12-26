@@ -2,10 +2,14 @@ package taskexec
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/NetWeaverGo/core/internal/metrics"
 )
 
 // SubscriptionID 订阅标识
@@ -13,6 +17,12 @@ type SubscriptionID int64
 
 // DefaultEmitSyncTimeout EmitSync 默认超时时间
 const DefaultEmitSyncTimeout = 5 * time.Second
+
+// ErrEmitSyncTimeout 表示同步事件派发超时。
+var ErrEmitSyncTimeout = errors.New("eventbus EmitSync timeout")
+
+// ErrEventBusClosed 表示事件总线已关闭。
+var ErrEventBusClosed = errors.New("eventbus is closed")
 
 // TaskEvent 统一任务事件
 type TaskEvent struct {
@@ -74,8 +84,10 @@ type EventBus struct {
 	handlers map[SubscriptionID]EventHandler
 	nextID   SubscriptionID
 	mu       sync.RWMutex
-	syncSem  chan struct{} // 串行化 EmitSync，避免多并发事件交错导致 runSeq 与 DB 投影乱序
+	syncSem  chan struct{} // 统一串行化 EmitSync 与 dispatchLoop，确保 runSeq、DB 投影与 UI 增量严格有序
 	buffer   chan *TaskEvent
+	flushCh  chan chan struct{}
+	loopDone chan struct{} // dispatchLoop 完成残余排空退出后关闭，杜绝 Flush/Stop 并发竞态挂起
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup // 等待 goroutine 退出
@@ -91,6 +103,7 @@ func NewEventBus(bufferSize int) *EventBus {
 		nextID:   0,
 		syncSem:  make(chan struct{}, 1),
 		buffer:   make(chan *TaskEvent, bufferSize),
+		flushCh:  make(chan chan struct{}, 16),
 		ctx:      ctx,
 		cancel:   cancel,
 	}
@@ -130,40 +143,53 @@ func (b *EventBus) Emit(event *TaskEvent) {
 		return
 	case b.buffer <- event:
 	default:
-		// 缓冲区满，丢弃最旧的事件
+		// 缓冲区满，丢弃最旧的事件并记录指标
 		select {
-		case <-b.buffer:
+		case dropped := <-b.buffer:
+			if dropped != nil {
+				metrics.Default.Inc(dropped.RunID, "eventbus.dropped", 1)
+			}
 			select {
 			case <-b.ctx.Done():
 				return
 			case b.buffer <- event:
 			default:
+				metrics.Default.Inc(event.RunID, "eventbus.dropped", 1)
 			}
 		default:
+			metrics.Default.Inc(event.RunID, "eventbus.dropped", 1)
 		}
 	}
 }
 
-// EmitSync 同步发送事件（严格串行调用处理器，带超时保护）
-func (b *EventBus) EmitSync(event *TaskEvent) {
+// IsStarted 返回事件总线异步分发循环是否已启动。
+func (b *EventBus) IsStarted() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.started && !b.closed
+}
+
+// EmitSync 同步发送事件（严格串行调用处理器，带超时保护与慢处理指标）
+func (b *EventBus) EmitSync(event *TaskEvent) error {
 	if event == nil {
-		return
+		return nil
 	}
 
 	b.mu.RLock()
 	if b.closed {
 		b.mu.RUnlock()
-		return
+		return ErrEventBusClosed
 	}
 	handlers := b.snapshotHandlersLocked()
 	if len(handlers) == 0 {
 		b.mu.RUnlock()
-		return
+		return nil
 	}
 	// 在读锁内登记 WaitGroup，消除与 Stop() 中 wg.Wait() 的并发 Add/Wait 竞态
 	b.wg.Add(1)
 	b.mu.RUnlock()
 
+	start := time.Now()
 	timer := time.NewTimer(DefaultEmitSyncTimeout)
 	defer timer.Stop()
 
@@ -172,11 +198,13 @@ func (b *EventBus) EmitSync(event *TaskEvent) {
 	case b.syncSem <- struct{}{}:
 	case <-timer.C:
 		b.wg.Done()
-		log.Printf("[EventBus] EmitSync timeout waiting for previous event after %v, runID=%s", DefaultEmitSyncTimeout, event.RunID)
-		return
+		metrics.Default.Inc(event.RunID, "eventbus.sync_timeout", 1)
+		log.Printf("[EventBus] EmitSync timeout waiting for previous event after %v, runID=%s, type=%s",
+			DefaultEmitSyncTimeout, event.RunID, event.Type)
+		return fmt.Errorf("%w waiting for syncSem: runID=%s type=%s", ErrEmitSyncTimeout, event.RunID, event.Type)
 	case <-b.ctx.Done():
 		b.wg.Done()
-		return
+		return ErrEventBusClosed
 	}
 
 	done := make(chan struct{})
@@ -194,11 +222,17 @@ func (b *EventBus) EmitSync(event *TaskEvent) {
 
 	select {
 	case <-done:
-		// 正常完成
+		if elapsed := time.Since(start); elapsed > DefaultEmitSyncTimeout/2 {
+			metrics.Default.Inc(event.RunID, "eventbus.slow_handler", 1)
+			log.Printf("[EventBus] EmitSync slow handler elapsed=%v, runID=%s, type=%s", elapsed, event.RunID, event.Type)
+		}
+		return nil
 	case <-timer.C:
-		log.Printf("[EventBus] EmitSync timeout after %v, runID=%s", DefaultEmitSyncTimeout, event.RunID)
+		metrics.Default.Inc(event.RunID, "eventbus.sync_timeout", 1)
+		log.Printf("[EventBus] EmitSync timeout after %v, runID=%s, type=%s", DefaultEmitSyncTimeout, event.RunID, event.Type)
+		return fmt.Errorf("%w: runID=%s type=%s", ErrEmitSyncTimeout, event.RunID, event.Type)
 	case <-b.ctx.Done():
-		// EventBus 已关闭
+		return ErrEventBusClosed
 	}
 }
 
@@ -210,11 +244,48 @@ func (b *EventBus) Start() {
 		return
 	}
 	b.started = true
+	b.loopDone = make(chan struct{})
 	b.wg.Add(1)
 	go b.dispatchLoop()
 }
 
-// Stop 停止事件总线
+// Flush 阻塞等待当前已入队到异步 buffer 的所有事件被 dispatchLoop 分发完毕（L-13 顺序屏障）。
+// 使用 loopDone（在 dispatchLoop 排空并退出后才关闭）同时避免并发 Stop() 导致的提前返回与永久挂起。
+func (b *EventBus) Flush(ctx context.Context) error {
+	if b == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b.mu.RLock()
+	started := b.started
+	loopDone := b.loopDone
+	b.mu.RUnlock()
+	if !started || loopDone == nil {
+		return nil
+	}
+
+	ack := make(chan struct{})
+	select {
+	case b.flushCh <- ack:
+	case <-loopDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	select {
+	case <-ack:
+		return nil
+	case <-loopDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Stop 停止事件总线（先通过关闭标志停止新事件并排空 buffer，避免静默丢弃已入队事件）
 func (b *EventBus) Stop() {
 	b.mu.Lock()
 	if b.closed {
@@ -226,7 +297,7 @@ func (b *EventBus) Stop() {
 
 	b.cancel()
 
-	// 等待所有 dispatch / handler / EmitSync 受控 goroutine 退出（带超时保护）
+	// 等待所有 dispatch（含排空残余 buffer）/ EmitSync 受控 goroutine 退出（带超时保护）
 	done := make(chan struct{})
 	go func() {
 		b.wg.Wait()
@@ -242,25 +313,56 @@ func (b *EventBus) Stop() {
 }
 
 // dispatchLoop 事件分发循环
-// 说明：这里必须按订阅顺序串行执行处理器，避免 SnapshotHub/Bridge 出现跨处理器乱序。
+// L-13 修复：通过 syncSem 与 EmitSync 共享互斥串行化，保证异步事件与同步关键事件之间
+// 不并发交错、不乱序分配 runSeq 或互相抢夺 SnapshotHub delta；同时支持 Flush 屏障与退出前排空 buffer。
 func (b *EventBus) dispatchLoop() {
 	defer b.wg.Done()
+	defer close(b.loopDone)
 	for {
 		select {
-		case <-b.ctx.Done():
-			return
 		case event := <-b.buffer:
-			if event == nil || b.isClosed() {
-				continue
-			}
-			handlers := b.snapshotHandlers()
-			for _, handler := range handlers {
-				if b.isClosed() {
+			b.dispatchBufferedEvent(event)
+		case ack := <-b.flushCh:
+			b.drainBufferedEvents()
+			close(ack)
+		case <-b.ctx.Done():
+			b.drainBufferedEvents()
+			// 唤醒所有正在等待 Flush 的调用方，避免退出阻塞
+			for {
+				select {
+				case ack := <-b.flushCh:
+					close(ack)
+				default:
 					return
 				}
-				b.safeInvokeHandler(handler, event)
 			}
 		}
+	}
+}
+
+func (b *EventBus) drainBufferedEvents() {
+	for {
+		select {
+		case event := <-b.buffer:
+			b.dispatchBufferedEvent(event)
+		default:
+			return
+		}
+	}
+}
+
+func (b *EventBus) dispatchBufferedEvent(event *TaskEvent) {
+	if event == nil {
+		return
+	}
+	handlers := b.snapshotHandlers()
+	if len(handlers) == 0 {
+		return
+	}
+	b.syncSem <- struct{}{}
+	defer func() { <-b.syncSem }()
+	for _, handler := range handlers {
+		b.safeInvokeHandler(handler, event)
 	}
 }
 

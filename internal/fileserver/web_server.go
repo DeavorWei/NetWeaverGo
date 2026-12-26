@@ -145,7 +145,9 @@ func (s *WebServer) Stop() error {
 	}
 
 	logger.Verbose("FileServer:HTTP", "-", "等待所有连接处理完成...")
-	s.connWg.Wait()
+	if !waitGroupWithTimeout(&s.connWg, defaultServerStopWaitTimeout) {
+		logger.Warn("FileServer:HTTP", "-", "等待 HTTP 连接退出超时 (%v)，强制返回", defaultServerStopWaitTimeout)
+	}
 
 	logger.Info("FileServer:HTTP", "-", "HTTP 服务器已停止")
 

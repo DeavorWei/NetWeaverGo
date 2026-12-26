@@ -2,6 +2,7 @@ package taskexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -337,6 +338,14 @@ func (s *TaskScheduler) createExecuteFunc(job *scheduledTaskGroup) func() {
 		runID, err := s.launchService.StartTaskGroupWithSource(context.Background(), job.TaskGroupID, "schedule")
 		if err != nil {
 			logger.Error("TaskScheduler", "-", "调度执行失败: ID=%d, %v", job.TaskGroupID, err)
+			// L-10 兜底防线：若目标任务组已被删除，自动摘除内存中的幽灵调度任务，停止周期性刷错
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				logger.Warn("TaskScheduler", "-", "检测到任务组已不存在，自动注销幽灵调度任务: ID=%d", job.TaskGroupID)
+				_ = s.RemoveSchedule(job.TaskGroupID)
+				s.recordScheduleLog(job, triggerTime, "skipped", "", "任务组已删除，自动注销调度")
+				s.emitScheduleEvent(job, EventTypeScheduleSkipped, "任务组已删除，自动注销调度")
+				return
+			}
 			s.recordScheduleLog(job, triggerTime, "failed", "", err.Error())
 			s.updateScheduleError(job.TaskGroupID, err.Error())
 			s.emitScheduleEvent(job, EventTypeScheduleFailed, err.Error())
@@ -389,62 +398,54 @@ func (s *TaskScheduler) hasActiveRun(taskGroupID uint) bool {
 	return false
 }
 
-// disableOnceSchedule 一次性调度触发后自动禁用
+// disableOnceSchedule 一次性调度触发后自动禁用（L-09 & L-26：锁内只摘除内存映射，锁外执行列级 DB 更新）
 func (s *TaskScheduler) disableOnceSchedule(taskGroupID uint) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// 从调度器移除
-	if _, exists := s.jobs[taskGroupID]; exists {
-		s.removeJobUnsafe(taskGroupID)
+	if job, exists := s.jobs[taskGroupID]; exists {
+		if s.scheduler != nil {
+			s.scheduler.Remove(job.CronID)
+		}
+		delete(s.jobs, taskGroupID)
 	}
+	s.mu.Unlock()
 
-	// 更新数据库
-	group, err := config.GetTaskGroup(taskGroupID)
-	if err != nil {
-		logger.Error("TaskScheduler", "-", "获取任务组失败: ID=%d, %v", taskGroupID, err)
+	if err := config.DisableTaskGroupOnceSchedule(taskGroupID, nil); err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			logger.Error("TaskScheduler", "-", "禁用一次性调度失败: ID=%d, %v", taskGroupID, err)
+		}
 		return
-	}
-	group.ScheduleEnabled = false
-	group.ScheduleType = ""
-	group.OnceScheduledAt = nil
-	if _, err := config.UpdateTaskGroup(taskGroupID, *group); err != nil {
-		logger.Error("TaskScheduler", "-", "禁用一次性调度失败: ID=%d, %v", taskGroupID, err)
 	}
 
 	logger.Info("TaskScheduler", "-", "一次性调度已自动禁用: ID=%d", taskGroupID)
 }
 
-// updateNextRunAt 更新下次执行时间
+// updateNextRunAt 更新下次执行时间（L-09 列级更新）
 func (s *TaskScheduler) updateNextRunAt(taskGroupID uint, nextRun *time.Time) {
-	group, err := config.GetTaskGroup(taskGroupID)
-	if err != nil {
-		return
+	if err := config.UpdateTaskGroupScheduleRuntime(taskGroupID, map[string]interface{}{
+		"next_run_at": nextRun,
+	}); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		logger.Warn("TaskScheduler", "-", "更新任务组下次执行时间失败: ID=%d, %v", taskGroupID, err)
 	}
-	group.NextRunAt = nextRun
-	config.UpdateTaskGroup(taskGroupID, *group)
 }
 
-// updateLastScheduledRun 更新最近调度执行信息
+// updateLastScheduledRun 更新最近调度执行信息（L-09 列级更新）
 func (s *TaskScheduler) updateLastScheduledRun(taskGroupID uint, runID string, triggerTime time.Time) {
-	group, err := config.GetTaskGroup(taskGroupID)
-	if err != nil {
-		return
+	if err := config.UpdateTaskGroupScheduleRuntime(taskGroupID, map[string]interface{}{
+		"last_scheduled_run_id": runID,
+		"last_scheduled_at":     &triggerTime,
+		"schedule_error":        "",
+	}); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		logger.Warn("TaskScheduler", "-", "更新任务组最近调度记录失败: ID=%d, %v", taskGroupID, err)
 	}
-	group.LastScheduledRunID = runID
-	group.LastScheduledAt = &triggerTime
-	group.ScheduleError = ""
-	config.UpdateTaskGroup(taskGroupID, *group)
 }
 
-// updateScheduleError 更新调度错误信息
+// updateScheduleError 更新调度错误信息（L-09 列级更新）
 func (s *TaskScheduler) updateScheduleError(taskGroupID uint, errMsg string) {
-	group, err := config.GetTaskGroup(taskGroupID)
-	if err != nil {
-		return
+	if err := config.UpdateTaskGroupScheduleRuntime(taskGroupID, map[string]interface{}{
+		"schedule_error": errMsg,
+	}); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		logger.Warn("TaskScheduler", "-", "更新任务组调度错误失败: ID=%d, %v", taskGroupID, err)
 	}
-	group.ScheduleError = errMsg
-	config.UpdateTaskGroup(taskGroupID, *group)
 }
 
 // ==================== 查询方法 ====================

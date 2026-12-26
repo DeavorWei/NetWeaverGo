@@ -272,13 +272,16 @@ func (ls *ExecutionLogStore) GetDetailLastLogs(ip string, n int) ([]string, erro
 	return readLastLogLines(session.Detail.Path(), n)
 }
 
-// GetSummaryLastLogs 获取简略日志最后 N 条。
+// GetSummaryLastLogs 获取简略日志最后 N 条（L-13 优化：优先直读内存环形缓存，消除事件热路径磁盘扫描）。
 func (ls *ExecutionLogStore) GetSummaryLastLogs(ip string, n int) ([]string, error) {
 	ls.mu.RLock()
 	session := ls.sessions[ip]
 	ls.mu.RUnlock()
 	if session == nil || session.Summary == nil {
 		return []string{}, nil
+	}
+	if lines, ok := session.Summary.TailLines(n); ok {
+		return lines, nil
 	}
 	return readLastLogLines(session.Summary.Path(), n)
 }

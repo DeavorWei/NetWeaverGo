@@ -165,10 +165,21 @@ func (s *FTPServer) Stop() error {
 
 	logger.Verbose("FileServer:FTP", "-", "正在关闭 FTP 服务器...")
 
-	// 释放 s.mu 后再关闭服务器，避免与 ListenAndServe 错误回调争锁
-	if err := srv.Stop(); err != nil {
-		logger.Error("FileServer:FTP", "-", "停止 FTP 服务器失败: %v", err)
-		return fmt.Errorf("停止 FTP 服务器失败: %v", err)
+	// 释放 s.mu 后带超时关闭服务器，避免与 ListenAndServe 错误回调争锁或因僵死连接无限阻塞（L-12）
+	stopDone := make(chan error, 1)
+	go func() {
+		stopDone <- srv.Stop()
+	}()
+	timer := time.NewTimer(defaultServerStopWaitTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			logger.Error("FileServer:FTP", "-", "停止 FTP 服务器失败: %v", err)
+			return fmt.Errorf("停止 FTP 服务器失败: %v", err)
+		}
+	case <-timer.C:
+		logger.Warn("FileServer:FTP", "-", "停止 FTP 服务器超时 (%v)，强制返回", defaultServerStopWaitTimeout)
 	}
 
 	logger.Info("FileServer:FTP", "-", "FTP 服务器已停止")
@@ -217,10 +228,21 @@ func (s *FTPServer) DisconnectAll() error {
 	cfg := s.config
 	s.mu.Unlock()
 
-	// 释放 s.mu 后停止当前服务器（会断开所有连接）
-	if err := oldSrv.Stop(); err != nil {
-		logger.Error("FileServer:FTP", "-", "停止 FTP 服务器失败: %v", err)
-		return fmt.Errorf("断开连接失败: %v", err)
+	// 释放 s.mu 后带超时停止当前服务器（会断开所有连接），避免僵死连接导致无限阻塞（L-12）
+	stopDone := make(chan error, 1)
+	go func() {
+		stopDone <- oldSrv.Stop()
+	}()
+	stopTimer := time.NewTimer(defaultServerStopWaitTimeout)
+	defer stopTimer.Stop()
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			logger.Error("FileServer:FTP", "-", "停止 FTP 服务器失败: %v", err)
+			return fmt.Errorf("断开连接失败: %v", err)
+		}
+	case <-stopTimer.C:
+		logger.Warn("FileServer:FTP", "-", "断开 FTP 连接停止旧实例超时 (%v)，继续清理并重启", defaultServerStopWaitTimeout)
 	}
 
 	// 清理连接记录

@@ -207,6 +207,11 @@ func (s *ExecutionHistoryService) DeleteRunRecord(req DeleteRunRecordRequest) (*
 		return &DeleteRunRecordResponse{Success: false, Message: fmt.Sprintf("删除失败: %v", err)}, nil
 	}
 
+	// 4.1 联动清理内存快照缓存（L-11）
+	if s.taskExecutionService != nil {
+		s.taskExecutionService.EvictRunSnapshot(req.RunID)
+	}
+
 	// 5. 异步删除关联文件
 	go s.deleteRunFiles(req.RunID, run.RunKind, units, artifacts)
 
@@ -330,6 +335,13 @@ func (s *ExecutionHistoryService) DeleteAllRunRecords(req DeleteAllRunRecordsReq
 		if err := s.repo.DeleteAllRunsBatch(context.Background()); err != nil {
 			logger.Error("ExecutionHistoryService", "-", "批量删除数据库记录失败: %v", err)
 			return &DeleteRunRecordResponse{Success: false, Message: fmt.Sprintf("删除失败: %v", err)}, nil
+		}
+	}
+
+	// 联动清理被删除运行的内存快照缓存（L-11）
+	if s.taskExecutionService != nil {
+		for _, run := range runs {
+			s.taskExecutionService.EvictRunSnapshot(run.ID)
 		}
 	}
 

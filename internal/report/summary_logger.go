@@ -11,13 +11,17 @@ import (
 	"github.com/NetWeaverGo/core/internal/logger"
 )
 
+const defaultSummaryTailCapacity = 100
+
 // SummaryLogger 记录执行进度、关键事件与用户决策。
 type SummaryLogger struct {
-	mu     sync.Mutex
-	file   *os.File
-	writer *bufio.Writer
-	path   string
-	lines  int
+	mu      sync.Mutex
+	file    *os.File
+	writer  *bufio.Writer
+	path    string
+	lines   int
+	tail    []string
+	tailCap int
 }
 
 // NewSummaryLogger 创建简略日志。
@@ -32,9 +36,11 @@ func NewSummaryLogger(filePath string) (*SummaryLogger, error) {
 	}
 
 	return &SummaryLogger{
-		file:   file,
-		writer: bufio.NewWriterSize(file, 32*1024),
-		path:   filePath,
+		file:    file,
+		writer:  bufio.NewWriterSize(file, 32*1024),
+		path:    filePath,
+		tail:    make([]string, 0, defaultSummaryTailCapacity),
+		tailCap: defaultSummaryTailCapacity,
 	}, nil
 }
 
@@ -52,12 +58,44 @@ func (l *SummaryLogger) WriteLine(message string) error {
 
 	// 统一脱敏处理：摘要日志中的敏感信息脱敏
 	message = logger.Sanitize(message)
+	formatted := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), message)
 
-	if _, err := l.writer.WriteString(fmt.Sprintf("[%s] %s\n", time.Now().Format("15:04:05"), message)); err != nil {
+	if _, err := l.writer.WriteString(formatted + "\n"); err != nil {
 		return err
 	}
 	l.lines++
+	if l.tailCap > 0 {
+		if len(l.tail) >= l.tailCap {
+			copy(l.tail, l.tail[1:])
+			l.tail[len(l.tail)-1] = formatted
+		} else {
+			l.tail = append(l.tail, formatted)
+		}
+	}
 	return l.writer.Flush()
+}
+
+// TailLines 返回内存中缓存的最近 n 条摘要日志（避免热路径反复打开磁盘文件扫描）。
+// 若请求条数超过内存缓冲上限且总行数大于当前缓冲条数，第二个返回值返回 false 提示调用方回退读盘。
+func (l *SummaryLogger) TailLines(n int) ([]string, bool) {
+	if l == nil || n <= 0 {
+		return []string{}, true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if n > len(l.tail) && l.lines > len(l.tail) {
+		return nil, false
+	}
+	if len(l.tail) == 0 {
+		return []string{}, true
+	}
+	start := 0
+	if len(l.tail) > n {
+		start = len(l.tail) - n
+	}
+	out := make([]string, len(l.tail)-start)
+	copy(out, l.tail[start:])
+	return out, true
 }
 
 // LineCount 返回简略日志行数。

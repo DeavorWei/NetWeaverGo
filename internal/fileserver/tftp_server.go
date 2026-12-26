@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
@@ -120,17 +119,10 @@ func (s *TFTPServer) Stop() error {
 
 	// 在锁外等待所有连接处理完成（带超时防止无限阻塞）
 	logger.Verbose("FileServer:TFTP", "-", "等待所有连接处理完成...")
-	waitDone := make(chan struct{})
-	go func() {
-		s.connWg.Wait()
-		close(waitDone)
-	}()
-
-	select {
-	case <-waitDone:
+	if waitGroupWithTimeout(&s.connWg, defaultServerStopWaitTimeout) {
 		logger.Verbose("FileServer:TFTP", "-", "所有连接已处理完成")
-	case <-time.After(5 * time.Second):
-		logger.Warn("FileServer:TFTP", "-", "等待连接处理超时（5秒），强制停止")
+	} else {
+		logger.Warn("FileServer:TFTP", "-", "等待连接处理超时 (%v)，强制停止", defaultServerStopWaitTimeout)
 	}
 
 	logger.Info("FileServer:TFTP", "-", "TFTP 服务器已停止")
@@ -157,9 +149,10 @@ func (s *TFTPServer) IsRunning() bool {
 func (s *TFTPServer) DisconnectAll() error {
 	logger.Debug("FileServer:TFTP", "-", "DisconnectAll 方法被调用")
 
-	// TFTP 是无状态协议，每个请求独立处理
-	// 这里我们等待所有正在处理的请求完成
-	s.connWg.Wait()
+	// TFTP 是无状态协议，每个请求独立处理；带超时等待当前在途传输完成（L-12）
+	if !waitGroupWithTimeout(&s.connWg, defaultServerStopWaitTimeout) {
+		logger.Warn("FileServer:TFTP", "-", "等待 TFTP 传输结束超时 (%v)", defaultServerStopWaitTimeout)
+	}
 
 	logger.Info("FileServer:TFTP", "-", "所有 TFTP 连接已断开")
 

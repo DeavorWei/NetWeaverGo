@@ -138,7 +138,9 @@ func (s *SFTPServer) Stop() error {
 	})
 
 	logger.Verbose("FileServer:SFTP", "-", "等待所有连接处理完成...")
-	s.connWg.Wait()
+	if !waitGroupWithTimeout(&s.connWg, defaultServerStopWaitTimeout) {
+		logger.Warn("FileServer:SFTP", "-", "等待 SFTP 连接退出超时 (%v)，强制返回", defaultServerStopWaitTimeout)
+	}
 
 	logger.Info("FileServer:SFTP", "-", "SFTP 服务器已停止")
 
@@ -230,7 +232,9 @@ func (s *SFTPServer) acceptConnections(listener net.Listener) {
 			logger.Info("FileServer:SFTP", "-", "服务器已停止，拒绝新连接")
 			return
 		}
+		// L-12 修复：在释放 s.mu 前同步完成 connWg.Add 与连接登记，消除 Stop() 漏关新连接的竞态窗口
 		s.connWg.Add(1)
+		s.connections.Store(conn, conn)
 		s.mu.RUnlock()
 
 		clientIP := conn.RemoteAddr().String()
@@ -245,12 +249,10 @@ func (s *SFTPServer) acceptConnections(listener net.Listener) {
 // handleConnection 处理单个 SSH 连接
 func (s *SFTPServer) handleConnection(conn net.Conn) {
 	defer s.connWg.Done()
+	defer s.connections.Delete(conn)
 	defer conn.Close()
 
 	clientIP := conn.RemoteAddr().String()
-	connID := conn.RemoteAddr().String()
-	s.connections.Store(connID, conn)
-	defer s.connections.Delete(connID)
 
 	s.mu.RLock()
 	running := s.running

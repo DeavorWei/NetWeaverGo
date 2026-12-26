@@ -260,3 +260,17 @@ func (s *TaskExecutionService) GetRunArtifacts(runID string) ([]TaskArtifact, er
 func (s *TaskExecutionService) GetRepository() Repository {
 	return s.repo
 }
+
+// EvictRunSnapshot 主动从内存快照中心移除指定 run（用于删除历史记录时同步释放缓存）。
+func (s *TaskExecutionService) EvictRunSnapshot(runID string) {
+	if s != nil && s.snapshot != nil {
+		s.snapshot.RemoveRun(runID)
+	}
+}
+
+// CleanupTerminalSnapshots 清理内存快照中心中所有终态快照（用于批量清空历史记录）。
+func (s *TaskExecutionService) CleanupTerminalSnapshots() {
+	if s != nil && s.snapshot != nil {
+		s.snapshot.Cleanup()
+	}
+}

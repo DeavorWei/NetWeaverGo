@@ -137,6 +137,7 @@ func runGUI(dbs *bootstrap.Databases) error {
 	executionHistoryService.SetTaskExecutionService(taskExecutionService) // 设置统一运行时服务（阶段5）
 	taskGroupService := ui.NewTaskGroupService()
 	taskGroupService.SetTaskExecutionService(taskExecutionService) // 设置共享运行时（阶段1）
+	taskGroupService.SetScheduler(taskScheduler)                   // 删除任务组时注销调度（L-10）
 	topologyCommandService := ui.NewTopologyCommandService()
 	planCompareService := ui.NewPlanCompareService(dbs.Main)
 	pingService := ui.NewPingService()                     // 批量 Ping 服务

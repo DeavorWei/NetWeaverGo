@@ -74,11 +74,37 @@ type LogEvent struct {
 	File      string   `json:"file,omitempty"`
 }
 
+var defaultServerStopWaitTimeout = 5 * time.Second
+
+// waitGroupWithTimeout 带超时等待 WaitGroup，避免半开或卡死连接导致停服永久挂起（L-12）。
+func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
+	if wg == nil {
+		return true
+	}
+	if timeout <= 0 {
+		timeout = defaultServerStopWaitTimeout
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // ServerManager 服务器管理器
 type ServerManager struct {
 	mu           sync.RWMutex
 	servers      map[Protocol]FileServer
 	configs      map[Protocol]*models.FileServerConfig
+	protocolMu   map[Protocol]*sync.Mutex
 	logPublisher eventport.Publisher
 	eventMu      sync.Mutex
 }
@@ -89,10 +115,30 @@ func NewServerManager() *ServerManager {
 	m := &ServerManager{
 		servers: make(map[Protocol]FileServer),
 		configs: make(map[Protocol]*models.FileServerConfig),
+		protocolMu: map[Protocol]*sync.Mutex{
+			ProtocolSFTP: {},
+			ProtocolFTP:  {},
+			ProtocolTFTP: {},
+			ProtocolHTTP: {},
+		},
 	}
 	// 设置全局管理器引用，用于panic恢复时发送事件
 	SetGlobalManager(m)
 	return m
+}
+
+func (m *ServerManager) getProtocolLock(protocol Protocol) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.protocolMu == nil {
+		m.protocolMu = make(map[Protocol]*sync.Mutex)
+	}
+	lock, ok := m.protocolMu[protocol]
+	if !ok {
+		lock = &sync.Mutex{}
+		m.protocolMu[protocol] = lock
+	}
+	return lock
 }
 
 // SetLogPublisher 设置日志事件发布端口，nil 表示仅写入日志文件。
@@ -174,14 +220,18 @@ func SetGlobalManager(m *ServerManager) {
 }
 
 // StartServer 启动指定协议的服务器
+// L-12 修复：使用按协议粒度互斥锁，避免将耗时 Start（密钥生成/端口探测）放在全局 m.mu 内阻塞其他协议与查询。
 func (m *ServerManager) StartServer(protocol Protocol, config *models.FileServerConfig) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	protoLock := m.getProtocolLock(protocol)
+	protoLock.Lock()
+	defer protoLock.Unlock()
 
 	logger.Debug("FileServer", "-", "StartServer 被调用: protocol=%s, port=%d, homeDir=%s", protocol, config.Port, config.HomeDir)
 
-	// 检查是否已存在运行中的服务器
-	if server, exists := m.servers[protocol]; exists && server.IsRunning() {
+	m.mu.RLock()
+	existing, exists := m.servers[protocol]
+	m.mu.RUnlock()
+	if exists && existing.IsRunning() {
 		logger.Warn("FileServer", "-", "%s 服务器已在运行中，跳过启动", protocol)
 		return fmt.Errorf("%s 服务器已在运行中", protocol)
 	}
@@ -194,15 +244,17 @@ func (m *ServerManager) StartServer(protocol Protocol, config *models.FileServer
 		return err
 	}
 
-	// 启动服务器
+	// 在全局锁外启动服务器
 	logger.Verbose("FileServer", "-", "正在启动 %s 服务器 (端口: %d, 根目录: %s)...", protocol, config.Port, config.HomeDir)
 	if err := server.Start(config); err != nil {
 		logger.Error("FileServer", "-", "启动 %s 服务器失败: %v", protocol, err)
 		return err
 	}
 
+	m.mu.Lock()
 	m.servers[protocol] = server
 	m.configs[protocol] = config
+	m.mu.Unlock()
 
 	logger.Info("FileServer", "-", "%s 服务器已成功启动，监听端口 %d", protocol, config.Port)
 
@@ -217,13 +269,17 @@ func (m *ServerManager) StartServer(protocol Protocol, config *models.FileServer
 }
 
 // StopServer 停止指定协议的服务器
+// L-12 修复：在锁外执行 server.Stop()，彻底消除停服耗时或半开连接卡住全局 m.mu 导致的 UI 永久冻结。
 func (m *ServerManager) StopServer(protocol Protocol) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	protoLock := m.getProtocolLock(protocol)
+	protoLock.Lock()
+	defer protoLock.Unlock()
 
 	logger.Debug("FileServer", "-", "StopServer 被调用: protocol=%s", protocol)
 
+	m.mu.RLock()
 	server, exists := m.servers[protocol]
+	m.mu.RUnlock()
 	if !exists || !server.IsRunning() {
 		logger.Warn("FileServer", "-", "%s 服务器未运行，无法停止", protocol)
 		return fmt.Errorf("%s 服务器未运行", protocol)
@@ -250,9 +306,9 @@ func (m *ServerManager) StopServer(protocol Protocol) error {
 // IsRunning 检查指定协议的服务器是否运行中
 func (m *ServerManager) IsRunning(protocol Protocol) bool {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	server, exists := m.servers[protocol]
+	m.mu.RUnlock()
+
 	if !exists {
 		logger.Verbose("FileServer", "-", "IsRunning: %s 服务器实例不存在", protocol)
 		return false
@@ -262,14 +318,14 @@ func (m *ServerManager) IsRunning(protocol Protocol) bool {
 	return running
 }
 
-// DisconnectAll 断开指定协议服务器的所有客户端连接
+// DisconnectAll 断开指定协议服务器的所有客户端连接（锁外执行避免阻塞全局读锁）
 func (m *ServerManager) DisconnectAll(protocol Protocol) error {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	server, exists := m.servers[protocol]
+	m.mu.RUnlock()
 
 	logger.Debug("FileServer", "-", "DisconnectAll 被调用: protocol=%s", protocol)
 
-	server, exists := m.servers[protocol]
 	if !exists {
 		logger.Warn("FileServer", "-", "%s 服务器未运行，无法断开连接", protocol)
 		return fmt.Errorf("%s 服务器未运行", protocol)
@@ -279,30 +335,65 @@ func (m *ServerManager) DisconnectAll(protocol Protocol) error {
 }
 
 // StopAll 停止所有运行中的服务器
+// L-12 修复：不在全局 m.mu 下执行 Stop()；各协议独立在对应 protocolMu 内读取并停止，
+// 严格遵循 protocolMu -> m.mu 锁序，既防止与并发 StartServer/StopServer 竞态产生僵尸服务，
+// 又确保单个协议 Stop 耗时或超时时绝不锁死全局 m.mu 与其他协议操作。
 func (m *ServerManager) StopAll() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	logger.Info("FileServer", "-", "正在停止所有文件服务器 (共 %d 个)", len(m.servers))
-
-	var errs []error
-	for protocol, server := range m.servers {
-		if server.IsRunning() {
-			logger.Verbose("FileServer", "-", "正在停止 %s 服务器...", protocol)
-			if err := server.Stop(); err != nil {
-				errs = append(errs, fmt.Errorf("停止 %s 服务器失败: %w", protocol, err))
-				logger.Error("FileServer", "-", "停止 %s 服务器失败: %v", protocol, err)
-			} else {
-				logger.Info("FileServer", "-", "%s 服务器已停止", protocol)
-				m.emitLog(LogEvent{
-					Level:    LogLevelInfo,
-					Protocol: protocol,
-					Action:   ActionDisconnect,
-					Message:  fmt.Sprintf("%s 服务器已停止", protocol),
-				})
-			}
-		}
+	protoSet := map[Protocol]struct{}{
+		ProtocolSFTP: {},
+		ProtocolFTP:  {},
+		ProtocolTFTP: {},
+		ProtocolHTTP: {},
 	}
+	m.mu.RLock()
+	for protocol := range m.servers {
+		protoSet[protocol] = struct{}{}
+	}
+	for protocol := range m.protocolMu {
+		protoSet[protocol] = struct{}{}
+	}
+	m.mu.RUnlock()
+
+	logger.Info("FileServer", "-", "正在停止所有文件服务器 (检查 %d 个协议)", len(protoSet))
+
+	var (
+		wg    sync.WaitGroup
+		errMu sync.Mutex
+		errs  []error
+	)
+	for protocol := range protoSet {
+		wg.Add(1)
+		go func(proto Protocol) {
+			defer wg.Done()
+			protoLock := m.getProtocolLock(proto)
+			protoLock.Lock()
+			defer protoLock.Unlock()
+
+			m.mu.RLock()
+			server := m.servers[proto]
+			m.mu.RUnlock()
+			if server == nil || !server.IsRunning() {
+				return
+			}
+
+			logger.Verbose("FileServer", "-", "正在停止 %s 服务器...", proto)
+			if err := server.Stop(); err != nil {
+				errMu.Lock()
+				errs = append(errs, fmt.Errorf("停止 %s 服务器失败: %w", proto, err))
+				errMu.Unlock()
+				logger.Error("FileServer", "-", "停止 %s 服务器失败: %v", proto, err)
+				return
+			}
+			logger.Info("FileServer", "-", "%s 服务器已停止", proto)
+			m.emitLog(LogEvent{
+				Level:    LogLevelInfo,
+				Protocol: proto,
+				Action:   ActionDisconnect,
+				Message:  fmt.Sprintf("%s 服务器已停止", proto),
+			})
+		}(protocol)
+	}
+	wg.Wait()
 	return errors.Join(errs...)
 }
 

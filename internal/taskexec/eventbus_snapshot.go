@@ -1,24 +1,44 @@
 package taskexec
 
-import "sync"
+import (
+	"sort"
+	"sync"
+	"time"
+)
+
+const (
+	defaultSnapshotTerminalTTL   = 15 * time.Minute
+	defaultMaxTerminalSnapshots  = 64
+	defaultMaxPendingDeltaOps    = 512
+)
 
 // SnapshotHub 快照中心 - 维护最新快照供前端查询
 type SnapshotHub struct {
-	snapshots      map[string]*ExecutionSnapshot
-	revisions      map[string]uint64
-	pendingOps     map[string][]SnapshotDeltaOp
-	pendingBaseSeq map[string]uint64
-	unsubscribe    func()
-	mu             sync.RWMutex
+	snapshots            map[string]*ExecutionSnapshot
+	revisions            map[string]uint64
+	pendingOps           map[string][]SnapshotDeltaOp
+	pendingBaseSeq       map[string]uint64
+	forceFullSync        map[string]bool
+	terminalAt           map[string]time.Time
+	terminalTTL          time.Duration
+	maxTerminalSnapshots int
+	maxPendingOps        int
+	unsubscribe          func()
+	mu                   sync.RWMutex
 }
 
 // NewSnapshotHub 创建快照中心
 func NewSnapshotHub(eventBus *EventBus) *SnapshotHub {
 	hub := &SnapshotHub{
-		snapshots:      make(map[string]*ExecutionSnapshot),
-		revisions:      make(map[string]uint64),
-		pendingOps:     make(map[string][]SnapshotDeltaOp),
-		pendingBaseSeq: make(map[string]uint64),
+		snapshots:            make(map[string]*ExecutionSnapshot),
+		revisions:            make(map[string]uint64),
+		pendingOps:           make(map[string][]SnapshotDeltaOp),
+		pendingBaseSeq:       make(map[string]uint64),
+		forceFullSync:        make(map[string]bool),
+		terminalAt:           make(map[string]time.Time),
+		terminalTTL:          defaultSnapshotTerminalTTL,
+		maxTerminalSnapshots: defaultMaxTerminalSnapshots,
+		maxPendingOps:        defaultMaxPendingDeltaOps,
 	}
 	if eventBus != nil {
 		hub.unsubscribe = eventBus.Subscribe(func(event *TaskEvent) {
@@ -28,7 +48,34 @@ func NewSnapshotHub(eventBus *EventBus) *SnapshotHub {
 	return hub
 }
 
+// SetEvictionPolicy 配置终态快照的保留 TTL 与最大缓存数量（主要用于测试与运行期调优）。
+func (h *SnapshotHub) SetEvictionPolicy(ttl time.Duration, maxTerminal int) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ttl > 0 {
+		h.terminalTTL = ttl
+	}
+	if maxTerminal > 0 {
+		h.maxTerminalSnapshots = maxTerminal
+	}
+}
+
+// SetMaxPendingOps 配置单个 run 的未消费增量操作队列上限（超限后转全量同步）。
+func (h *SnapshotHub) SetMaxPendingOps(limit int) {
+	if h == nil || limit <= 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.maxPendingOps = limit
+}
+
 // Update 更新快照
+// L-14 修复：保证重建快照后的 LastRunSeq 严格单调递增，避免 refreshSnapshot 用落后的 DB 值覆盖内存序号
+// 导致前端 applySnapshotDelta 因 delta.seq <= currentSeq 静默丢弃终态全量快照。
 func (h *SnapshotHub) Update(runID string, snapshot *ExecutionSnapshot) {
 	if snapshot == nil {
 		return
@@ -37,8 +84,17 @@ func (h *SnapshotHub) Update(runID string, snapshot *ExecutionSnapshot) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	cloned := snapshot.Clone()
+	if existing, ok := h.snapshots[runID]; ok && existing != nil {
+		if cloned.LastRunSeq <= existing.LastRunSeq {
+			cloned.LastRunSeq = existing.LastRunSeq + 1
+		}
+	} else if cloned.LastRunSeq == 0 {
+		cloned.LastRunSeq = 1
+	}
 	h.bumpRevisionLocked(runID, cloned)
 	h.resetDeltaQueueLocked(runID)
+	h.forceFullSync[runID] = true
+	h.trackTerminalStateLocked(runID, cloned.Status, time.Now())
 	snapshot.Revision = cloned.Revision
 	snapshot.UpdatedAt = cloned.UpdatedAt
 	snapshot.LastRunSeq = cloned.LastRunSeq
@@ -81,10 +137,11 @@ func (h *SnapshotHub) BuildDelta(runID string) (*SnapshotDelta, bool) {
 		}
 	}
 
-	// 终态变更或无 ops 时返回全量快照
-	if len(ops) == 0 || hasTerminalChange {
+	// 终态变更、队列溢出强制全量或无 ops 时返回全量快照
+	if len(ops) == 0 || hasTerminalChange || h.forceFullSync[runID] {
 		h.pendingOps[runID] = nil
 		delete(h.pendingBaseSeq, runID)
+		delete(h.forceFullSync, runID)
 		return &SnapshotDelta{
 			RunID:     runID,
 			BaseSeq:   0,
@@ -135,19 +192,103 @@ func (h *SnapshotHub) ListRunning() []*ExecutionSnapshot {
 	return result
 }
 
-// Cleanup 清理已完成的快照
+// RemoveRun 主动移除指定 run 的全部内存快照状态（用于历史记录删除联动）。
+func (h *SnapshotHub) RemoveRun(runID string) {
+	if h == nil || runID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.deleteRunLocked(runID)
+}
+
+func (h *SnapshotHub) deleteRunLocked(runID string) {
+	delete(h.snapshots, runID)
+	delete(h.revisions, runID)
+	delete(h.pendingOps, runID)
+	delete(h.pendingBaseSeq, runID)
+	delete(h.forceFullSync, runID)
+	delete(h.terminalAt, runID)
+}
+
+func (h *SnapshotHub) trackTerminalStateLocked(runID, status string, now time.Time) {
+	if RunStatus(status).IsTerminal() {
+		if _, exists := h.terminalAt[runID]; !exists {
+			h.terminalAt[runID] = now
+		}
+		return
+	}
+	delete(h.terminalAt, runID)
+}
+
+// Cleanup 清理全部已完成的快照
 func (h *SnapshotHub) Cleanup() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	for id, snapshot := range h.snapshots {
-		if RunStatus(snapshot.Status).IsTerminal() {
-			delete(h.snapshots, id)
-			delete(h.revisions, id)
-			delete(h.pendingOps, id)
-			delete(h.pendingBaseSeq, id)
+		if snapshot == nil || RunStatus(snapshot.Status).IsTerminal() {
+			h.deleteRunLocked(id)
 		}
 	}
+}
+
+// EvictExpired 按 TTL 与最大终态缓存数淘汰过期/超量的终态快照（L-11 修复），
+// 保留近期终态快照供前端刚结束任务时刷新详情页，同时杜绝长跑内存无限增长。
+func (h *SnapshotHub) EvictExpired(now time.Time) int {
+	if h == nil {
+		return 0
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	evicted := 0
+	type terminalEntry struct {
+		runID string
+		at    time.Time
+	}
+	remaining := make([]terminalEntry, 0, len(h.terminalAt))
+
+	for id, snap := range h.snapshots {
+		if snap == nil || !RunStatus(snap.Status).IsTerminal() {
+			delete(h.terminalAt, id)
+			continue
+		}
+		t, ok := h.terminalAt[id]
+		if !ok {
+			if snap.FinishedAt != nil && !snap.FinishedAt.IsZero() {
+				t = *snap.FinishedAt
+			} else {
+				t = snap.UpdatedAt
+			}
+			h.terminalAt[id] = t
+		}
+		if h.terminalTTL > 0 && now.Sub(t) >= h.terminalTTL {
+			h.deleteRunLocked(id)
+			evicted++
+			continue
+		}
+		remaining = append(remaining, terminalEntry{runID: id, at: t})
+	}
+
+	if h.maxTerminalSnapshots > 0 && len(remaining) > h.maxTerminalSnapshots {
+		sort.Slice(remaining, func(i, j int) bool {
+			if remaining[i].at.Equal(remaining[j].at) {
+				return remaining[i].runID < remaining[j].runID
+			}
+			return remaining[i].at.Before(remaining[j].at)
+		})
+		excess := len(remaining) - h.maxTerminalSnapshots
+		for i := 0; i < excess; i++ {
+			h.deleteRunLocked(remaining[i].runID)
+			evicted++
+		}
+	}
+	return evicted
 }
 
 func (h *SnapshotHub) EnsureRun(run *TaskRun) bool {
@@ -162,6 +303,7 @@ func (h *SnapshotHub) EnsureRun(run *TaskRun) bool {
 	if !ok || snapshot == nil {
 		snapshot = NewExecutionSnapshotFromRun(run)
 		h.touchSnapshotLocked(run.ID, snapshot)
+		h.trackTerminalStateLocked(run.ID, snapshot.Status, time.Now())
 		h.snapshots[run.ID] = snapshot
 		return true
 	}
@@ -176,6 +318,7 @@ func (h *SnapshotHub) EnsureRun(run *TaskRun) bool {
 	if changed {
 		baseSeq := snapshot.LastRunSeq
 		h.touchSnapshotLocked(run.ID, snapshot)
+		h.trackTerminalStateLocked(run.ID, snapshot.Status, time.Now())
 		op := SnapshotDeltaOp{Type: SnapshotDeltaOpRunPatch}
 		if prevStatus != snapshot.Status {
 			op.Status = cloneStringPtr(snapshot.Status)
@@ -322,6 +465,7 @@ func (h *SnapshotHub) ApplyRunPatchStatus(runID string, patch *RunPatch) (bool, 
 	if changed {
 		baseSeq := snapshot.LastRunSeq
 		h.touchSnapshotLocked(runID, snapshot)
+		h.trackTerminalStateLocked(runID, snapshot.Status, time.Now())
 		h.enqueueDeltaOpLocked(runID, baseSeq, op)
 	}
 	return true, changed

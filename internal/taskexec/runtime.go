@@ -107,8 +107,35 @@ func (c *defaultRuntimeContext) UpdateUnit(unitID string, patch *UnitPatch) erro
 }
 
 // Emit 发射事件
+// L-13 修复：关键生命周期/阶段边界与错误事件前先排空异步缓冲（保证顺序不抢跑），再走 EmitSync；
+// 高频进度/命令日志事件在事件总线已启动时走异步 Emit（dispatchLoop 共享 syncSem 保障串行有序）。
 func (c *defaultRuntimeContext) Emit(event *TaskEvent) {
-	c.eventBus.EmitSync(event)
+	if event == nil || c.eventBus == nil {
+		return
+	}
+	if isCriticalLifecycleEvent(event.Type) || !c.eventBus.IsStarted() {
+		if event.Type == EventTypeRunFinished || event.Type == EventTypeRunAborted {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = c.eventBus.Flush(flushCtx)
+			cancel()
+		}
+		if err := c.eventBus.EmitSync(event); err != nil {
+			logger.Warn("TaskExec", c.runID, "同步发射关键事件失败: type=%s, err=%v", event.Type, err)
+		}
+		return
+	}
+	c.eventBus.Emit(event)
+}
+
+func isCriticalLifecycleEvent(eventType EventType) bool {
+	switch eventType {
+	case EventTypeRunStarted, EventTypeRunFinished, EventTypeRunAborted,
+		EventTypeStageStarted, EventTypeStageFinished, EventTypeStageSkipped,
+		EventTypeError:
+		return true
+	default:
+		return false
+	}
 }
 
 // Logger 获取日志记录器
@@ -136,16 +163,23 @@ func (c *defaultRuntimeContext) GetDeviceLogPaths(targetKey string) report.Devic
 
 // RuntimeManager 运行时管理器
 type RuntimeManager struct {
-	repo          Repository
-	eventBus      *EventBus
-	snapshotHub   *SnapshotHub
-	executorReg   *ExecutorRegistry
-	loggerFactory LoggerFactory
+	repo           Repository
+	eventBus       *EventBus
+	snapshotHub    *SnapshotHub
+	eventProjector *AsyncTaskEventProjector
+	executorReg    *ExecutorRegistry
+	loggerFactory  LoggerFactory
 
 	runningRuns   map[string]*defaultRuntimeContext
 	logStores     map[string]*report.ExecutionLogStore
 	activeTargets map[string]map[string]struct{} // runID -> 内存活跃目标 device_ip 集合
 	mu            sync.RWMutex
+
+	// 周期性终态快照淘汰协程控制（L-11）
+	evictStopCh    chan struct{}
+	evictWg        sync.WaitGroup
+	evictStarted   bool
+	evictCloseOnce sync.Once
 
 	// C-003 修复：stopping 标志位，阻止在 Stop 期间注册新的 run
 	stopping bool
@@ -161,9 +195,11 @@ func NewRuntimeManager(repo Repository, eventBus *EventBus, snapshotHub *Snapsho
 		runningRuns:   make(map[string]*defaultRuntimeContext),
 		logStores:     make(map[string]*report.ExecutionLogStore),
 		activeTargets: make(map[string]map[string]struct{}),
+		evictStopCh:   make(chan struct{}),
 	}
 	if repo != nil && eventBus != nil {
-		eventBus.Subscribe(NewTaskEventRepositoryProjector(repo))
+		manager.eventProjector = NewAsyncTaskEventProjector(repo)
+		eventBus.Subscribe(manager.eventProjector.Handler())
 	}
 	if eventBus != nil {
 		GetGlobalSuspendManager().SetOnRegister(func(req *SuspendRequest) {
@@ -193,9 +229,37 @@ func (m *RuntimeManager) RegisterExecutor(executor StageExecutor) {
 	m.executorReg.Register(executor)
 }
 
-// Start 启动事件总线
+// Start 启动事件总线及后台终态快照清理循环
 func (m *RuntimeManager) Start() {
 	m.eventBus.Start()
+	if m.snapshotHub == nil {
+		return
+	}
+	// 在 m.mu 下统一守卫 evictStarted 与 m.stopping，彻底消除与 Stop() 中 evictWg.Wait() 的并发 Add/Wait 竞态
+	m.mu.Lock()
+	if m.stopping || m.evictStarted {
+		m.mu.Unlock()
+		return
+	}
+	m.evictStarted = true
+	m.evictWg.Add(1)
+	m.mu.Unlock()
+
+	go func() {
+		defer m.evictWg.Done()
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-m.evictStopCh:
+				return
+			case now := <-ticker.C:
+				if evicted := m.snapshotHub.EvictExpired(now); evicted > 0 {
+					logger.Debug("TaskExec", "-", "后台清理过期终态快照: count=%d", evicted)
+				}
+			}
+		}
+	}()
 }
 
 // GetEventBus 获取事件总线（用于事件桥接）
@@ -257,7 +321,37 @@ func (m *RuntimeManager) Stop() {
 		m.finalizeRunResources(runID, nil)
 	}
 
+	// 停止后台快照清理协程（sync.Once 保证并发重复调用 Stop() 绝不触发 close of closed channel panic）
+	m.evictCloseOnce.Do(func() {
+		close(m.evictStopCh)
+	})
+	m.evictWg.Wait()
+
 	m.eventBus.Stop()
+	if m.eventProjector != nil {
+		m.eventProjector.Close()
+	}
+}
+
+func (m *RuntimeManager) flushEventPipeline(timeout time.Duration) {
+	if m == nil {
+		return
+	}
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if m.eventBus != nil {
+		if err := m.eventBus.Flush(ctx); err != nil {
+			logger.Warn("TaskExec", "-", "排空事件总线异步队列超时或失败: %v", err)
+		}
+	}
+	if m.eventProjector != nil {
+		if err := m.eventProjector.Flush(ctx); err != nil {
+			logger.Warn("TaskExec", "-", "刷盘异步事件队列超时或失败: %v", err)
+		}
+	}
 }
 
 // CreateRun 创建新的运行实例
@@ -297,6 +391,7 @@ func (m *RuntimeManager) CreateRun(definitionID, name, runKind string, metadata 
 	}
 	if m.snapshotHub != nil {
 		m.snapshotHub.EnsureRun(run)
+		m.snapshotHub.EvictExpired(time.Now())
 	}
 
 	return run, nil
@@ -442,13 +537,16 @@ func (m *RuntimeManager) finalizeRunResources(runID string, fallbackCtx *default
 		runtimeCtx.cancel()
 	}
 
-	if store == nil {
-		return
+	if store != nil {
+		m.persistFinalSnapshotLogs(runID, store)
+		logger.Debug("TaskExec", runID, "关闭运行日志存储")
+		store.Close()
 	}
 
-	m.persistFinalSnapshotLogs(runID, store)
-	logger.Debug("TaskExec", runID, "关闭运行日志存储")
-	store.Close()
+	// L-11 修复：收尾时顺带按 TTL/上限淘汰历史过期终态快照（不删除刚结束的当前 run，供前端立即查看终态结果页）
+	if m.snapshotHub != nil {
+		m.snapshotHub.EvictExpired(time.Now())
+	}
 }
 
 // generateAndPersistReport 生成执行报告并创建 artifact 记录

@@ -2,11 +2,18 @@ package taskexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
+
+// ErrEntityNotFound 表示待更新的 Run/Stage/Unit 记录在数据库中不存在（RowsAffected == 0）。
+var ErrEntityNotFound = fmt.Errorf("taskexec entity not found: %w", gorm.ErrRecordNotFound)
+
+// ErrCannotDeleteActiveRun 表示尝试删除仍处于 pending/running 状态的活跃运行记录。
+var ErrCannotDeleteActiveRun = errors.New("cannot delete active task run")
 
 // Repository 运行时仓库接口
 type Repository interface {
@@ -87,6 +94,9 @@ func (r *GormRepository) GetRun(ctx context.Context, runID string) (*TaskRun, er
 
 // UpdateRun 更新Run
 func (r *GormRepository) UpdateRun(ctx context.Context, runID string, patch *RunPatch) error {
+	if patch == nil {
+		return nil
+	}
 	updates := make(map[string]interface{})
 	// 运行指标：必须显式映射到字段字典，否则 GORM 会静默忽略（方案 §10.2 闭环要求）
 	if patch.MetricsJSON != nil {
@@ -115,7 +125,14 @@ func (r *GormRepository) UpdateRun(ctx context.Context, runID string, patch *Run
 		return nil
 	}
 
-	return r.db.WithContext(ctx).Model(&TaskRun{}).Where("id = ?", runID).Updates(updates).Error
+	res := r.db.WithContext(ctx).Model(&TaskRun{}).Where("id = ?", runID).Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("update run %s: %w", runID, ErrEntityNotFound)
+	}
+	return nil
 }
 
 // ListRuns 列出Runs
@@ -188,6 +205,9 @@ func (r *GormRepository) GetStage(ctx context.Context, stageID string) (*TaskRun
 
 // UpdateStage 更新Stage
 func (r *GormRepository) UpdateStage(ctx context.Context, stageID string, patch *StagePatch) error {
+	if patch == nil {
+		return nil
+	}
 	updates := make(map[string]interface{})
 	if patch.Status != nil {
 		updates["status"] = *patch.Status
@@ -221,7 +241,14 @@ func (r *GormRepository) UpdateStage(ctx context.Context, stageID string, patch 
 		return nil
 	}
 
-	return r.db.WithContext(ctx).Model(&TaskRunStage{}).Where("id = ?", stageID).Updates(updates).Error
+	res := r.db.WithContext(ctx).Model(&TaskRunStage{}).Where("id = ?", stageID).Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("update stage %s: %w", stageID, ErrEntityNotFound)
+	}
+	return nil
 }
 
 // GetStagesByRun 获取Run的所有Stages
@@ -249,6 +276,9 @@ func (r *GormRepository) GetUnit(ctx context.Context, unitID string) (*TaskRunUn
 
 // UpdateUnit 更新Unit
 func (r *GormRepository) UpdateUnit(ctx context.Context, unitID string, patch *UnitPatch) error {
+	if patch == nil {
+		return nil
+	}
 	updates := make(map[string]interface{})
 	if patch.Status != nil {
 		updates["status"] = *patch.Status
@@ -282,7 +312,14 @@ func (r *GormRepository) UpdateUnit(ctx context.Context, unitID string, patch *U
 		return nil
 	}
 
-	return r.db.WithContext(ctx).Model(&TaskRunUnit{}).Where("id = ?", unitID).Updates(updates).Error
+	res := r.db.WithContext(ctx).Model(&TaskRunUnit{}).Where("id = ?", unitID).Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("update unit %s: %w", unitID, ErrEntityNotFound)
+	}
+	return nil
 }
 
 // GetUnitsByStage 获取Stage的所有Units
@@ -347,9 +384,20 @@ func (r *GormRepository) GetArtifactsByUnit(ctx context.Context, unitID string) 
 
 // ==================== Delete Operations ====================
 
-// DeleteRun 删除运行记录（含级联删除所有关联数据）
+// DeleteRun 删除运行记录（含级联删除所有关联数据；L-06 修复：事务内原子防删活跃运行）
 func (r *GormRepository) DeleteRun(ctx context.Context, runID string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing TaskRun
+		if err := tx.Select("id", "status").Where("id = ?", runID).First(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return fmt.Errorf("校验运行记录状态失败: %w", err)
+		}
+		if IsActiveRunStatus(existing.Status) {
+			return fmt.Errorf("run %s status=%s: %w", runID, existing.Status, ErrCannotDeleteActiveRun)
+		}
+
 		// 0. 删除拓扑构建产物（候选/决策轨迹/事实快照）
 		if err := tx.Where("task_run_id = ?", runID).Delete(&TopologyEdgeCandidate{}).Error; err != nil {
 			return fmt.Errorf("删除拓扑候选失败: %w", err)
@@ -437,24 +485,66 @@ func (r *GormRepository) DeleteRun(ctx context.Context, runID string) error {
 	})
 }
 
-// DeleteAllRuns 删除所有运行记录
-func (r *GormRepository) DeleteAllRuns(ctx context.Context) error {
-	var runIDs []string
-	if err := r.db.WithContext(ctx).Model(&TaskRun{}).Pluck("id", &runIDs).Error; err != nil {
-		return fmt.Errorf("获取运行记录列表失败: %w", err)
+// deleteRunsByIDsInTx 在单事务内原子校验并级联删除指定 runIDs 列表（分批规避 SQLite 999 变量上限）。
+func deleteRunsByIDsInTx(tx *gorm.DB, runIDs []string) error {
+	if len(runIDs) == 0 {
+		return nil
 	}
-
-	for _, runID := range runIDs {
-		if err := r.DeleteRun(ctx, runID); err != nil {
-			return fmt.Errorf("删除运行记录 %s 失败: %w", runID, err)
+	const batchSize = 500
+	tables := []interface{}{
+		&TopologyEdgeCandidate{},
+		&TopologyDecisionTrace{},
+		&TopologyFactSnapshot{},
+		&TaskTopologyEdge{},
+		&TaskParsedAggregateMember{},
+		&TaskParsedAggregateGroup{},
+		&TaskParsedARPEntry{},
+		&TaskParsedFDBEntry{},
+		&TaskParsedLLDPNeighbor{},
+		&TaskParsedInterface{},
+		&TaskRawOutput{},
+		&TaskRunDevice{},
+		&TaskArtifact{},
+		&TaskRunEvent{},
+		&TaskRunUnit{},
+		&TaskRunStage{},
+	}
+	for start := 0; start < len(runIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(runIDs) {
+			end = len(runIDs)
+		}
+		chunk := runIDs[start:end]
+		for _, table := range tables {
+			if err := tx.Where("task_run_id IN ?", chunk).Delete(table).Error; err != nil {
+				return fmt.Errorf("级联删除表 %T 失败: %w", table, err)
+			}
+		}
+		if err := tx.Where("id IN ?", chunk).Delete(&TaskRun{}).Error; err != nil {
+			return fmt.Errorf("删除运行主记录失败: %w", err)
 		}
 	}
 	return nil
 }
 
-// DeleteAllRunsBatch 批量删除所有运行记录（单事务，性能优化版本）
+// DeleteAllRuns 删除所有运行记录（单事务原子校验无活跃运行后删除）
+func (r *GormRepository) DeleteAllRuns(ctx context.Context) error {
+	return r.DeleteAllRunsBatch(ctx)
+}
+
+// DeleteAllRunsBatch 批量删除所有运行记录（单事务，性能优化版本；L-06 修复：事务内原子检查活跃运行）
 func (r *GormRepository) DeleteAllRunsBatch(ctx context.Context) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var activeCount int64
+		if err := tx.Model(&TaskRun{}).
+			Where("status IN ?", []string{string(RunStatusPending), string(RunStatusRunning)}).
+			Count(&activeCount).Error; err != nil {
+			return fmt.Errorf("检查活跃运行记录失败: %w", err)
+		}
+		if activeCount > 0 {
+			return fmt.Errorf("found %d active runs: %w", activeCount, ErrCannotDeleteActiveRun)
+		}
+
 		// 批量删除所有关联表（按依赖顺序）
 		tables := []interface{}{
 			&TopologyEdgeCandidate{},
@@ -486,34 +576,46 @@ func (r *GormRepository) DeleteAllRunsBatch(ctx context.Context) error {
 	})
 }
 
-// DeleteRunsByKind 按类型删除运行记录
+// DeleteRunsByKind 按类型删除运行记录（L-06 修复：单事务内原子校验该类型无活跃运行，避免部分删除）
 func (r *GormRepository) DeleteRunsByKind(ctx context.Context, runKind string) error {
-	var runIDs []string
-	if err := r.db.WithContext(ctx).Model(&TaskRun{}).Where("run_kind = ?", runKind).Pluck("id", &runIDs).Error; err != nil {
-		return fmt.Errorf("获取运行记录列表失败: %w", err)
-	}
-
-	for _, runID := range runIDs {
-		if err := r.DeleteRun(ctx, runID); err != nil {
-			return fmt.Errorf("删除运行记录 %s 失败: %w", runID, err)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var activeCount int64
+		if err := tx.Model(&TaskRun{}).
+			Where("run_kind = ? AND status IN ?", runKind, []string{string(RunStatusPending), string(RunStatusRunning)}).
+			Count(&activeCount).Error; err != nil {
+			return fmt.Errorf("检查运行类型 %s 活跃状态失败: %w", runKind, err)
 		}
-	}
-	return nil
+		if activeCount > 0 {
+			return fmt.Errorf("run_kind=%s has %d active runs: %w", runKind, activeCount, ErrCannotDeleteActiveRun)
+		}
+
+		var runIDs []string
+		if err := tx.Model(&TaskRun{}).Where("run_kind = ?", runKind).Pluck("id", &runIDs).Error; err != nil {
+			return fmt.Errorf("获取运行记录列表失败: %w", err)
+		}
+		return deleteRunsByIDsInTx(tx, runIDs)
+	})
 }
 
-// DeleteRunsByTaskGroup 按任务组删除运行记录
+// DeleteRunsByTaskGroup 按任务组删除运行记录（L-06 修复：单事务内原子校验该任务组无活跃运行，避免部分删除）
 func (r *GormRepository) DeleteRunsByTaskGroup(ctx context.Context, taskGroupID uint) error {
-	var runIDs []string
-	if err := r.db.WithContext(ctx).Model(&TaskRun{}).Where("task_group_id = ?", taskGroupID).Pluck("id", &runIDs).Error; err != nil {
-		return fmt.Errorf("获取运行记录列表失败: %w", err)
-	}
-
-	for _, runID := range runIDs {
-		if err := r.DeleteRun(ctx, runID); err != nil {
-			return fmt.Errorf("删除运行记录 %s 失败: %w", runID, err)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var activeCount int64
+		if err := tx.Model(&TaskRun{}).
+			Where("task_group_id = ? AND status IN ?", taskGroupID, []string{string(RunStatusPending), string(RunStatusRunning)}).
+			Count(&activeCount).Error; err != nil {
+			return fmt.Errorf("检查任务组 %d 活跃状态失败: %w", taskGroupID, err)
 		}
-	}
-	return nil
+		if activeCount > 0 {
+			return fmt.Errorf("task_group_id=%d has %d active runs: %w", taskGroupID, activeCount, ErrCannotDeleteActiveRun)
+		}
+
+		var runIDs []string
+		if err := tx.Model(&TaskRun{}).Where("task_group_id = ?", taskGroupID).Pluck("id", &runIDs).Error; err != nil {
+			return fmt.Errorf("获取运行记录列表失败: %w", err)
+		}
+		return deleteRunsByIDsInTx(tx, runIDs)
+	})
 }
 
 // AutoMigrate 自动迁移数据库表

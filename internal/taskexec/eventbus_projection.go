@@ -80,6 +80,21 @@ func (h *SnapshotHub) enqueueDeltaOpLocked(runID string, baseSeq uint64, op Snap
 	if runID == "" {
 		return
 	}
+	// L-14 修复：若已进入强制全量同步模式，停止继续累积无用 delta
+	if h.forceFullSync[runID] {
+		return
+	}
+	limit := h.maxPendingOps
+	if limit <= 0 {
+		limit = defaultMaxPendingDeltaOps
+	}
+	// 队列达到上限时绝不截断队头（避免造成增量断层），而是清空队列并在下次 BuildDelta 时下发全量快照
+	if len(h.pendingOps[runID]) >= limit {
+		h.pendingOps[runID] = nil
+		delete(h.pendingBaseSeq, runID)
+		h.forceFullSync[runID] = true
+		return
+	}
 	if len(h.pendingOps[runID]) == 0 {
 		h.pendingBaseSeq[runID] = baseSeq
 	}

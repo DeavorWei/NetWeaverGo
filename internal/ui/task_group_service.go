@@ -15,6 +15,12 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
+// TaskScheduleManager 定义任务组生命周期与调度器协同的最小接口（L-10）。
+type TaskScheduleManager interface {
+	RemoveSchedule(taskGroupID uint) error
+	AddSchedule(taskGroupID uint) error
+}
+
 // TaskGroupService 任务模板服务
 // 仅负责任务模板的 CRUD、详情聚合与按 taskGroupID 发起执行。
 type TaskGroupService struct {
@@ -22,6 +28,7 @@ type TaskGroupService struct {
 	repo          repository.DeviceRepository
 	taskexec      *taskexec.TaskExecutionService
 	launchService *taskexec.TaskLaunchService
+	scheduler     TaskScheduleManager
 }
 
 // NewTaskGroupService 创建任务组服务实例
@@ -51,6 +58,11 @@ func (s *TaskGroupService) SetTaskExecutionService(service *taskexec.TaskExecuti
 	if service != nil {
 		s.launchService = taskexec.NewTaskLaunchService(service)
 	}
+}
+
+// SetScheduler 注入任务调度器，确保删除任务组时同步注销定时调度（L-10）。
+func (s *TaskGroupService) SetScheduler(scheduler TaskScheduleManager) {
+	s.scheduler = scheduler
 }
 
 // ServiceStartup Wails 服务启动生命周期钩子
@@ -180,12 +192,32 @@ func (s *TaskGroupService) UpdateTaskGroup(id uint, group models.TaskGroup) (*mo
 	return config.UpdateTaskGroup(id, group)
 }
 
-// DeleteTaskGroup 删除任务组
+// DeleteTaskGroup 删除任务组（L-10 修复：删除前同步注销调度器中的定时任务）
 func (s *TaskGroupService) DeleteTaskGroup(id uint) error {
 	if !s.canEditTaskGroup(id) {
 		return fmt.Errorf("任务存在活跃运行，当前不可删除")
 	}
-	return config.DeleteTaskGroup(id)
+
+	var wasScheduled bool
+	if existing, err := config.GetTaskGroup(id); err == nil && existing != nil {
+		wasScheduled = existing.ScheduleEnabled
+	}
+
+	if s.scheduler != nil {
+		if err := s.scheduler.RemoveSchedule(id); err != nil {
+			logger.Warn("TaskGroupService", "-", "删除任务组前注销调度失败: ID=%d, err=%v", id, err)
+		}
+	}
+
+	if err := config.DeleteTaskGroup(id); err != nil {
+		if wasScheduled && s.scheduler != nil {
+			if restoreErr := s.scheduler.AddSchedule(id); restoreErr != nil {
+				logger.Warn("TaskGroupService", "-", "删除任务组失败后恢复调度失败: ID=%d, err=%v", id, restoreErr)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // StartTaskGroup 按 taskGroupID 启动任务，返回 runID

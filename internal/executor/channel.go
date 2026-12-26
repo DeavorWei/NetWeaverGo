@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/connutil"
-	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/matcher"
 )
 
@@ -47,7 +46,11 @@ type CLIChannelConfig struct {
 //   - Any timeout, cancellation, transport failure, or unrecovered abort marks
 //     the channel tainted and blocks all subsequent sends.
 type CLIChannel struct {
-	mu sync.Mutex
+	// L-07 修复：拆分双锁，严守唯一锁序 execMu -> stateMu：
+	// - execMu 仅序列化 Open / SendCommand / SendInteractive 的半双工命令流；
+	// - stateMu 仅保护短临界元数据与 Close()/MarkTainted()，确保等待人工确认期间 IsHealthy/CurrentView/Close 零阻塞。
+	execMu  sync.Mutex
+	stateMu sync.RWMutex
 
 	transport  *connutil.StreamTransport
 	matcher    *matcher.StreamMatcher
@@ -127,8 +130,8 @@ func (ch *CLIChannel) SetMatcher(m *matcher.StreamMatcher) {
 	if ch == nil || m == nil {
 		return
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.Lock()
+	defer ch.stateMu.Unlock()
 	ch.matcher = m
 	ch.recognizer.SetMatcher(m)
 }
@@ -138,8 +141,8 @@ func (ch *CLIChannel) SetRawBufferLimitBytes(limit int) {
 	if ch == nil || limit <= 0 {
 		return
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.Lock()
+	defer ch.stateMu.Unlock()
 	ch.rawBufferLimitBytes = limit
 }
 
@@ -148,8 +151,8 @@ func (ch *CLIChannel) SetMaxPaginationCount(limit int) {
 	if ch == nil || limit <= 0 {
 		return
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.Lock()
+	defer ch.stateMu.Unlock()
 	ch.maxPaginationCount = limit
 }
 
@@ -159,8 +162,8 @@ func (ch *CLIChannel) SetConfirmQuiescenceMs(ms int) {
 	if ch == nil {
 		return
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.Lock()
+	defer ch.stateMu.Unlock()
 	ch.confirmQuiescence = ms
 }
 
@@ -169,8 +172,8 @@ func (ch *CLIChannel) SetInitWakeupDelayMs(ms int) {
 	if ch == nil {
 		return
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.Lock()
+	defer ch.stateMu.Unlock()
 	ch.initWakeupDelay = ms
 }
 
@@ -179,8 +182,8 @@ func (ch *CLIChannel) IsOpened() bool {
 	if ch == nil {
 		return false
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.RLock()
+	defer ch.stateMu.RUnlock()
 	return ch.opened
 }
 
@@ -189,8 +192,8 @@ func (ch *CLIChannel) IsTainted() bool {
 	if ch == nil {
 		return true
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.RLock()
+	defer ch.stateMu.RUnlock()
 	return ch.tainted
 }
 
@@ -199,8 +202,8 @@ func (ch *CLIChannel) TaintReason() string {
 	if ch == nil {
 		return "nil_channel"
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.RLock()
+	defer ch.stateMu.RUnlock()
 	return ch.taintReason
 }
 
@@ -209,16 +212,7 @@ func (ch *CLIChannel) MarkTainted(reason string) {
 	if ch == nil {
 		return
 	}
-	ch.mu.Lock()
-	if !ch.tainted {
-		ch.tainted = true
-		ch.taintReason = strings.TrimSpace(reason)
-		if ch.taintReason == "" {
-			ch.taintReason = "unknown"
-		}
-		logger.Warn("CLIChannel", ch.logTarget(), "通道已标记为 tainted，拒绝后续命令下发: reason=%s", ch.taintReason)
-	}
-	ch.mu.Unlock()
+	ch.markTaintedLocked(reason)
 }
 
 // IsHealthy reports whether the channel is open, untainted, and backed by an open transport.
@@ -226,9 +220,12 @@ func (ch *CLIChannel) IsHealthy() bool {
 	if ch == nil {
 		return false
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
-	return ch.opened && !ch.tainted && ch.transport != nil && !ch.transport.IsClosed()
+	ch.stateMu.RLock()
+	opened := ch.opened
+	tainted := ch.tainted
+	tr := ch.transport
+	ch.stateMu.RUnlock()
+	return opened && !tainted && tr != nil && !tr.IsClosed()
 }
 
 // CurrentView returns the last resolved CLI view (cross-command session state).
@@ -236,8 +233,8 @@ func (ch *CLIChannel) CurrentView() matcher.View {
 	if ch == nil {
 		return matcher.ViewUnknown
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.RLock()
+	defer ch.stateMu.RUnlock()
 	if ch.currentView == "" {
 		return matcher.ViewUnknown
 	}
@@ -249,8 +246,8 @@ func (ch *CLIChannel) SetCurrentView(v matcher.View) {
 	if ch == nil || v == "" {
 		return
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.Lock()
+	defer ch.stateMu.Unlock()
 	ch.currentView = v
 }
 
@@ -259,8 +256,8 @@ func (ch *CLIChannel) PromptFingerprint() string {
 	if ch == nil {
 		return ""
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.RLock()
+	defer ch.stateMu.RUnlock()
 	return ch.recognizer.Fingerprint()
 }
 
@@ -269,23 +266,24 @@ func (ch *CLIChannel) LastPrompt() string {
 	if ch == nil {
 		return ""
 	}
-	ch.mu.Lock()
-	defer ch.mu.Unlock()
+	ch.stateMu.RLock()
+	defer ch.stateMu.RUnlock()
 	return ch.lastPrompt
 }
 
 // Close closes the underlying transport and marks the channel tainted.
+// 仅获取 stateMu（不与 SendCommand 的 execMu 争锁），可即时打断确认挂起中的会话。
 func (ch *CLIChannel) Close() error {
 	if ch == nil {
 		return nil
 	}
-	ch.mu.Lock()
+	ch.stateMu.Lock()
 	ch.tainted = true
 	if ch.taintReason == "" {
 		ch.taintReason = "closed"
 	}
 	tr := ch.transport
-	ch.mu.Unlock()
+	ch.stateMu.Unlock()
 	if tr != nil {
 		return tr.Close()
 	}
@@ -306,6 +304,8 @@ func (ch *CLIChannel) checkSendable() error {
 	if ch == nil {
 		return fmt.Errorf("%w: channel is nil", ErrSessionTainted)
 	}
+	ch.stateMu.Lock()
+	defer ch.stateMu.Unlock()
 	if !ch.opened {
 		return fmt.Errorf("%w: channel not opened", ErrSessionTainted)
 	}
@@ -318,6 +318,25 @@ func (ch *CLIChannel) checkSendable() error {
 		return ErrTransportClosed
 	}
 	return nil
+}
+
+func (ch *CLIChannel) matchPrompt(line string, allowHostChange bool) (bool, string) {
+	ch.stateMu.RLock()
+	defer ch.stateMu.RUnlock()
+	return ch.recognizer.Match(line, allowHostChange)
+}
+
+func (ch *CLIChannel) updatePromptState(matchedPrompt string, allowHostChange bool) matcher.View {
+	ch.stateMu.Lock()
+	defer ch.stateMu.Unlock()
+	if matchedPrompt != "" {
+		ch.lastPrompt = matchedPrompt
+		ch.currentView = matcher.ResolveView(ch.vendor, matchedPrompt)
+		if allowHostChange {
+			ch.recognizer.Calibrate(matchedPrompt)
+		}
+	}
+	return ch.currentView
 }
 
 func stopAndDrainTimer(t *time.Timer) {

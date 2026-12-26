@@ -95,16 +95,42 @@ func (c *defaultRuntimeContext) refreshSnapshot() {
 }
 
 // GetSnapshot 获取指定运行的快照
+// L-11 修复：内存缓存未命中（例如终态过期被淘汰或应用重启后查看历史 deep link）时，自动回源 DB 重建只读快照。
 func (m *RuntimeManager) GetSnapshot(runID string) (*ExecutionSnapshot, error) {
 	if m.snapshotHub == nil {
 		return nil, fmt.Errorf("snapshot hub not initialized")
 	}
 	snapshot, ok := m.snapshotHub.Get(runID)
-	if !ok || snapshot == nil {
+	if ok && snapshot != nil {
+		m.enrichSnapshotWithLogs(runID, snapshot)
+		return snapshot, nil
+	}
+	fallback, err := m.loadSnapshotFromRepo(runID)
+	if err != nil {
 		return nil, fmt.Errorf("snapshot not found: %s", runID)
 	}
-	m.enrichSnapshotWithLogs(runID, snapshot)
-	return snapshot, nil
+	m.enrichSnapshotWithLogs(runID, fallback)
+	return fallback, nil
+}
+
+func (m *RuntimeManager) loadSnapshotFromRepo(runID string) (*ExecutionSnapshot, error) {
+	if m.repo == nil || runID == "" {
+		return nil, fmt.Errorf("repository unavailable")
+	}
+	ctx := context.Background()
+	run, err := m.repo.GetRun(ctx, runID)
+	if err != nil || run == nil {
+		return nil, fmt.Errorf("run not found: %w", err)
+	}
+	// 仅对已进入终态的运行记录执行 DB 回源重建（用于缓存 TTL/LRU 淘汰后或重启后的历史详情查询）；
+	// 非终态运行若不在 SnapshotHub 内存中，保持返回 snapshot not found 契约。
+	if !RunStatus(run.Status).IsTerminal() {
+		return nil, fmt.Errorf("run %s is not terminal and absent from snapshot hub", runID)
+	}
+	stages, _ := m.repo.GetStagesByRun(ctx, runID)
+	units, _ := m.repo.GetUnitsByRun(ctx, runID)
+	events, _ := m.repo.GetEventsByRun(ctx, runID, 50)
+	return NewSnapshotBuilder().Build(run, stages, units, events), nil
 }
 
 // GetSnapshotDelta 获取指定运行的快照增量。
@@ -362,7 +388,9 @@ func (m *RuntimeManager) emitError(runID, stageID, unitID, message string) {
 	if unitID != "" {
 		event.WithUnit(unitID)
 	}
-	m.eventBus.EmitSync(event)
+	if err := m.eventBus.EmitSync(event); err != nil {
+		logger.Warn("TaskExec", runID, "发射错误事件失败: %v", err)
+	}
 }
 
 func (m *RuntimeManager) projectCancellationToStages(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stages []TaskRunStage) {
@@ -495,30 +523,28 @@ func (m *RuntimeManager) emitTerminalSnapshot(runtimeCtx *defaultRuntimeContext,
 		return
 	}
 
-	// 刷新快照以确保包含最新状态
+	// L-13 修复：重建终态快照前先排空事件总线异步缓冲并刷盘事件投影器，确保所有事件完整落库且不乱序
+	m.flushEventPipeline(3 * time.Second)
+
+	// 刷新快照以确保包含最新状态（Update 会设置 forceFullSync=true 并保证 LastRunSeq 单调递增）
 	runtimeCtx.refreshSnapshot()
 
-	// 构建并发送全量快照增量
-	delta, ok := m.snapshotHub.BuildDelta(runtimeCtx.runID)
-	if !ok || delta == nil {
-		logger.Warn("TaskExec", runtimeCtx.runID, "终态时构建快照增量失败")
+	// L-14 修复：此处使用只读 Get 获取全量快照，绝不提前调用 BuildDelta 清掉 forceFullSync[runID]，
+	// 保留 forceFullSync 供紧随其后的 EventBridge.handleEvent -> BuildDelta 向前端完整下发终态快照。
+	snapshot, exists := m.snapshotHub.Get(runtimeCtx.runID)
+	if !exists || snapshot == nil {
+		logger.Warn("TaskExec", runtimeCtx.runID, "终态时获取全量快照失败")
 		return
-	}
-
-	// 确保 Snapshot 字段存在
-	if delta.Snapshot == nil {
-		snapshot, exists := m.snapshotHub.Get(runtimeCtx.runID)
-		if exists && snapshot != nil {
-			delta.Snapshot = snapshot.Clone()
-		}
 	}
 
 	// 发送包含全量快照的事件
 	event := NewTaskEvent(runtimeCtx.runID, EventTypeRunProgress, fmt.Sprintf("任务终态快照: %s", finalStatus)).
 		WithLevel(EventLevelInfo).
-		WithPayload("snapshot", delta.Snapshot).
+		WithPayload("snapshot", snapshot).
 		WithPayload("terminal", true)
-	m.eventBus.EmitSync(event)
+	if err := m.eventBus.EmitSync(event); err != nil {
+		logger.Warn("TaskExec", runtimeCtx.runID, "发送终态全量快照超时或失败: status=%s, err=%v", finalStatus, err)
+	}
 
 	logger.Verbose("TaskExec", runtimeCtx.runID, "已发送终态全量快照: status=%s", finalStatus)
 }
