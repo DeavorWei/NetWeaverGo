@@ -304,6 +304,17 @@ func (m *RuntimeManager) CreateRun(definitionID, name, runKind string, metadata 
 
 // Execute 执行计划
 func (m *RuntimeManager) Execute(ctx context.Context, plan *ExecutionPlan, def *TaskDefinition, metadata *RunMetadata) (*TaskRun, error) {
+	if plan == nil {
+		return nil, fmt.Errorf("execution plan is nil")
+	}
+	// L-05 修复：先检查 stopping 标志，避免停机期间在 DB 创建僵尸 pending Run
+	m.mu.RLock()
+	isStopping := m.stopping
+	m.mu.RUnlock()
+	if isStopping {
+		return nil, fmt.Errorf("runtime manager is stopping, cannot execute new run")
+	}
+
 	definitionID := ""
 	if def != nil {
 		definitionID = def.ID
@@ -327,49 +338,66 @@ func (m *RuntimeManager) Execute(ctx context.Context, plan *ExecutionPlan, def *
 	}
 
 	enableRawLog := extractEnableRawLog(def)
-	if store, err := report.NewExecutionLogStore(run.Name, time.Now()); err != nil {
-		logger.Error("TaskExec", run.ID, "创建执行日志存储失败: %v", err)
+	var store *report.ExecutionLogStore
+	if createdStore, storeErr := report.NewExecutionLogStore(run.Name, time.Now()); storeErr != nil {
+		logger.Error("TaskExec", run.ID, "创建执行日志存储失败: %v", storeErr)
+		if m.loggerFactory != nil {
+			runtimeCtx.logger = NewDefaultRuntimeLogger(m.loggerFactory)
+		}
 	} else {
+		store = createdStore
 		runtimeCtx.logStore = store
 		factory := NewDefaultLoggerFactory(config.GetPathManager().GetStorageRoot(), store, enableRawLog)
 		runtimeCtx.logger = NewDefaultRuntimeLogger(factory)
 		logger.Debug("TaskExec", run.ID, "执行日志存储已创建: raw=%t", enableRawLog)
-		// C-003 修复：检查 stopping 标志，避免在 Stop 期间注册新 run
-		m.mu.Lock()
-		if m.stopping {
-			m.mu.Unlock()
-			cancel()
-			store.Close()
-			return run, fmt.Errorf("runtime manager is stopping, cannot execute new run")
-		}
-		m.logStores[run.ID] = store
-		m.runningRuns[run.ID] = runtimeCtx
-		m.activeTargets[run.ID] = collectPlanTargetIPs(plan)
-		m.mu.Unlock()
-		goto schedule
 	}
 
-	if m.loggerFactory != nil {
-		runtimeCtx.logger = NewDefaultRuntimeLogger(m.loggerFactory)
-	}
-
-	// 注册到运行中集合
-	// C-003 修复：检查 stopping 标志，避免在 Stop 期间注册新 run
+	// C-003 & L-05 修复：在注册临界区内二次检查 stopping，若在 CreateRun 与注册窗口期进入停机，
+	// 立即补偿将 DB 中刚创建的 pending Run 置为 cancelled，防止永久僵尸 pending 阻塞调度。
 	m.mu.Lock()
 	if m.stopping {
 		m.mu.Unlock()
 		cancel()
-		return run, fmt.Errorf("runtime manager is stopping, cannot execute new run")
+		if store != nil {
+			store.Close()
+		}
+		m.compensateStoppingRun(run)
+		return nil, fmt.Errorf("runtime manager is stopping, cannot execute new run")
+	}
+	if store != nil {
+		m.logStores[run.ID] = store
 	}
 	m.runningRuns[run.ID] = runtimeCtx
 	m.activeTargets[run.ID] = collectPlanTargetIPs(plan)
 	m.mu.Unlock()
 
-schedule:
 	// 异步执行
 	go m.executePlan(runtimeCtx, run, plan)
 
 	return run, nil
+}
+
+// compensateStoppingRun 在 Execute 遭遇停机窗口时将已创建的 pending Run 补偿落盘为 cancelled。
+func (m *RuntimeManager) compensateStoppingRun(run *TaskRun) {
+	if run == nil {
+		return
+	}
+	now := time.Now()
+	cancelledStatus := string(RunStatusCancelled)
+	patch := &RunPatch{
+		Status:     &cancelledStatus,
+		FinishedAt: &now,
+	}
+	if m.repo != nil {
+		if err := m.repo.UpdateRun(context.Background(), run.ID, patch); err != nil {
+			logger.Warn("TaskExec", run.ID, "停机窗口补偿取消 Run 失败: %v", err)
+		}
+	}
+	if m.snapshotHub != nil {
+		m.snapshotHub.ApplyRunPatch(run.ID, patch)
+	}
+	run.Status = cancelledStatus
+	run.FinishedAt = &now
 }
 
 // persistRunMetrics 将本次运行的指标快照写入 task_runs.metrics_json（方案 §10.2）

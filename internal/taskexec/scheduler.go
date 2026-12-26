@@ -46,12 +46,16 @@ type TaskScheduler struct {
 
 	// 状态
 	running         bool
+	stopping        atomic.Bool
 	startTime       time.Time
 	totalTriggers   int64
 	lastTriggerTime time.Time
 
-	// 并发控制
-	mu sync.RWMutex
+	// 并发控制：
+	// lifecycleMu 串行化 Start/Stop 生命周期切换；
+	// mu 仅保护 jobs/running/startTime/lastTriggerTime 等内存字段，严禁跨 <-stopCtx.Done() 持有。
+	lifecycleMu sync.Mutex
+	mu          sync.RWMutex
 }
 
 // NewTaskScheduler 创建任务调度器实例
@@ -74,6 +78,9 @@ func NewTaskScheduler(launchService *TaskLaunchService, eventBus *EventBus, db *
 // Start 启动调度器
 // 从数据库加载所有已启用调度的 TaskGroup 并注册 Cron 任务
 func (s *TaskScheduler) Start() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -83,6 +90,10 @@ func (s *TaskScheduler) Start() error {
 	}
 
 	logger.Info("TaskScheduler", "-", "正在启动任务调度器...")
+	// 重建全新的 cron 实例，避免 Stop() 后重复 Start() 残留历史状态或旧 entry
+	s.scheduler = cron.New(cron.WithLocation(time.Local))
+	s.jobs = make(map[uint]*scheduledTaskGroup)
+	s.stopping.Store(false)
 
 	// 从数据库加载已启用调度的任务组
 	groups, err := config.ListTaskGroups()
@@ -117,28 +128,35 @@ func (s *TaskScheduler) Start() error {
 }
 
 // Stop 停止调度器
+// L-02 修复：必须在等待 <-stopCtx.Done() 之前释放 s.mu，
+// 否则正在执行的 cron job 回调在获取 s.mu.Lock() 时会与 Stop 互等形成永久死锁。
 func (s *TaskScheduler) Stop() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
 
+	s.mu.Lock()
 	if !s.running {
+		s.mu.Unlock()
 		logger.Debug("TaskScheduler", "-", "调度器未运行，无需停止")
 		return nil
 	}
 
 	logger.Info("TaskScheduler", "-", "正在停止任务调度器...")
 
+	s.stopping.Store(true)
 	targetCount := len(s.jobs)
 	totalTriggers := atomic.LoadInt64(&s.totalTriggers)
 	uptime := time.Since(s.startTime)
 
-	// 停止 cron 调度器，等待正在执行的任务完成
-	ctx := s.scheduler.Stop()
-	<-ctx.Done()
-
-	// 清空任务映射
+	// 先摘除全部映射并置 running=false，调用 cron.Stop() 拿到等待上下文后立即释放 s.mu
 	s.jobs = make(map[uint]*scheduledTaskGroup)
 	s.running = false
+	stopCtx := s.scheduler.Stop()
+	s.mu.Unlock()
+
+	// 在锁外等待正在执行的 job 退出，允许回调安全获取 s.mu
+	<-stopCtx.Done()
+	s.stopping.Store(false)
 
 	logger.Info("TaskScheduler", "-", "任务调度器已停止: 原调度任务=%d, 总触发次数=%d, 运行时长=%v",
 		targetCount, totalTriggers, uptime)
@@ -149,8 +167,14 @@ func (s *TaskScheduler) Stop() error {
 
 // AddSchedule 为指定 TaskGroup 添加调度
 func (s *TaskScheduler) AddSchedule(taskGroupID uint) error {
+	if s.stopping.Load() {
+		return fmt.Errorf("调度器正在停止，无法添加调度")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopping.Load() || !s.running {
+		return fmt.Errorf("调度器未运行或正在停止，无法添加调度")
+	}
 
 	group, err := config.GetTaskGroup(taskGroupID)
 	if err != nil {
@@ -162,6 +186,9 @@ func (s *TaskScheduler) AddSchedule(taskGroupID uint) error {
 
 // RemoveSchedule 移除指定 TaskGroup 的调度
 func (s *TaskScheduler) RemoveSchedule(taskGroupID uint) error {
+	if s.stopping.Load() {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -170,8 +197,14 @@ func (s *TaskScheduler) RemoveSchedule(taskGroupID uint) error {
 
 // UpdateSchedule 更新指定 TaskGroup 的调度（先移除再添加）
 func (s *TaskScheduler) UpdateSchedule(taskGroupID uint) error {
+	if s.stopping.Load() {
+		return fmt.Errorf("调度器正在停止，无法更新调度")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopping.Load() || !s.running {
+		return fmt.Errorf("调度器未运行或正在停止，无法更新调度")
+	}
 
 	// 移除旧任务
 	if _, exists := s.jobs[taskGroupID]; exists {
@@ -239,9 +272,11 @@ func (s *TaskScheduler) addJobUnsafe(group *models.TaskGroup) error {
 	job.CronID = cronID
 	s.jobs[group.ID] = job
 
-	// 更新 NextRunAt
+	// 更新 NextRunAt（仅在非零时间时写回，避免未启动状态写入零值时间）
 	nextRun := s.scheduler.Entry(cronID).Next
-	s.updateNextRunAt(group.ID, &nextRun)
+	if !nextRun.IsZero() {
+		s.updateNextRunAt(group.ID, &nextRun)
+	}
 
 	logger.Info("TaskScheduler", "-", "已注册调度任务: ID=%d, Name=%s, Type=%s, Cron=%s, NextRun=%v",
 		group.ID, group.Name, scheduleType, cronSpec, nextRun)
@@ -277,8 +312,10 @@ func (s *TaskScheduler) createExecuteFunc(job *scheduledTaskGroup) func() {
 		// 一次性调度：立即从 cron 调度器移除（防止重复触发），但暂不更新数据库
 		if job.ScheduleType == "once" {
 			s.mu.Lock()
-			s.scheduler.Remove(job.CronID)
-			delete(s.jobs, job.TaskGroupID)
+			if !s.stopping.Load() && s.scheduler != nil {
+				s.scheduler.Remove(job.CronID)
+				delete(s.jobs, job.TaskGroupID)
+			}
 			s.mu.Unlock()
 		}
 
@@ -322,7 +359,9 @@ func (s *TaskScheduler) createExecuteFunc(job *scheduledTaskGroup) func() {
 
 		// 更新最后触发时间
 		s.mu.Lock()
-		s.lastTriggerTime = triggerTime
+		if !s.stopping.Load() {
+			s.lastTriggerTime = triggerTime
+		}
 		s.mu.Unlock()
 
 		atomic.AddInt64(&s.totalTriggers, 1)
@@ -455,7 +494,13 @@ func (s *TaskScheduler) GetScheduleInfo(taskGroupID uint) (*scheduledTaskGroup, 
 
 // GetCronEntry 获取 Cron 条目信息
 func (s *TaskScheduler) GetCronEntry(id cron.EntryID) cron.Entry {
-	return s.scheduler.Entry(id)
+	s.mu.RLock()
+	sched := s.scheduler
+	s.mu.RUnlock()
+	if sched == nil {
+		return cron.Entry{}
+	}
+	return sched.Entry(id)
 }
 
 // ==================== 调度日志记录 ====================

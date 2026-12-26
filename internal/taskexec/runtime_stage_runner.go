@@ -3,6 +3,7 @@ package taskexec
 import (
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -49,7 +50,27 @@ func (r *ExecutorRegistry) Get(kind string) (StageExecutor, bool) {
 // executePlan 执行计划
 func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *TaskRun, plan *ExecutionPlan) {
 	handler := NewErrorHandler(run.ID)
+	// 先注册资源清理，再注册顶层 panic recover（LIFO 保证先落终态快照再释放 logStore 与内存引用）
 	defer m.finalizeRunResources(run.ID, runtimeCtx)
+	defer func() {
+		if r := recover(); r != nil {
+			stack := string(debug.Stack())
+			logger.Error("TaskExec", run.ID, "executePlan 发生 panic: %v\n%s", r, stack)
+			panicMsg := fmt.Sprintf("执行计划内部异常(panic): %v", r)
+			m.emitError(run.ID, "", "", panicMsg)
+			m.reconcileNonTerminalOnAbortOrPanic(runtimeCtx, handler, run.ID, panicMsg)
+			finishRunWithStatus(handler, runtimeCtx, string(RunStatusFailed), "panic 兜底写入失败终态")
+			m.persistRunMetrics(runtimeCtx, run.ID)
+			m.emitTerminalSnapshot(runtimeCtx, string(RunStatusFailed))
+			emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelError, fmt.Sprintf("任务异常终止: %v", r))
+		}
+	}()
+
+	// 若在异步调度开始前已被取消，直接进入取消收尾，避免无意义的 pending -> running -> cancelled 跳变
+	if runtimeCtx.IsCancelled() {
+		m.handleCancellation(runtimeCtx, run.ID)
+		return
+	}
 
 	// 更新状态为运行中
 	now := time.Now()
@@ -58,6 +79,10 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 		StartedAt: &now,
 	}, "更新运行状态为 running"); err != nil {
 		m.emitError(run.ID, "", "", fmt.Sprintf("更新运行状态失败: %v", err))
+		// L-05 修复：早期启动写入失败时尽力补偿写入 failed 终态并通知前端，防止 Run 永久停留 pending
+		finishRunWithStatus(handler, runtimeCtx, string(RunStatusFailed), "启动失败兜底写入失败终态")
+		m.emitTerminalSnapshot(runtimeCtx, string(RunStatusFailed))
+		emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelError, fmt.Sprintf("任务启动失败: %v", err))
 		return
 	}
 
@@ -89,6 +114,11 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 
 		// 执行Stage
 		if err := m.executeStage(runtimeCtx, run.ID, &stagePlan, i, len(plan.Stages)); err != nil {
+			// L-04 修复：取消错误必须优先进入 handleCancellation，禁止被拓扑等失败策略劫持为 abortPlan
+			if IsContextCancelled(runtimeCtx, err) {
+				m.handleCancellation(runtimeCtx, run.ID)
+				return
+			}
 			stageResults[stagePlan.Kind] = err
 			m.handleStageError(runtimeCtx, run.ID, stagePlan.ID, err)
 
@@ -191,6 +221,7 @@ func (m *RuntimeManager) skipStage(runtimeCtx *defaultRuntimeContext, runID stri
 // abortPlan 中止计划执行
 func (m *RuntimeManager) abortPlan(runtimeCtx *defaultRuntimeContext, runID, reason string) {
 	handler := NewErrorHandler(runID)
+	m.reconcileNonTerminalOnAbortOrPanic(runtimeCtx, handler, runID, reason)
 	finishRunWithStatus(handler, runtimeCtx, string(RunStatusAborted), "写入运行中止状态")
 	m.emitTerminalSnapshot(runtimeCtx, string(RunStatusAborted))
 	emitProjectedRunEvent(runtimeCtx, EventTypeRunAborted, EventLevelError, fmt.Sprintf("任务中止: %s", reason))
@@ -198,6 +229,9 @@ func (m *RuntimeManager) abortPlan(runtimeCtx *defaultRuntimeContext, runID, rea
 
 // executeStage 执行Stage
 func (m *RuntimeManager) executeStage(runtimeCtx *defaultRuntimeContext, runID string, stagePlan *StagePlan, index, total int) error {
+	if runtimeCtx.IsCancelled() {
+		return runtimeCtx.Context().Err()
+	}
 	handler := NewErrorHandler(runID)
 	startedAt := time.Now()
 	// 创建Stage记录
@@ -214,7 +248,7 @@ func (m *RuntimeManager) executeStage(runtimeCtx *defaultRuntimeContext, runID s
 		UpdatedAt:  time.Now(),
 	}
 
-	if err := m.repo.CreateStage(runtimeCtx.ctx, stage); err != nil {
+	if err := m.repo.CreateStage(runtimeCtx.persistenceCtx(), stage); err != nil {
 		return fmt.Errorf("创建Stage记录失败: %w", err)
 	}
 	if m.snapshotHub != nil {
@@ -227,24 +261,31 @@ func (m *RuntimeManager) executeStage(runtimeCtx *defaultRuntimeContext, runID s
 	// 为执行器创建运行时Unit记录，并传递运行时Stage/Unit ID
 	execStagePlan, err := m.materializeStageUnits(runtimeCtx, runID, stage.ID, stagePlan)
 	if err != nil {
-		finishStageWithStatus(handler, runtimeCtx, stage.ID, string(StageStatusFailed), "创建 Unit 记录失败后标记 Stage 失败")
+		// L-04 修复：物化 Unit 中途取消或失败时，收敛已落库的非终态 Unit，避免永久残留 pending
+		if IsContextCancelled(runtimeCtx, err) {
+			m.reconcileCancelledStage(runtimeCtx, handler, stage.ID)
+			return err
+		}
+		m.reconcileFailedStageUnits(runtimeCtx, handler, stage.ID, fmt.Sprintf("创建Stage Unit记录失败: %v", err))
 		return fmt.Errorf("创建Stage Unit记录失败: %w", err)
 	}
 
 	// 查找执行器
 	executor, ok := m.executorReg.Get(stagePlan.Kind)
 	if !ok {
-		finishStageWithStatus(handler, runtimeCtx, stage.ID, string(StageStatusFailed), "Stage 执行器不存在时标记失败")
+		m.reconcileFailedStageUnits(runtimeCtx, handler, stage.ID, fmt.Sprintf("未找到Stage执行器: %s", stagePlan.Kind))
 		return fmt.Errorf("未找到Stage执行器: %s", stagePlan.Kind)
 	}
 
-	// 执行Stage
-	if err := executor.Run(runtimeCtx, execStagePlan); err != nil {
+	// 执行Stage（L-03：包一层 panic 恢复，保证同步 Stage 执行器异常不会击穿进程）
+	if err := runExecutorSafely(runtimeCtx, executor, execStagePlan); err != nil {
 		if IsContextCancelled(runtimeCtx, err) {
-			finishStageWithStatus(handler, runtimeCtx, stage.ID, string(StageStatusCancelled), "Stage 取消后写入取消状态")
+			// L-04 修复：先收敛未启动/运行中的 Unit 为 cancelled 并汇总计数，再标记 Stage 终态
+			m.reconcileCancelledStage(runtimeCtx, handler, stage.ID)
 			return err
 		}
-		finishStageWithStatus(handler, runtimeCtx, stage.ID, string(StageStatusFailed), "Stage 执行失败后标记失败")
+		// L-03 & L-04 修复：同步 Stage 失败或 panic 时，同样收敛尚未进入终态的 Unit 并强制 Stage 落 failed
+		m.reconcileFailedStageUnits(runtimeCtx, handler, stage.ID, err.Error())
 		return err
 	}
 
@@ -263,7 +304,12 @@ func (m *RuntimeManager) materializeStageUnits(runtimeCtx *defaultRuntimeContext
 	stage.Units = make([]UnitPlan, 0, len(stagePlan.Units))
 
 	now := time.Now()
+	pCtx := runtimeCtx.persistenceCtx()
 	for _, unitPlan := range stagePlan.Units {
+		// L-04 修复：物化循环内显式检查取消，写库改用 persistenceCtx 避免半截错误
+		if runtimeCtx.IsCancelled() {
+			return nil, runtimeCtx.Context().Err()
+		}
 		initialStatus := string(UnitStatusPending)
 		if unitPlan.InitialStatus != "" {
 			initialStatus = unitPlan.InitialStatus
@@ -282,7 +328,7 @@ func (m *RuntimeManager) materializeStageUnits(runtimeCtx *defaultRuntimeContext
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		}
-		if err := m.repo.CreateUnit(runtimeCtx.ctx, runtimeUnit); err != nil {
+		if err := m.repo.CreateUnit(pCtx, runtimeUnit); err != nil {
 			return nil, err
 		}
 		if m.snapshotHub != nil {

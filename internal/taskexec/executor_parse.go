@@ -48,6 +48,7 @@ func (e *ParseExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
 		wg.Add(1)
 		go func(u UnitPlan) {
 			defer wg.Done()
+			defer recoverGoroutinePanic(ctx, handler, stage.ID, u)
 
 			if ctx.IsCancelled() {
 				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before parse unit start", intPtrLocal(0))
@@ -61,7 +62,9 @@ func (e *ParseExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
 				return
 			}
 
-			err := e.executeParse(ctx, stage.ID, &u)
+			err := runUnitErrWithRecovery(ctx, handler, stage.ID, u, func() error {
+				return e.executeParse(ctx, stage.ID, &u)
+			})
 
 			mu.Lock()
 			switch {

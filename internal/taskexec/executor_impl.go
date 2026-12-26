@@ -77,6 +77,7 @@ loop:
 		go func(u UnitPlan) {
 			defer wg.Done()
 			defer func() { <-semaphore }()
+			defer recoverGoroutinePanic(ctx, handler, stage.ID, u)
 
 			reportUnitProgress := func(doneSteps, totalSteps int) {
 				progress := unitProgressPercent(doneSteps, totalSteps)
@@ -110,7 +111,13 @@ loop:
 				return
 			}
 
-			unitStatus, err := e.executeUnit(ctx, stage.ID, &u, reportUnitProgress)
+			unitStatus, err := runUnitWithRecovery(ctx, handler, stage.ID, u, func() (string, error) {
+				return e.executeUnit(ctx, stage.ID, &u, reportUnitProgress)
+			})
+			if isUnitPanicError(err) {
+				emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, EventLevelError,
+					fmt.Sprintf("Command execution panic on %s: %v", u.Target.Key, err))
+			}
 
 			mu.Lock()
 			switch {

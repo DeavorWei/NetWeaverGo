@@ -124,18 +124,34 @@ func (m *RuntimeManager) GetSnapshotDelta(runID string) (*SnapshotDelta, error) 
 }
 
 // ListRunningSnapshots 列出运行中的任务快照
+// L-01 修复：先在短读锁内拷贝 runID 与 logStore 引用，锁外再获取并富化快照，
+// 消除 RLock 嵌套调用 enrichSnapshotWithLogs 再次 RLock 与写锁相遇时的永久死锁。
 func (m *RuntimeManager) ListRunningSnapshots() []*ExecutionSnapshot {
 	if m.snapshotHub == nil {
 		return []*ExecutionSnapshot{}
 	}
+	type runningRef struct {
+		runID string
+		store *report.ExecutionLogStore
+	}
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	result := make([]*ExecutionSnapshot, 0, len(m.runningRuns))
+	refs := make([]runningRef, 0, len(m.runningRuns))
 	for runID := range m.runningRuns {
-		snapshot, err := m.GetSnapshot(runID)
-		if err == nil && snapshot != nil {
-			result = append(result, snapshot)
+		refs = append(refs, runningRef{
+			runID: runID,
+			store: m.logStores[runID],
+		})
+	}
+	m.mu.RUnlock()
+
+	result := make([]*ExecutionSnapshot, 0, len(refs))
+	for _, ref := range refs {
+		snapshot, ok := m.snapshotHub.Get(ref.runID)
+		if !ok || snapshot == nil {
+			continue
 		}
+		enrichSnapshotWithStore(ref.store, snapshot)
+		result = append(result, snapshot)
 	}
 	return result
 }
@@ -188,18 +204,28 @@ func (m *RuntimeManager) enrichDeltaUnitOpsWithLogs(runID string, delta *Snapsho
 
 		logs, logCount := storeLogsForUnit(store, unit.TargetKey, maxLogs)
 		paths := store.GetDeviceLogPaths(unit.TargetKey)
-		unit.Logs = logs
-		unit.LogCount = logCount
-		unit.Truncated = logCount > len(logs)
-		unit.SummaryLogPath = paths.SummaryPath
-		unit.DetailLogPath = paths.DetailPath
-		unit.RawLogPath = paths.RawPath
-		unit.JournalLogPath = paths.JournalPath
+		if logCount > 0 {
+			unit.Logs = logs
+			unit.LogCount = logCount
+			unit.Truncated = logCount > len(logs)
+		}
+		if paths.SummaryPath != "" {
+			unit.SummaryLogPath = paths.SummaryPath
+		}
+		if paths.DetailPath != "" {
+			unit.DetailLogPath = paths.DetailPath
+		}
+		if paths.RawPath != "" {
+			unit.RawLogPath = paths.RawPath
+		}
+		if paths.JournalPath != "" {
+			unit.JournalLogPath = paths.JournalPath
+		}
 	}
 }
 
 func enrichSnapshotWithStore(store *report.ExecutionLogStore, snapshot *ExecutionSnapshot) {
-	if store == nil {
+	if store == nil || snapshot == nil {
 		return
 	}
 
@@ -214,13 +240,24 @@ func enrichSnapshotWithStore(store *report.ExecutionLogStore, snapshot *Executio
 		logs, logCount := storeLogsForUnit(store, unit.TargetKey, maxLogs)
 		paths := store.GetDeviceLogPaths(unit.TargetKey)
 
-		unit.Logs = logs
-		unit.LogCount = logCount
-		unit.Truncated = logCount > len(logs)
-		unit.SummaryLogPath = paths.SummaryPath
-		unit.DetailLogPath = paths.DetailPath
-		unit.RawLogPath = paths.RawPath
-		unit.JournalLogPath = paths.JournalPath
+		// 若 store 已在并发 finalize 中被关闭，保留快照上原有的日志摘要与路径，避免覆盖为空。
+		if logCount > 0 {
+			unit.Logs = logs
+			unit.LogCount = logCount
+			unit.Truncated = logCount > len(logs)
+		}
+		if paths.SummaryPath != "" {
+			unit.SummaryLogPath = paths.SummaryPath
+		}
+		if paths.DetailPath != "" {
+			unit.DetailLogPath = paths.DetailPath
+		}
+		if paths.RawPath != "" {
+			unit.RawLogPath = paths.RawPath
+		}
+		if paths.JournalPath != "" {
+			unit.JournalLogPath = paths.JournalPath
+		}
 
 		if logCount > 0 {
 			logger.Verbose("TaskExecLog", unit.TargetKey, "快照附加日志: run=%s, lines=%d, tail=%d, summary=%t, detail=%t, raw=%t, journal=%t",
@@ -332,7 +369,9 @@ func (m *RuntimeManager) projectCancellationToStages(runtimeCtx *defaultRuntimeC
 	pCtx := runtimeCtx.persistenceCtx()
 	for _, stage := range stages {
 		status := StageStatus(stage.Status)
-		if status.IsTerminal() {
+		// L-04 修复：即使 Stage 已被提前标记为 cancelled，仍需检查其下是否存在残留的非终态 Unit，
+		// 避免 executeStage 提前写 cancelled 短路后续 Unit 收敛。
+		if status.IsTerminal() && status != StageStatusCancelled {
 			continue
 		}
 		units, unitErr := m.repo.GetUnitsByStage(pCtx, stage.ID)
@@ -340,9 +379,98 @@ func (m *RuntimeManager) projectCancellationToStages(runtimeCtx *defaultRuntimeC
 			handler.LogUpdateError(fmt.Sprintf("取消时读取 Stage[%s] Unit 列表", stage.ID), unitErr)
 			continue
 		}
+		if status == StageStatusCancelled && !hasNonTerminalUnits(units) {
+			continue
+		}
 		m.projectCancellationToUnits(runtimeCtx, handler, units)
 		applyProjectedStageCompletion(handler, runtimeCtx, stage.ID, units, true, time.Now(), fmt.Sprintf("取消时汇总 Stage[%s]", stage.ID))
 	}
+}
+
+// reconcileCancelledStage 在单个 Stage 取消（含物化 Unit 中途取消）时，
+// 先收敛该 Stage 下全部非终态 Unit 为 cancelled，再一次性汇总 Stage 统计与终态。
+func (m *RuntimeManager) reconcileCancelledStage(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stageID string) {
+	pCtx := runtimeCtx.persistenceCtx()
+	units, err := m.repo.GetUnitsByStage(pCtx, stageID)
+	if err != nil {
+		handler.LogUpdateError(fmt.Sprintf("取消收敛读取 Stage[%s] Unit 列表", stageID), err)
+		finishStageWithStatus(handler, runtimeCtx, stageID, string(StageStatusCancelled), "Stage 取消后写入取消状态")
+		return
+	}
+	m.projectCancellationToUnits(runtimeCtx, handler, units)
+	applyProjectedStageCompletion(handler, runtimeCtx, stageID, units, true, time.Now(), fmt.Sprintf("取消时汇总 Stage[%s]", stageID))
+}
+
+// reconcileFailedStageUnits 在物化失败、执行器缺失、同步 Stage panic 或阶段异常终止时，
+// 收敛尚未终态的 Unit 为 failed，并强制将 Stage 终态写入 failed（避免 0 Unit 或全 unsupported 时被误算为 completed）。
+func (m *RuntimeManager) reconcileFailedStageUnits(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stageID, reason string) {
+	pCtx := runtimeCtx.persistenceCtx()
+	units, err := m.repo.GetUnitsByStage(pCtx, stageID)
+	if err != nil {
+		handler.LogUpdateError(fmt.Sprintf("异常收敛读取 Stage[%s] Unit 列表", stageID), err)
+		finishStageWithStatus(handler, runtimeCtx, stageID, string(StageStatusFailed), "Stage 异常后写入失败状态")
+		return
+	}
+	now := time.Now()
+	failedStatus := string(UnitStatusFailed)
+	for idx := range units {
+		unit := &units[idx]
+		if UnitStatus(unit.Status).IsTerminal() {
+			continue
+		}
+		handler.UpdateUnitBestEffort(runtimeCtx, unit.ID, &UnitPatch{
+			Status:       &failedStatus,
+			ErrorMessage: &reason,
+			FinishedAt:   &now,
+		}, "异常收敛标记 Unit 失败")
+		unit.Status = failedStatus
+		unit.ErrorMessage = reason
+		unit.FinishedAt = &now
+	}
+	projection := projectStageCompletion(units, false)
+	stageFailed := string(StageStatusFailed)
+	handler.UpdateStageBestEffort(runtimeCtx, stageID, &StagePatch{
+		Status:         &stageFailed,
+		Progress:       &projection.Progress,
+		CompletedUnits: &projection.CompletedUnits,
+		SuccessUnits:   &projection.SuccessUnits,
+		FailedUnits:    &projection.FailedUnits,
+		CancelledUnits: &projection.CancelledUnits,
+		PartialUnits:   &projection.PartialUnits,
+		FinishedAt:     &now,
+	}, fmt.Sprintf("异常收敛汇总 Stage[%s]", stageID))
+}
+
+// reconcileNonTerminalOnAbortOrPanic 在 Run 中止或顶层 panic 兜底时，收敛所有尚未进入终态的 Stage/Unit。
+func (m *RuntimeManager) reconcileNonTerminalOnAbortOrPanic(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, runID, reason string) {
+	pCtx := runtimeCtx.persistenceCtx()
+	stages, err := m.repo.GetStagesByRun(pCtx, runID)
+	if err != nil {
+		handler.LogUpdateError("兜底收敛读取 Stage 列表", err)
+		return
+	}
+	for _, stage := range stages {
+		status := StageStatus(stage.Status)
+		if status.IsTerminal() && status != StageStatusFailed {
+			continue
+		}
+		if status == StageStatusFailed {
+			units, uErr := m.repo.GetUnitsByStage(pCtx, stage.ID)
+			if uErr != nil || !hasNonTerminalUnits(units) {
+				continue
+			}
+		}
+		m.reconcileFailedStageUnits(runtimeCtx, handler, stage.ID, reason)
+	}
+}
+
+func hasNonTerminalUnits(units []TaskRunUnit) bool {
+	for _, u := range units {
+		if !UnitStatus(u.Status).IsTerminal() {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *RuntimeManager) projectCancellationToUnits(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, units []TaskRunUnit) {

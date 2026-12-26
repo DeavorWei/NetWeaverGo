@@ -85,6 +85,7 @@ loop:
 		go func(u UnitPlan) {
 			defer wg.Done()
 			defer func() { <-semaphore }()
+			defer recoverGoroutinePanic(ctx, handler, stage.ID, u)
 
 			if ctx.IsCancelled() {
 				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before collect unit start", intPtrLocal(0))
@@ -98,7 +99,9 @@ loop:
 				return
 			}
 
-			err := e.executeBackupUnit(ctx, stage.ID, &u)
+			err := runUnitErrWithRecovery(ctx, handler, stage.ID, u, func() error {
+				return e.executeBackupUnit(ctx, stage.ID, &u)
+			})
 
 			mu.Lock()
 			switch {
@@ -184,6 +187,11 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 		return fmt.Errorf("%s", errMsg)
 	}
 
+	if len(unit.Steps) < 2 {
+		errMsg := fmt.Sprintf("备份单元步骤配置不完整: expected>=2, got=%d", len(unit.Steps))
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "备份单元步骤配置错误", nil)
+		return fmt.Errorf("%s", errMsg)
+	}
 	startupCommand := unit.Steps[0].Params["startupCommand"]
 	saveRootPath := unit.Steps[1].Params["saveRootPath"]
 	dirNamePattern := unit.Steps[1].Params["dirNamePattern"]
@@ -210,6 +218,9 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	defer exec.Close()
 
 	if err := exec.Connect(ctx.Context(), unit.Timeout); err != nil {
+		if IsContextCancelled(ctx, err) {
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during backup connect", intPtrLocal(0))
+		}
 		errMsg := fmt.Sprintf("连接失败: %v", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入连接失败状态", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
@@ -218,6 +229,9 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 
 	cmdOutput, err := exec.ExecuteCommandSync(ctx.Context(), startupCommand, unit.Timeout)
 	if err != nil {
+		if IsContextCancelled(ctx, err) {
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during backup command", intPtrLocal(0))
+		}
 		errMsg := fmt.Sprintf("执行启动配置命令失败: %v", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入命令失败状态", nil)
 		return fmt.Errorf("执行启动配置命令失败: %w", err)
@@ -273,6 +287,9 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 
 	sftpClient, err := sftputil.NewSFTPClient(ctx.Context(), sftpSSHConfig)
 	if err != nil {
+		if IsContextCancelled(ctx, err) {
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during sftp connect", intPtrLocal(1))
+		}
 		errMsg := fmt.Sprintf("建立SFTP会话失败: %v", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "SFTP失败", nil)
 		return fmt.Errorf("建立SFTP会话失败: %w", err)
@@ -280,6 +297,9 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	defer sftpClient.Close()
 
 	if err := sftpClient.DownloadFile(remotePath, localPath); err != nil {
+		if IsContextCancelled(ctx, err) {
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during sftp download", intPtrLocal(1))
+		}
 		errMsg := fmt.Sprintf("SFTP下载文件失败: %v", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "下载失败", nil)
 		return fmt.Errorf("SFTP下载文件失败: %w", err)

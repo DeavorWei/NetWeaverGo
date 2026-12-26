@@ -81,6 +81,7 @@ loop:
 		go func(u UnitPlan) {
 			defer wg.Done()
 			defer func() { <-semaphore }()
+			defer recoverGoroutinePanic(ctx, handler, stage.ID, u)
 
 			if ctx.IsCancelled() {
 				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before ceas unit start", intPtrLocal(0))
@@ -94,7 +95,9 @@ loop:
 				return
 			}
 
-			err := e.executeCEASUnit(ctx, stage.ID, &u)
+			err := runUnitErrWithRecovery(ctx, handler, stage.ID, u, func() error {
+				return e.executeCEASUnit(ctx, stage.ID, &u)
+			})
 
 			mu.Lock()
 			switch {
@@ -218,12 +221,17 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeStepStarted, EventLevelInfo, "正在采集电子标签(display elabel)...")
 	elabelCmd := "display elabel"
 	elabelOutput, err := exec.ExecuteCommandSync(ctx.Context(), elabelCmd, cmdTimeout)
+	if IsContextCancelled(ctx, err) {
+		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during collect elabel", intPtrLocal(0))
+	}
 	if err != nil || strings.Contains(elabelOutput, "Unrecognized command") || strings.Contains(elabelOutput, "Wrong parameter") {
 		// 尝试 fallback 1: display device elabel
 		if fallbackOutput, fallbackErr := exec.ExecuteCommandSync(ctx.Context(), "display device elabel", cmdTimeout); fallbackErr == nil && !strings.Contains(fallbackOutput, "Unrecognized command") {
 			elabelOutput = fallbackOutput
 			elabelCmd = "display device elabel"
 			err = nil
+		} else if IsContextCancelled(ctx, fallbackErr) {
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during collect elabel fallback", intPtrLocal(0))
 		} else {
 			// 尝试 fallback 2: 提权至 diagnose 视图执行 (对应 eDeskPro viewname=diagnose)
 			_, _ = exec.ExecuteCommandSync(ctx.Context(), "system-view", 10*time.Second)
@@ -232,12 +240,17 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 				elabelOutput = diagOutput
 				elabelCmd = "diagnose:display elabel"
 				err = nil
+			} else if IsContextCancelled(ctx, diagErr) {
+				return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during collect elabel diagnose", intPtrLocal(0))
 			}
 			_, _ = exec.ExecuteCommandSync(ctx.Context(), "quit", 5*time.Second)
 			_, _ = exec.ExecuteCommandSync(ctx.Context(), "return", 5*time.Second)
 		}
 	}
 	if err != nil {
+		if IsContextCancelled(ctx, err) {
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during collect elabel", intPtrLocal(0))
+		}
 		errMsg := fmt.Sprintf("执行电子标签命令失败: %v", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入命令失败状态", nil)
 		return fmt.Errorf("执行电子标签命令失败: %w", err)

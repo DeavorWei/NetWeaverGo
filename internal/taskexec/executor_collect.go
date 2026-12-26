@@ -101,6 +101,7 @@ loop:
 		go func(u UnitPlan) {
 			defer wg.Done()
 			defer func() { <-semaphore }()
+			defer recoverGoroutinePanic(ctx, handler, stage.ID, u)
 
 			if ctx.IsCancelled() {
 				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before collect unit start", intPtrLocal(0))
@@ -117,7 +118,9 @@ loop:
 				return
 			}
 
-			err := e.executeCollect(ctx, stage.ID, &u)
+			err := runUnitErrWithRecovery(ctx, handler, stage.ID, u, func() error {
+				return e.executeCollect(ctx, stage.ID, &u)
+			})
 
 			mu.Lock()
 			switch {

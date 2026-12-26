@@ -86,6 +86,7 @@ loop:
 		go func(u UnitPlan) {
 			defer wg.Done()
 			defer func() { <-semaphore }()
+			defer recoverGoroutinePanic(ctx, handler, stage.ID, u)
 
 			if ctx.IsCancelled() {
 				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before collect unit start", intPtrLocal(0))
@@ -95,7 +96,9 @@ loop:
 				return
 			}
 
-			err := e.executeCollectUnit(ctx, stage.ID, &u)
+			err := runUnitErrWithRecovery(ctx, handler, stage.ID, u, func() error {
+				return e.executeCollectUnit(ctx, stage.ID, &u)
+			})
 
 			mu.Lock()
 			switch {
@@ -287,7 +290,7 @@ func (e *InspectionParseExecutor) Run(ctx RuntimeContext, stage *StagePlan) erro
 	handler := NewErrorHandler(ctx.RunID())
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	var completedCount, failedCount int
+	var completedCount, failedCount, cancelledCount int
 	var firstErr error
 
 	for _, unit := range stage.Units {
@@ -297,44 +300,66 @@ func (e *InspectionParseExecutor) Run(ctx RuntimeContext, stage *StagePlan) erro
 		wg.Add(1)
 		go func(u UnitPlan) {
 			defer wg.Done()
+			defer recoverGoroutinePanic(ctx, handler, stage.ID, u)
 
-			err := e.executeParseUnit(ctx, stage.ID, &u)
+			if ctx.IsCancelled() {
+				handler.MarkUnitCancelled(ctx, u.ID, u.Target.Key, "run cancelled before inspection parse unit start", intPtrLocal(0))
+				mu.Lock()
+				cancelledCount++
+				localCompleted, localFailed, localCancelled := completedCount, failedCount, cancelledCount
+				mu.Unlock()
+				applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units),
+					localCompleted, localFailed, localCancelled,
+					stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled),
+					"更新巡检解析阶段进度")
+				return
+			}
+
+			err := runUnitErrWithRecovery(ctx, handler, stage.ID, u, func() error {
+				return e.executeParseUnit(ctx, stage.ID, &u)
+			})
 
 			mu.Lock()
-			if err != nil {
+			switch {
+			case IsContextCancelled(ctx, err):
+				cancelledCount++
+			case err != nil:
 				failedCount++
 				if firstErr == nil {
 					firstErr = err
 				}
-			} else {
+			default:
 				completedCount++
 			}
-			localCompleted, localFailed := completedCount, failedCount
+			localCompleted, localFailed, localCancelled := completedCount, failedCount, cancelledCount
 			mu.Unlock()
 
 			level := EventLevelInfo
 			msg := fmt.Sprintf("巡检解析完成: %s", u.Target.Key)
-			if err != nil {
+			if IsContextCancelled(ctx, err) {
+				level = EventLevelWarn
+				msg = fmt.Sprintf("巡检解析已取消: %s", u.Target.Key)
+			} else if err != nil {
 				level = EventLevelWarn
 				msg = fmt.Sprintf("巡检解析跳过: %s, reason=%v", u.Target.Key, err)
 			}
 			emitProjectedUnitEvent(ctx, stage.ID, u.ID, EventTypeUnitFinished, level, msg)
 			applyProjectedStageProgress(handler, ctx, stage.ID, len(stage.Units),
-				localCompleted, localFailed, 0,
-				stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, 0),
+				localCompleted, localFailed, localCancelled,
+				stageProgressFromCounts(len(stage.Units), localCompleted, localFailed, localCancelled),
 				"更新巡检解析阶段进度")
 		}(unit)
 	}
 	wg.Wait()
 
 	logger.Info("InspectionParseExecutor", ctx.RunID(),
-		"巡检解析阶段结束: success=%d, skipped=%d", completedCount, failedCount)
+		"巡检解析阶段结束: success=%d, skipped=%d, cancelled=%d", completedCount, failedCount, cancelledCount)
 
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
 	// 解析阶段同样是设备级容错，仅全量失败才返回错误
-	if completedCount == 0 && failedCount > 0 {
+	if completedCount == 0 && (failedCount > 0 || cancelledCount > 0) {
 		if firstErr == nil {
 			firstErr = fmt.Errorf("巡检解析阶段全量设备无数据")
 		}
@@ -346,6 +371,9 @@ func (e *InspectionParseExecutor) Run(ctx RuntimeContext, stage *StagePlan) erro
 func (e *InspectionParseExecutor) executeParseUnit(ctx RuntimeContext, stageID string, unit *UnitPlan) error {
 	handler := NewErrorHandler(ctx.RunID())
 	deviceIP := unit.Target.Key
+	if ctx.IsCancelled() {
+		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled before inspection parse unit start", intPtrLocal(0))
+	}
 	if err := markUnitRunning(handler, ctx, unit.ID, "设置巡检解析Unit为running"); err != nil {
 		return err
 	}
