@@ -1,6 +1,7 @@
 package taskexec
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -382,53 +383,17 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 		return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled before persisting outputs", intPtrLocal(0))
 	}
 
-	// Save outputs
-	taskID := ctx.RunID()
-	successCount := 0
-	for _, result := range report.Results {
-		if ctx.IsCancelled() {
+	// Save outputs（L-17 修复：两阶段持久化，严格校验写盘并在取消/写盘/DB事务失败时清理全部已写文件，零孤儿、零残缺）
+	successCount, persistErr := e.persistCollectedOutputs(ctx, stageID, unit.ID, deviceIP, report.Results, resolvedCommandMap, pm)
+	if persistErr != nil {
+		if IsContextCancelled(ctx, persistErr) {
 			e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "cancelled", "run cancelled during output persistence")
-			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during output persistence", &successCount)
+			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during output persistence", intPtrLocal(0))
 		}
-		if result != nil && result.Success {
-			successCount++
-			// Save raw output
-			rawPath := pm.GetDiscoveryRawFilePath(taskID, deviceIP, result.CommandKey+"_raw")
-			if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err == nil {
-				if err := os.WriteFile(rawPath, []byte(result.RawText), 0644); err != nil {
-					logger.Warn("TaskExec", ctx.RunID(), "Failed to save raw output for %s/%s: %v",
-						deviceIP, result.CommandKey, err)
-				}
-			}
-
-			// Save normalized output
-			normalizedPath := ""
-			if len(result.NormalizedLines) > 0 {
-				normalizedText := ""
-				for _, line := range result.NormalizedLines {
-					normalizedText += line + "\n"
-				}
-				normalizedPath = pm.GetDiscoveryNormalizedFilePath(taskID, deviceIP, result.CommandKey)
-				if err := os.MkdirAll(filepath.Dir(normalizedPath), 0755); err == nil {
-					if err := os.WriteFile(normalizedPath, []byte(normalizedText), 0644); err != nil {
-						logger.Warn("TaskExec", ctx.RunID(), "Failed to save normalized output for %s/%s: %v",
-							deviceIP, result.CommandKey, err)
-					}
-				}
-			}
-
-			resolvedCommand := resolvedCommandMap[result.CommandKey]
-			if err := e.createTaskRawOutput(ctx.RunID(), deviceIP, result, rawPath, normalizedPath, &resolvedCommand); err != nil {
-				errMsg := fmt.Sprintf("create task raw output failed: %v", err)
-				failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集原始输出失败状态", &successCount)
-				e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
-				return err
-			}
-			e.createArtifact(ctx.RunID(), stageID, unit.ID, string(ArtifactTypeRawOutput), fmt.Sprintf("%s:%s:raw", deviceIP, result.CommandKey), rawPath)
-			if normalizedPath != "" {
-				e.createArtifact(ctx.RunID(), stageID, unit.ID, string(ArtifactTypeNormalizedOutput), fmt.Sprintf("%s:%s:normalized", deviceIP, result.CommandKey), normalizedPath)
-			}
-		}
+		errMsg := fmt.Sprintf("persist collected outputs failed: %v", persistErr)
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集原始输出失败状态", intPtrLocal(0))
+		e.updateRunDeviceStatus(ctx.RunID(), deviceIP, "failed", errMsg)
+		return persistErr
 	}
 
 	status := string(UnitStatusCompleted)
@@ -452,4 +417,140 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 		return fmt.Errorf("设备 %s 拓扑采集全部命令失败 (0/%d)", deviceIP, len(report.Results))
 	}
 	return nil
+}
+
+// persistCollectedOutputs 两阶段落盘与入库采集结果（L-17）：
+// 阶段一：严格校验目录创建与文件写出并记录 writtenFiles，遇到取消或写盘错误立即回滚删除已写文件；
+// 阶段二：单事务批量写入全部 TaskRawOutput 与 TaskArtifact，事务失败时同样回滚删除全部已写文件。
+func (e *DeviceCollectExecutor) persistCollectedOutputs(
+	ctx RuntimeContext,
+	stageID, unitID, deviceIP string,
+	results []*executor.CommandResult,
+	resolvedCommandMap map[string]ResolvedTopologyCommand,
+	pm *config.PathManager,
+) (int, error) {
+	taskID := ctx.RunID()
+	writtenFiles := make([]string, 0, len(results)*2)
+	cleanupFiles := func() {
+		for _, p := range writtenFiles {
+			if p == "" {
+				continue
+			}
+			if rmErr := os.Remove(p); rmErr != nil && !os.IsNotExist(rmErr) {
+				logger.Warn("TaskExec", taskID, "清理采集孤儿文件失败: path=%s, err=%v", p, rmErr)
+			}
+		}
+	}
+
+	rawOutputs := make([]*TaskRawOutput, 0, len(results))
+	artifacts := make([]*TaskArtifact, 0, len(results)*2)
+	seenKeys := make(map[string]int, len(results))
+	now := time.Now()
+
+	for _, result := range results {
+		if ctx.IsCancelled() {
+			cleanupFiles()
+			return 0, ctx.Context().Err()
+		}
+		if result == nil || !result.Success {
+			continue
+		}
+
+		// 防护同名 CommandKey 覆盖同一落盘文件
+		fileKey := result.CommandKey
+		if dup := seenKeys[fileKey]; dup > 0 {
+			fileKey = fmt.Sprintf("%s_%d", fileKey, dup)
+		}
+		seenKeys[result.CommandKey]++
+
+		// 1. 写 raw 输出文件（严格检查错误；出错时同步清理半截文件）
+		rawPath := pm.GetDiscoveryRawFilePath(taskID, deviceIP, fileKey+"_raw")
+		if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err != nil {
+			cleanupFiles()
+			return 0, fmt.Errorf("create raw output dir for %s/%s failed: %w", deviceIP, result.CommandKey, err)
+		}
+		writtenFiles = append(writtenFiles, rawPath)
+		if err := os.WriteFile(rawPath, []byte(result.RawText), 0644); err != nil {
+			cleanupFiles()
+			return 0, fmt.Errorf("write raw output for %s/%s failed: %w", deviceIP, result.CommandKey, err)
+		}
+
+		// 2. 写 normalized 输出文件（严格检查错误；出错时同步清理半截文件）
+		normalizedPath := ""
+		if len(result.NormalizedLines) > 0 {
+			normalizedText := strings.Join(result.NormalizedLines, "\n") + "\n"
+			normalizedPath = pm.GetDiscoveryNormalizedFilePath(taskID, deviceIP, fileKey)
+			if err := os.MkdirAll(filepath.Dir(normalizedPath), 0755); err != nil {
+				cleanupFiles()
+				return 0, fmt.Errorf("create normalized output dir for %s/%s failed: %w", deviceIP, result.CommandKey, err)
+			}
+			writtenFiles = append(writtenFiles, normalizedPath)
+			if err := os.WriteFile(normalizedPath, []byte(normalizedText), 0644); err != nil {
+				cleanupFiles()
+				return 0, fmt.Errorf("write normalized output for %s/%s failed: %w", deviceIP, result.CommandKey, err)
+			}
+		}
+
+		var resolvedPtr *ResolvedTopologyCommand
+		if resolved, ok := resolvedCommandMap[result.CommandKey]; ok {
+			rCopy := resolved
+			resolvedPtr = &rCopy
+		}
+		rawOutputs = append(rawOutputs, buildTaskRawOutput(taskID, deviceIP, result, rawPath, normalizedPath, resolvedPtr))
+		artifacts = append(artifacts, &TaskArtifact{
+			ID:           newArtifactID(),
+			TaskRunID:    taskID,
+			StageID:      stageID,
+			UnitID:       unitID,
+			ArtifactType: string(ArtifactTypeRawOutput),
+			ArtifactKey:  fmt.Sprintf("%s:%s:raw", deviceIP, fileKey),
+			FilePath:     rawPath,
+			CreatedAt:    now,
+		})
+		if normalizedPath != "" {
+			artifacts = append(artifacts, &TaskArtifact{
+				ID:           newArtifactID(),
+				TaskRunID:    taskID,
+				StageID:      stageID,
+				UnitID:       unitID,
+				ArtifactType: string(ArtifactTypeNormalizedOutput),
+				ArtifactKey:  fmt.Sprintf("%s:%s:normalized", deviceIP, fileKey),
+				FilePath:     normalizedPath,
+				CreatedAt:    now,
+			})
+		}
+	}
+
+	if ctx.IsCancelled() {
+		cleanupFiles()
+		return 0, ctx.Context().Err()
+	}
+	if len(rawOutputs) == 0 {
+		return 0, nil
+	}
+	if e.db == nil {
+		cleanupFiles()
+		return 0, fmt.Errorf("collect executor database is nil")
+	}
+
+	pCtx := context.Background()
+	if ctx.Context() != nil {
+		pCtx = context.WithoutCancel(ctx.Context())
+	}
+	if err := e.db.WithContext(pCtx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&rawOutputs).Error; err != nil {
+			return fmt.Errorf("batch create task raw outputs: %w", err)
+		}
+		if len(artifacts) > 0 {
+			if err := tx.Create(&artifacts).Error; err != nil {
+				return fmt.Errorf("batch create task artifacts: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		cleanupFiles()
+		return 0, err
+	}
+
+	return len(rawOutputs), nil
 }

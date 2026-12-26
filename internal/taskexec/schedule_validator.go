@@ -3,6 +3,7 @@ package taskexec
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/robfig/cron/v3"
 
@@ -58,13 +59,16 @@ func (v *ScheduleValidator) validateCronSchedule(group *models.TaskGroup) error 
 }
 
 // validateOnceSchedule 校验一次性调度配置
+// L-21 修复：严格要求计划时间晚于当前时间，与 TaskScheduler 边界完全一致，避免校验放行后入调度器过期失败。
 func (v *ScheduleValidator) validateOnceSchedule(group *models.TaskGroup) error {
 	if group.OnceScheduledAt == nil {
 		return fmt.Errorf("一次性调度必须指定计划执行时间")
 	}
 
-	// 允许过去的时间（用户可能在配置后延迟确认），
-	// 但调度器注册时会跳过已过期的一次性调度
+	if !group.OnceScheduledAt.After(time.Now()) {
+		return fmt.Errorf("一次性调度时间不能早于当前时间")
+	}
+
 	return nil
 }
 

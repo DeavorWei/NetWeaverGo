@@ -16,6 +16,13 @@ import (
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
+const (
+	defaultScheduleLogRetentionDays = 30
+	defaultScheduleLogMaxRows       = 5000
+)
+
+var errExpiredOnceSchedule = errors.New("expired once schedule")
+
 // TaskSchedulerStatus 调度器状态
 type TaskSchedulerStatus struct {
 	IsRunning       bool       `json:"isRunning"`                 // 是否运行中
@@ -54,9 +61,11 @@ type TaskScheduler struct {
 
 	// 并发控制：
 	// lifecycleMu 串行化 Start/Stop 生命周期切换；
-	// mu 仅保护 jobs/running/startTime/lastTriggerTime 等内存字段，严禁跨 <-stopCtx.Done() 持有。
+	// mu 仅保护 jobs/running/startTime/lastTriggerTime 等内存字段，严禁跨 <-stopCtx.Done() 持有；
+	// bgWg 追踪启动异步清理协程，Stop 时等待其退出避免访问已关闭 DB。
 	lifecycleMu sync.Mutex
 	mu          sync.RWMutex
+	bgWg        sync.WaitGroup
 }
 
 // NewTaskScheduler 创建任务调度器实例
@@ -77,39 +86,72 @@ func NewTaskScheduler(launchService *TaskLaunchService, eventBus *EventBus, db *
 }
 
 // Start 启动调度器
-// 从数据库加载所有已启用调度的 TaskGroup 并注册 Cron 任务
+// 从数据库加载所有已启用调度的 TaskGroup 并注册 Cron 任务。
+// L-21 修复：在置 running=true 开放 AddSchedule/UpdateSchedule 之前（且不在 s.mu 内）完成过期存量一次性调度的自动禁用，
+// 消除并发更新被旧快照覆写的竞态窗口。
 func (s *TaskScheduler) Start() error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.running {
+	s.mu.RLock()
+	alreadyRunning := s.running
+	s.mu.RUnlock()
+	if alreadyRunning {
 		logger.Warn("TaskScheduler", "-", "调度器已在运行中")
 		return nil
 	}
 
 	logger.Info("TaskScheduler", "-", "正在启动任务调度器...")
-	// 重建全新的 cron 实例，避免 Stop() 后重复 Start() 残留历史状态或旧 entry
-	s.scheduler = cron.New(cron.WithLocation(time.Local))
-	s.jobs = make(map[uint]*scheduledTaskGroup)
-	s.stopping.Store(false)
 
-	// 从数据库加载已启用调度的任务组
+	// 在 s.mu 外加载已启用调度的任务组（受 lifecycleMu 保护且此时 s.running == false）
 	groups, err := config.ListTaskGroups()
 	if err != nil {
 		logger.Error("TaskScheduler", "-", "加载任务组失败: %v", err)
 		return fmt.Errorf("加载任务组失败: %w", err)
 	}
 
-	successCount := 0
-	failCount := 0
+	now := time.Now()
+	activeGroups := make([]models.TaskGroup, 0, len(groups))
+	expiredOnce := make([]models.TaskGroup, 0)
 	for _, group := range groups {
 		if !group.ScheduleEnabled {
 			continue
 		}
+		if group.ScheduleType == "once" && group.OnceScheduledAt != nil && !group.OnceScheduledAt.After(now) {
+			expiredOnce = append(expiredOnce, group)
+			continue
+		}
+		activeGroups = append(activeGroups, group)
+	}
+
+	// L-21: 在开放运行期 AddSchedule/UpdateSchedule 之前先完成存量过期一次性调度的禁用与记账
+	for i := range expiredOnce {
+		s.disableExpiredOnceSchedule(&expiredOnce[i])
+	}
+
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		logger.Warn("TaskScheduler", "-", "调度器已在运行中")
+		return nil
+	}
+
+	// 重建全新的 cron 实例，避免 Stop() 后重复 Start() 残留历史状态或旧 entry
+	s.scheduler = cron.New(cron.WithLocation(time.Local))
+	s.jobs = make(map[uint]*scheduledTaskGroup)
+	s.stopping.Store(false)
+
+	successCount := 0
+	failCount := 0
+	var lateExpired []*models.TaskGroup
+	for i := range activeGroups {
+		group := activeGroups[i]
 		if err := s.addJobUnsafe(&group); err != nil {
+			if errors.Is(err, errExpiredOnceSchedule) {
+				gCopy := group
+				lateExpired = append(lateExpired, &gCopy)
+				continue
+			}
 			logger.Error("TaskScheduler", "-", "注册调度任务失败: ID=%d, Name=%s, %v",
 				group.ID, group.Name, err)
 			failCount++
@@ -118,13 +160,52 @@ func (s *TaskScheduler) Start() error {
 		successCount++
 	}
 
+	// 若加载与注册间隙恰好跨过某一次性调度时间点，仍在置 running=true 前锁外禁用
+	if len(lateExpired) > 0 {
+		s.mu.Unlock()
+		for _, expired := range lateExpired {
+			s.disableExpiredOnceSchedule(expired)
+		}
+		s.mu.Lock()
+	}
+
+	// L-22: 挂载内置每日日志清理维护任务（不计入 s.jobs 任务组数量）
+	if s.db != nil {
+		if _, err := s.scheduler.AddFunc("0 3 * * *", func() {
+			if s.stopping.Load() {
+				return
+			}
+			if deleted, cErr := s.CleanupScheduleLogs(defaultScheduleLogRetentionDays, defaultScheduleLogMaxRows); cErr != nil {
+				logger.Warn("TaskScheduler", "-", "定期清理调度日志失败: %v", cErr)
+			} else if deleted > 0 {
+				logger.Info("TaskScheduler", "-", "定期清理调度日志完成: deleted=%d", deleted)
+			}
+		}); err != nil {
+			logger.Warn("TaskScheduler", "-", "挂载每日调度日志清理任务失败: %v", err)
+		}
+	}
+
 	// 启动 cron 调度器
 	s.scheduler.Start()
 	s.running = true
 	s.startTime = time.Now()
+	s.mu.Unlock()
 
-	logger.Info("TaskScheduler", "-", "任务调度器已启动: 注册成功=%d, 注册失败=%d",
-		successCount, failCount)
+	// L-22: 启动后异步执行一次调度日志保留策略清理（由 bgWg 跟踪并在 Stop 时等待结束）
+	if s.db != nil && !s.stopping.Load() {
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			if deleted, cErr := s.CleanupScheduleLogs(defaultScheduleLogRetentionDays, defaultScheduleLogMaxRows); cErr != nil {
+				logger.Warn("TaskScheduler", "-", "启动清理调度日志失败: %v", cErr)
+			} else if deleted > 0 {
+				logger.Info("TaskScheduler", "-", "启动清理调度日志完成: deleted=%d", deleted)
+			}
+		}()
+	}
+
+	logger.Info("TaskScheduler", "-", "任务调度器已启动: 注册成功=%d, 过期禁用=%d, 注册失败=%d",
+		successCount, len(expiredOnce)+len(lateExpired), failCount)
 	return nil
 }
 
@@ -155,8 +236,9 @@ func (s *TaskScheduler) Stop() error {
 	stopCtx := s.scheduler.Stop()
 	s.mu.Unlock()
 
-	// 在锁外等待正在执行的 job 退出，允许回调安全获取 s.mu
+	// 在锁外等待正在执行的 job 与启动清理协程退出，允许回调安全获取 s.mu
 	<-stopCtx.Done()
+	s.bgWg.Wait()
 	s.stopping.Store(false)
 
 	logger.Info("TaskScheduler", "-", "任务调度器已停止: 原调度任务=%d, 总触发次数=%d, 运行时长=%v",
@@ -172,17 +254,23 @@ func (s *TaskScheduler) AddSchedule(taskGroupID uint) error {
 		return fmt.Errorf("调度器正在停止，无法添加调度")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.stopping.Load() || !s.running {
+		s.mu.Unlock()
 		return fmt.Errorf("调度器未运行或正在停止，无法添加调度")
 	}
 
 	group, err := config.GetTaskGroup(taskGroupID)
 	if err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("获取任务组失败: %w", err)
 	}
 
-	return s.addJobUnsafe(group)
+	addErr := s.addJobUnsafe(group)
+	s.mu.Unlock()
+	if errors.Is(addErr, errExpiredOnceSchedule) {
+		return fmt.Errorf("一次性调度时间已过，无法注册调度: %w", addErr)
+	}
+	return addErr
 }
 
 // RemoveSchedule 移除指定 TaskGroup 的调度
@@ -202,9 +290,21 @@ func (s *TaskScheduler) UpdateSchedule(taskGroupID uint) error {
 		return fmt.Errorf("调度器正在停止，无法更新调度")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.stopping.Load() || !s.running {
+		s.mu.Unlock()
 		return fmt.Errorf("调度器未运行或正在停止，无法更新调度")
+	}
+
+	group, err := config.GetTaskGroup(taskGroupID)
+	if err != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("获取任务组失败: %w", err)
+	}
+
+	// 预先拦截过期一次性调度，避免先摘除旧任务再报错留下空窗（H-2）
+	if group.ScheduleEnabled && group.ScheduleType == "once" && group.OnceScheduledAt != nil && !group.OnceScheduledAt.After(time.Now()) {
+		s.mu.Unlock()
+		return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", errExpiredOnceSchedule)
 	}
 
 	// 移除旧任务
@@ -214,12 +314,12 @@ func (s *TaskScheduler) UpdateSchedule(taskGroupID uint) error {
 		}
 	}
 
-	group, err := config.GetTaskGroup(taskGroupID)
-	if err != nil {
-		return fmt.Errorf("获取任务组失败: %w", err)
+	addErr := s.addJobUnsafe(group)
+	s.mu.Unlock()
+	if errors.Is(addErr, errExpiredOnceSchedule) {
+		return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", addErr)
 	}
-
-	return s.addJobUnsafe(group)
+	return addErr
 }
 
 // addJobUnsafe 添加调度任务（需在锁内调用）
@@ -238,10 +338,8 @@ func (s *TaskScheduler) addJobUnsafe(group *models.TaskGroup) error {
 		if group.OnceScheduledAt == nil {
 			return fmt.Errorf("一次性调度缺少计划时间: ID=%d", group.ID)
 		}
-		if time.Now().After(*group.OnceScheduledAt) {
-			logger.Info("TaskScheduler", "-", "一次性调度时间已过，跳过: ID=%d, ScheduledAt=%v",
-				group.ID, group.OnceScheduledAt)
-			return nil
+		if !group.OnceScheduledAt.After(time.Now()) {
+			return errExpiredOnceSchedule
 		}
 		t := *group.OnceScheduledAt
 		cronSpec = fmt.Sprintf("%d %d %d %d *", t.Minute(), t.Hour(), t.Day(), t.Month())
@@ -398,6 +496,32 @@ func (s *TaskScheduler) hasActiveRun(taskGroupID uint) bool {
 	return false
 }
 
+// disableExpiredOnceSchedule 锁外自动禁用已过期的存量一次性调度，并记录 skipped 日志与事件（L-21）。
+func (s *TaskScheduler) disableExpiredOnceSchedule(group *models.TaskGroup) {
+	if group == nil {
+		return
+	}
+	errMsg := "计划时间已过，未执行"
+	if err := config.DisableTaskGroupOnceSchedule(group.ID, &errMsg); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		logger.Error("TaskScheduler", "-", "自动禁用过期一次性调度失败: ID=%d, %v", group.ID, err)
+	}
+
+	cronDesc := ""
+	if group.OnceScheduledAt != nil {
+		cronDesc = group.OnceScheduledAt.Format(time.RFC3339)
+	}
+	job := &scheduledTaskGroup{
+		TaskGroupID:   group.ID,
+		TaskGroupName: group.Name,
+		CronExpr:      cronDesc,
+		ScheduleType:  "once",
+	}
+	skipReason := "计划时间已过，应用重启后自动禁用"
+	s.recordScheduleLog(job, time.Now(), "skipped", "", skipReason)
+	s.emitScheduleEvent(job, EventTypeScheduleSkipped, skipReason)
+	logger.Warn("TaskScheduler", "-", "一次性调度时间已过，已自动禁用: ID=%d, ScheduledAt=%v", group.ID, group.OnceScheduledAt)
+}
+
 // disableOnceSchedule 一次性调度触发后自动禁用（L-09 & L-26：锁内只摘除内存映射，锁外执行列级 DB 更新）
 func (s *TaskScheduler) disableOnceSchedule(taskGroupID uint) {
 	s.mu.Lock()
@@ -551,14 +675,17 @@ func (s *TaskScheduler) saveScheduleLog(log *TaskScheduleLog) error {
 	return s.db.Create(log).Error
 }
 
-// ListScheduleLogs 查询指定任务组的调度日志
+// ListScheduleLogs 查询调度日志（L-22 修复：taskGroupID == 0 表示查询全部任务组的调度日志）
 func (s *TaskScheduler) ListScheduleLogs(taskGroupID uint, limit int) ([]TaskScheduleLog, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("数据库未初始化")
 	}
 
 	var logs []TaskScheduleLog
-	query := s.db.Where("task_group_id = ?", taskGroupID).Order("triggered_at DESC")
+	query := s.db.Order("triggered_at DESC, id DESC")
+	if taskGroupID > 0 {
+		query = query.Where("task_group_id = ?", taskGroupID)
+	}
 	if limit > 0 {
 		query = query.Limit(limit)
 	}
@@ -566,6 +693,44 @@ func (s *TaskScheduler) ListScheduleLogs(taskGroupID uint, limit int) ([]TaskSch
 		return nil, err
 	}
 	return logs, nil
+}
+
+// CleanupScheduleLogs 按保留天数与最大行数双限清理历史调度日志（L-22）。
+// retentionDays > 0 时先清理早于 retentionDays 天的记录；maxRows > 0 时仅保留最新 maxRows 条。
+func (s *TaskScheduler) CleanupScheduleLogs(retentionDays, maxRows int) (int64, error) {
+	if s.db == nil {
+		return 0, fmt.Errorf("数据库未初始化")
+	}
+
+	var totalDeleted int64
+
+	if retentionDays > 0 {
+		cutoff := time.Now().AddDate(0, 0, -retentionDays)
+		res := s.db.Where("triggered_at < ?", cutoff).Delete(&TaskScheduleLog{})
+		if res.Error != nil {
+			return totalDeleted, res.Error
+		}
+		totalDeleted += res.RowsAffected
+	}
+
+	if maxRows > 0 {
+		var count int64
+		if err := s.db.Model(&TaskScheduleLog{}).Count(&count).Error; err != nil {
+			return totalDeleted, err
+		}
+		if count > int64(maxRows) {
+			res := s.db.Exec(
+				"DELETE FROM task_schedule_logs WHERE id NOT IN (SELECT id FROM task_schedule_logs ORDER BY triggered_at DESC, id DESC LIMIT ?)",
+				maxRows,
+			)
+			if res.Error != nil {
+				return totalDeleted, res.Error
+			}
+			totalDeleted += res.RowsAffected
+		}
+	}
+
+	return totalDeleted, nil
 }
 
 // ==================== 事件发布 ====================

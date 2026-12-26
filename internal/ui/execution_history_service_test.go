@@ -60,6 +60,14 @@ func (m *MockRepository) ListRunningRuns(ctx context.Context) ([]taskexec.TaskRu
 	return args.Get(0).([]taskexec.TaskRun), args.Error(1)
 }
 
+func (m *MockRepository) ListLatestRunsByTaskGroup(ctx context.Context) (map[uint]taskexec.TaskRun, error) {
+	args := m.Called(ctx)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(map[uint]taskexec.TaskRun), args.Error(1)
+}
+
 func (m *MockRepository) CreateStage(ctx context.Context, stage *taskexec.TaskRunStage) error {
 	args := m.Called(ctx, stage)
 	return args.Error(0)
@@ -84,6 +92,14 @@ func (m *MockRepository) GetStagesByRun(ctx context.Context, runID string) ([]ta
 		return nil, args.Error(1)
 	}
 	return args.Get(0).([]taskexec.TaskRunStage), args.Error(1)
+}
+
+func (m *MockRepository) GetStagesByRunIDs(ctx context.Context, runIDs []string) (map[string][]taskexec.TaskRunStage, error) {
+	args := m.Called(ctx, runIDs)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(map[string][]taskexec.TaskRunStage), args.Error(1)
 }
 
 func (m *MockRepository) CreateUnit(ctx context.Context, unit *taskexec.TaskRunUnit) error {

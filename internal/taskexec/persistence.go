@@ -24,12 +24,14 @@ type Repository interface {
 	ListRuns(ctx context.Context, limit int) ([]TaskRun, error)
 	ListRunsFiltered(ctx context.Context, limit int, taskGroupID uint, runKind, status string) ([]TaskRun, error)
 	ListRunningRuns(ctx context.Context) ([]TaskRun, error)
+	ListLatestRunsByTaskGroup(ctx context.Context) (map[uint]TaskRun, error)
 
 	// Stage operations
 	CreateStage(ctx context.Context, stage *TaskRunStage) error
 	GetStage(ctx context.Context, stageID string) (*TaskRunStage, error)
 	UpdateStage(ctx context.Context, stageID string, patch *StagePatch) error
 	GetStagesByRun(ctx context.Context, runID string) ([]TaskRunStage, error)
+	GetStagesByRunIDs(ctx context.Context, runIDs []string) (map[string][]TaskRunStage, error)
 
 	// Unit operations
 	CreateUnit(ctx context.Context, unit *TaskRunUnit) error
@@ -138,7 +140,7 @@ func (r *GormRepository) UpdateRun(ctx context.Context, runID string, patch *Run
 // ListRuns 列出Runs
 func (r *GormRepository) ListRuns(ctx context.Context, limit int) ([]TaskRun, error) {
 	var runs []TaskRun
-	query := r.db.WithContext(ctx).Order("created_at DESC")
+	query := r.db.WithContext(ctx).Order("created_at DESC, id DESC")
 	if limit > 0 {
 		query = query.Limit(limit)
 	}
@@ -149,7 +151,7 @@ func (r *GormRepository) ListRuns(ctx context.Context, limit int) ([]TaskRun, er
 // ListRunsFiltered 按条件筛选运行记录
 func (r *GormRepository) ListRunsFiltered(ctx context.Context, limit int, taskGroupID uint, runKind, status string) ([]TaskRun, error) {
 	var runs []TaskRun
-	query := r.db.WithContext(ctx).Order("created_at DESC")
+	query := r.db.WithContext(ctx).Order("created_at DESC, id DESC")
 
 	// 按 TaskGroupID 筛选
 	if taskGroupID > 0 {
@@ -185,6 +187,29 @@ func (r *GormRepository) ListRunningRuns(ctx context.Context) ([]TaskRun, error)
 	}
 	err := r.db.WithContext(ctx).Where("status IN ?", values).Find(&runs).Error
 	return runs, err
+}
+
+// ListLatestRunsByTaskGroup 单次聚合查询返回每个任务组的最新一条未删除运行记录（L-19 & L-23）。
+// 子查询显式过滤 deleted_at IS NULL，防止软删除最新运行后导致该任务组在结果中消失。
+func (r *GormRepository) ListLatestRunsByTaskGroup(ctx context.Context) (map[uint]TaskRun, error) {
+	var runs []TaskRun
+	const latestPerGroupSubQuery = `
+		SELECT id FROM (
+			SELECT id, ROW_NUMBER() OVER (PARTITION BY task_group_id ORDER BY created_at DESC, id DESC) AS rn
+			FROM task_runs
+			WHERE task_group_id > 0 AND deleted_at IS NULL
+		) WHERE rn = 1
+	`
+	if err := r.db.WithContext(ctx).Where("id IN (" + latestPerGroupSubQuery + ")").Find(&runs).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[uint]TaskRun, len(runs))
+	for _, run := range runs {
+		if run.TaskGroupID > 0 {
+			result[run.TaskGroupID] = run
+		}
+	}
+	return result, nil
 }
 
 // ==================== Stage Operations ====================
@@ -256,6 +281,49 @@ func (r *GormRepository) GetStagesByRun(ctx context.Context, runID string) ([]Ta
 	var stages []TaskRunStage
 	err := r.db.WithContext(ctx).Where("task_run_id = ?", runID).Order("stage_order ASC").Find(&stages).Error
 	return stages, err
+}
+
+// GetStagesByRunIDs 批量获取多个 Run 的所有 Stages（分片 500 条规避 SQLite 参数上限，L-19 消除 N+1）。
+func (r *GormRepository) GetStagesByRunIDs(ctx context.Context, runIDs []string) (map[string][]TaskRunStage, error) {
+	result := make(map[string][]TaskRunStage)
+	if len(runIDs) == 0 {
+		return result, nil
+	}
+
+	uniqueIDs := make([]string, 0, len(runIDs))
+	seen := make(map[string]struct{}, len(runIDs))
+	for _, id := range runIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return result, nil
+	}
+
+	const batchSize = 500
+	for start := 0; start < len(uniqueIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		var batch []TaskRunStage
+		if err := r.db.WithContext(ctx).
+			Where("task_run_id IN ?", uniqueIDs[start:end]).
+			Order("stage_order ASC").
+			Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		for _, st := range batch {
+			result[st.TaskRunID] = append(result[st.TaskRunID], st)
+		}
+	}
+	return result, nil
 }
 
 // ==================== Unit Operations ====================

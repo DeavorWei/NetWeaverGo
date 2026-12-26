@@ -81,7 +81,7 @@ func (s *TaskGroupService) ListTaskGroups() ([]TaskGroupListView, error) {
 	}
 
 	runsByTaskGroup := s.latestRunsByTaskGroup()
-	activeRunCount := s.activeRunCounts(runsByTaskGroup)
+	activeRunCount, activeErr := s.activeRunCounts()
 	result := make([]TaskGroupListView, 0, len(groups))
 	for _, group := range groups {
 		latestRun, hasRun := runsByTaskGroup[group.ID]
@@ -98,6 +98,7 @@ func (s *TaskGroupService) ListTaskGroups() ([]TaskGroupListView, error) {
 			latestRunFinishedAt = formatRunTime(latestRun.FinishedAt)
 		}
 		activeCount := activeRunCount[group.ID]
+		canEdit := activeErr == nil && activeCount == 0
 		view := normalizeTaskGroupListView(TaskGroupListView{
 			ID:                  group.ID,
 			Name:                strings.TrimSpace(group.Name),
@@ -117,7 +118,7 @@ func (s *TaskGroupService) ListTaskGroups() ([]TaskGroupListView, error) {
 			LatestRunStartedAt:  latestRunStartedAt,
 			LatestRunFinishedAt: latestRunFinishedAt,
 			ActiveRunCount:      activeCount,
-			CanEdit:             activeCount == 0,
+			CanEdit:             canEdit,
 			Tags:                append([]string(nil), group.Tags...),
 			EnableRawLog:        group.EnableRawLog,
 			ScheduleEnabled:     group.ScheduleEnabled,
@@ -179,7 +180,11 @@ func (s *TaskGroupService) UpdateTaskGroup(id uint, group models.TaskGroup) (*mo
 		return nil, err
 	}
 
-	if !s.canEditTaskGroup(existing.ID) {
+	canEdit, checkErr := s.canEditTaskGroup(existing.ID)
+	if checkErr != nil {
+		return nil, fmt.Errorf("校验任务活跃运行状态失败，暂不可编辑: %w", checkErr)
+	}
+	if !canEdit {
 		return nil, fmt.Errorf("任务存在活跃运行，当前不可编辑")
 	}
 
@@ -194,7 +199,11 @@ func (s *TaskGroupService) UpdateTaskGroup(id uint, group models.TaskGroup) (*mo
 
 // DeleteTaskGroup 删除任务组（L-10 修复：删除前同步注销调度器中的定时任务）
 func (s *TaskGroupService) DeleteTaskGroup(id uint) error {
-	if !s.canEditTaskGroup(id) {
+	canEdit, checkErr := s.canEditTaskGroup(id)
+	if checkErr != nil {
+		return fmt.Errorf("校验任务活跃运行状态失败，暂不可删除: %w", checkErr)
+	}
+	if !canEdit {
 		return fmt.Errorf("任务存在活跃运行，当前不可删除")
 	}
 
@@ -228,58 +237,65 @@ func (s *TaskGroupService) StartTaskGroup(id uint) (string, error) {
 	return s.launchService.StartTaskGroup(context.Background(), id)
 }
 
-func (s *TaskGroupService) canEditTaskGroup(taskGroupID uint) bool {
-	if s.taskexec == nil || taskGroupID == 0 {
-		return true
+// canEditTaskGroup 判断任务组当前是否可编辑（L-23 修复：直查 ListRunningRuns 精确判定，
+// 查库异常时 fail-closed 返回 (false, err)，杜绝异常场景下放行编辑/删除运行中的任务组）
+func (s *TaskGroupService) canEditTaskGroup(taskGroupID uint) (bool, error) {
+	if s.taskexec == nil || s.taskexec.GetRepository() == nil || taskGroupID == 0 {
+		return true, nil
 	}
 
-	runs, err := s.taskexec.ListRuns(200)
+	runs, err := s.taskexec.GetRepository().ListRunningRuns(context.Background())
 	if err != nil {
-		return true
+		logger.Warn("TaskGroupService", "-", "查询活跃运行失败(canEditTaskGroup): id=%d, err=%v", taskGroupID, err)
+		return false, err
 	}
 	for _, run := range runs {
 		status := strings.TrimSpace(run.Status)
 		if run.TaskGroupID == taskGroupID && taskexec.IsActiveRunStatus(status) {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
+// latestRunsByTaskGroup 单次聚合 SQL 获取每个任务组的最新一条运行摘要（L-19 修复：消除 500+ N+1 查询）
 func (s *TaskGroupService) latestRunsByTaskGroup() map[uint]*taskexec.RunSummary {
 	result := make(map[uint]*taskexec.RunSummary)
-	if s.taskexec == nil {
+	if s.taskexec == nil || s.taskexec.GetRepository() == nil {
 		return result
 	}
 
-	runs, err := s.taskexec.ListRuns(500)
+	latestByGroup, err := s.taskexec.GetRepository().ListLatestRunsByTaskGroup(context.Background())
 	if err != nil {
+		logger.Warn("TaskGroupService", "-", "聚合查询各任务组最新运行失败: %v", err)
 		return result
 	}
 
-	for _, run := range runs {
-		if run == nil || run.TaskGroupID == 0 {
+	builder := taskexec.NewSnapshotBuilder()
+	for groupID, run := range latestByGroup {
+		if groupID == 0 {
 			continue
 		}
-		if _, exists := result[run.TaskGroupID]; !exists {
-			result[run.TaskGroupID] = run
-		}
+		r := run
+		result[groupID] = builder.BuildSummary(&r, nil)
 	}
 	return result
 }
 
-func (s *TaskGroupService) activeRunCounts(runsByTaskGroup map[uint]*taskexec.RunSummary) map[uint]int {
+// activeRunCounts 单次 SQL 统计各任务组的活跃运行数（L-19 & L-23 修复：消除 500 条历史截断与 N+1；查询异常时显式返回错误）
+func (s *TaskGroupService) activeRunCounts() (map[uint]int, error) {
 	result := make(map[uint]int)
-	if s.taskexec == nil {
-		return result
+	if s.taskexec == nil || s.taskexec.GetRepository() == nil {
+		return result, nil
 	}
 
-	runs, err := s.taskexec.ListRuns(500)
+	runs, err := s.taskexec.GetRepository().ListRunningRuns(context.Background())
 	if err != nil {
-		return result
+		logger.Warn("TaskGroupService", "-", "查询活跃运行计数失败: %v", err)
+		return result, err
 	}
 	for _, run := range runs {
-		if run == nil || run.TaskGroupID == 0 {
+		if run.TaskGroupID == 0 {
 			continue
 		}
 		if !taskexec.IsActiveRunStatus(strings.TrimSpace(run.Status)) {
@@ -287,7 +303,7 @@ func (s *TaskGroupService) activeRunCounts(runsByTaskGroup map[uint]*taskexec.Ru
 		}
 		result[run.TaskGroupID]++
 	}
-	return result
+	return result, nil
 }
 
 func formatRunTime(value time.Time) string {
@@ -417,20 +433,26 @@ func (s *TaskGroupService) buildTaskGroupDetail(taskGroup *models.TaskGroup) (*T
 
 	missingDevices := sortedUintKeys(missingDeviceSet)
 	missingCommandIDs := sortedUintKeys(missingCommandSet)
-	canEdit := s.canEditTaskGroup(taskGroup.ID)
+
+	// L-19 & L-23 修复：详情页单次查 ListRunningRuns 复用于 ActiveRunCount 与 CanEdit（查库异常 fail-closed），
+	// 单次按 taskGroupID limit=1 查最新运行，彻底消除 1200+ 次 N+1 查询。
+	activeCounts, activeErr := s.activeRunCounts()
+	activeRunCount := activeCounts[taskGroup.ID]
+	canEdit := activeErr == nil && activeRunCount == 0
 	editDisabledReason := ""
-	if !canEdit {
+	if activeErr != nil {
+		editDisabledReason = "校验任务活跃运行状态失败，暂不可编辑"
+	} else if !canEdit {
 		editDisabledReason = "任务存在活跃运行，当前不可编辑"
 	}
 
-	latestRuns := s.latestRunsByTaskGroup()
-	latestRun := latestRuns[taskGroup.ID]
-	activeRunCount := s.activeRunCounts(latestRuns)[taskGroup.ID]
 	latestRunID := ""
 	latestRunStatus := "pending"
-	if latestRun != nil {
-		latestRunID = latestRun.RunID
-		latestRunStatus = latestRun.Status
+	if s.taskexec != nil && s.taskexec.GetRepository() != nil {
+		if runs, rErr := s.taskexec.GetRepository().ListRunsFiltered(context.Background(), 1, taskGroup.ID, "", ""); rErr == nil && len(runs) > 0 {
+			latestRunID = runs[0].ID
+			latestRunStatus = runs[0].Status
+		}
 	}
 
 	return &TaskGroupDetailViewModel{

@@ -200,42 +200,49 @@ func (s *TaskExecutionService) ListRunning() []*ExecutionSnapshot {
 	return s.runtime.ListRunningSnapshots()
 }
 
-// ListRuns 获取历史运行记录
+// ListRuns 获取历史运行记录（L-19 修复：批量查询 Stage，SQL 次数从 1+N 降至恒定 2 次）
 func (s *TaskExecutionService) ListRuns(limit int) ([]*RunSummary, error) {
-	runs, err := s.repo.ListRuns(context.Background(), limit)
+	ctx := context.Background()
+	runs, err := s.repo.ListRuns(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
-
-	summaries := make([]*RunSummary, 0, len(runs))
-	builder := NewSnapshotBuilder()
-
-	for _, run := range runs {
-		stages, _ := s.repo.GetStagesByRun(context.Background(), run.ID)
-		summary := builder.BuildSummary(&run, stages)
-		summaries = append(summaries, summary)
-	}
-
-	return summaries, nil
+	return s.buildRunSummaries(ctx, runs), nil
 }
 
-// ListRunsFiltered 按条件筛选历史运行记录
+// ListRunsFiltered 按条件筛选历史运行记录（L-19 修复：批量查询 Stage，SQL 次数从 1+N 降至恒定 2 次）
 func (s *TaskExecutionService) ListRunsFiltered(limit int, taskGroupID uint, runKind, status string) ([]*RunSummary, error) {
-	runs, err := s.repo.ListRunsFiltered(context.Background(), limit, taskGroupID, runKind, status)
+	ctx := context.Background()
+	runs, err := s.repo.ListRunsFiltered(ctx, limit, taskGroupID, runKind, status)
 	if err != nil {
 		return nil, err
 	}
+	return s.buildRunSummaries(ctx, runs), nil
+}
 
+func (s *TaskExecutionService) buildRunSummaries(ctx context.Context, runs []TaskRun) []*RunSummary {
 	summaries := make([]*RunSummary, 0, len(runs))
-	builder := NewSnapshotBuilder()
-
-	for _, run := range runs {
-		stages, _ := s.repo.GetStagesByRun(context.Background(), run.ID)
-		summary := builder.BuildSummary(&run, stages)
-		summaries = append(summaries, summary)
+	if len(runs) == 0 {
+		return summaries
 	}
 
-	return summaries, nil
+	runIDs := make([]string, 0, len(runs))
+	for _, run := range runs {
+		runIDs = append(runIDs, run.ID)
+	}
+	stagesByRun, err := s.repo.GetStagesByRunIDs(ctx, runIDs)
+	if err != nil {
+		logger.Warn("TaskExec", "-", "批量加载运行阶段失败，将降级返回基础摘要: count=%d, err=%v", len(runIDs), err)
+		stagesByRun = nil
+	}
+
+	builder := NewSnapshotBuilder()
+	for i := range runs {
+		run := runs[i]
+		summary := builder.BuildSummary(&run, stagesByRun[run.ID])
+		summaries = append(summaries, summary)
+	}
+	return summaries
 }
 
 // GetRunStatus 获取运行状态

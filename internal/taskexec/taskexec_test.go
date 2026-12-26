@@ -721,7 +721,8 @@ func TestHandleCancellationPersistsTerminalStatusAfterContextCancel(t *testing.T
 	gotRun, err := repo.GetRun(context.Background(), run.ID)
 	require.NoError(t, err)
 	assert.Equal(t, string(RunStatusCancelled), gotRun.Status)
-	assert.Equal(t, 100, gotRun.Progress)
+	// L-18 修复：唯一 Unit 在取消时尚未完成，取消终态进度应为真实完成比例 0%，而非强行置 100%
+	assert.Equal(t, 0, gotRun.Progress)
 	assert.NotNil(t, gotRun.FinishedAt)
 
 	gotStage, err := repo.GetStage(context.Background(), stage.ID)

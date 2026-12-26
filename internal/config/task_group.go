@@ -139,6 +139,7 @@ func UpdateTaskGroupScheduleConfig(id uint, enabled bool, scheduleType, cronExpr
 		"schedule_type":     scheduleType,
 		"cron_expression":   cronExpr,
 		"once_scheduled_at": onceAt,
+		"schedule_error":    "",
 		"updated_at":        time.Now(),
 	}
 	res := DB.Model(&models.TaskGroup{}).Where("id = ?", id).Updates(updates)

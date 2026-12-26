@@ -131,6 +131,12 @@ func (s *ScheduleUIService) EnableSchedule(taskGroupID uint) error {
 		return nil // 已启用，无需操作
 	}
 
+	candidate := *group
+	candidate.ScheduleEnabled = true
+	if err := s.validator.ValidateScheduleConfig(&candidate); err != nil {
+		return fmt.Errorf("调度配置校验失败: %w", err)
+	}
+
 	if err := config.UpdateTaskGroupScheduleConfig(taskGroupID, true, group.ScheduleType, group.CronExpression, group.OnceScheduledAt); err != nil {
 		return fmt.Errorf("更新任务组调度配置失败: %w", err)
 	}

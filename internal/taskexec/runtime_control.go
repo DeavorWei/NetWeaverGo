@@ -323,19 +323,23 @@ func storeLogsForUnit(store *report.ExecutionLogStore, unitKey string, maxLogs i
 
 // handleCancellation 处理取消
 func (m *RuntimeManager) handleCancellation(runtimeCtx *defaultRuntimeContext, runID string) {
+	m.handleCancellationWithPlannedStages(runtimeCtx, runID, 0)
+}
+
+// handleCancellationWithPlannedStages 处理取消，先收敛各 Stage/Unit 的取消态与真实完成进度，
+// 再结合计划总阶段数写入 Run 终态进度（L-18：防止多阶段任务在阶段间隙取消时误报 100%）。
+func (m *RuntimeManager) handleCancellationWithPlannedStages(runtimeCtx *defaultRuntimeContext, runID string, plannedStages int) {
 	handler := NewErrorHandler(runID)
 	pCtx := runtimeCtx.persistenceCtx()
-	finishRunWithStatus(handler, runtimeCtx, string(RunStatusCancelled), "写入运行取消状态")
 
 	stages, err := m.repo.GetStagesByRun(pCtx, runID)
 	if err != nil {
 		handler.LogUpdateError("取消时读取 Stage 列表", err)
-		m.emitTerminalSnapshot(runtimeCtx, string(RunStatusCancelled))
-		emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelWarn, "任务已取消")
-		return
+	} else {
+		m.projectCancellationToStages(runtimeCtx, handler, stages)
 	}
 
-	m.projectCancellationToStages(runtimeCtx, handler, stages)
+	finishRunWithStatusWithPlannedStages(handler, runtimeCtx, string(RunStatusCancelled), plannedStages, "写入运行取消状态")
 	m.emitTerminalSnapshot(runtimeCtx, string(RunStatusCancelled))
 	emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelWarn, "任务已取消")
 }
@@ -411,7 +415,7 @@ func (m *RuntimeManager) projectCancellationToStages(runtimeCtx *defaultRuntimeC
 			continue
 		}
 		m.projectCancellationToUnits(runtimeCtx, handler, units)
-		applyProjectedStageCompletion(handler, runtimeCtx, stage.ID, units, true, time.Now(), fmt.Sprintf("取消时汇总 Stage[%s]", stage.ID))
+		applyProjectedStageCompletionWithTotal(handler, runtimeCtx, stage.ID, units, stage.TotalUnits, true, time.Now(), fmt.Sprintf("取消时汇总 Stage[%s]", stage.ID))
 	}
 }
 
@@ -419,6 +423,10 @@ func (m *RuntimeManager) projectCancellationToStages(runtimeCtx *defaultRuntimeC
 // 先收敛该 Stage 下全部非终态 Unit 为 cancelled，再一次性汇总 Stage 统计与终态。
 func (m *RuntimeManager) reconcileCancelledStage(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stageID string) {
 	pCtx := runtimeCtx.persistenceCtx()
+	plannedTotal := 0
+	if stage, sErr := m.repo.GetStage(pCtx, stageID); sErr == nil && stage != nil {
+		plannedTotal = stage.TotalUnits
+	}
 	units, err := m.repo.GetUnitsByStage(pCtx, stageID)
 	if err != nil {
 		handler.LogUpdateError(fmt.Sprintf("取消收敛读取 Stage[%s] Unit 列表", stageID), err)
@@ -426,13 +434,17 @@ func (m *RuntimeManager) reconcileCancelledStage(runtimeCtx *defaultRuntimeConte
 		return
 	}
 	m.projectCancellationToUnits(runtimeCtx, handler, units)
-	applyProjectedStageCompletion(handler, runtimeCtx, stageID, units, true, time.Now(), fmt.Sprintf("取消时汇总 Stage[%s]", stageID))
+	applyProjectedStageCompletionWithTotal(handler, runtimeCtx, stageID, units, plannedTotal, true, time.Now(), fmt.Sprintf("取消时汇总 Stage[%s]", stageID))
 }
 
 // reconcileFailedStageUnits 在物化失败、执行器缺失、同步 Stage panic 或阶段异常终止时，
 // 收敛尚未终态的 Unit 为 failed，并强制将 Stage 终态写入 failed（避免 0 Unit 或全 unsupported 时被误算为 completed）。
 func (m *RuntimeManager) reconcileFailedStageUnits(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stageID, reason string) {
 	pCtx := runtimeCtx.persistenceCtx()
+	plannedTotal := 0
+	if stage, sErr := m.repo.GetStage(pCtx, stageID); sErr == nil && stage != nil {
+		plannedTotal = stage.TotalUnits
+	}
 	units, err := m.repo.GetUnitsByStage(pCtx, stageID)
 	if err != nil {
 		handler.LogUpdateError(fmt.Sprintf("异常收敛读取 Stage[%s] Unit 列表", stageID), err)
@@ -441,9 +453,14 @@ func (m *RuntimeManager) reconcileFailedStageUnits(runtimeCtx *defaultRuntimeCon
 	}
 	now := time.Now()
 	failedStatus := string(UnitStatusFailed)
+	priorSucceeded := 0
 	for idx := range units {
 		unit := &units[idx]
 		if UnitStatus(unit.Status).IsTerminal() {
+			switch UnitStatus(unit.Status) {
+			case UnitStatusCompleted, UnitStatusPartial, UnitStatusUnsupported:
+				priorSucceeded++
+			}
 			continue
 		}
 		handler.UpdateUnitBestEffort(runtimeCtx, unit.ID, &UnitPatch{
@@ -455,11 +472,20 @@ func (m *RuntimeManager) reconcileFailedStageUnits(runtimeCtx *defaultRuntimeCon
 		unit.ErrorMessage = reason
 		unit.FinishedAt = &now
 	}
-	projection := projectStageCompletion(units, false)
+	projection := projectStageCompletionWithTotal(units, plannedTotal, false)
+	denominator := len(units)
+	if plannedTotal > denominator {
+		denominator = plannedTotal
+	}
+	// 仅将异常兜底前已实际执行成功的单元计入失败阶段完成度，避免全量失败或未启动即崩溃的 Stage 进度跳变为 100%（L-18）
+	realProgress := 0
+	if denominator > 0 {
+		realProgress = priorSucceeded * 100 / denominator
+	}
 	stageFailed := string(StageStatusFailed)
 	handler.UpdateStageBestEffort(runtimeCtx, stageID, &StagePatch{
 		Status:         &stageFailed,
-		Progress:       &projection.Progress,
+		Progress:       &realProgress,
 		CompletedUnits: &projection.CompletedUnits,
 		SuccessUnits:   &projection.SuccessUnits,
 		FailedUnits:    &projection.FailedUnits,

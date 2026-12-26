@@ -8,7 +8,7 @@ type TaskScheduleLog struct {
 	TaskGroupID    uint       `json:"taskGroupId" gorm:"index;not null"`
 	TaskGroupName  string     `json:"taskGroupName"`
 	CronExpression string     `json:"cronExpression"`
-	TriggeredAt    time.Time  `json:"triggeredAt"`
+	TriggeredAt    time.Time  `json:"triggeredAt" gorm:"index"`
 	ActualRunAt    *time.Time `json:"actualRunAt,omitempty"`
 	RunID          string     `json:"runId,omitempty"`
 	Status         string     `json:"status"`

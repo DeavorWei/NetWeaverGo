@@ -50,6 +50,10 @@ func (r *ExecutorRegistry) Get(kind string) (StageExecutor, bool) {
 // executePlan 执行计划
 func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *TaskRun, plan *ExecutionPlan) {
 	handler := NewErrorHandler(run.ID)
+	plannedStages := 0
+	if plan != nil {
+		plannedStages = len(plan.Stages)
+	}
 	// 先注册资源清理，再注册顶层 panic recover（LIFO 保证先落终态快照再释放 logStore 与内存引用）
 	defer m.finalizeRunResources(run.ID, runtimeCtx)
 	defer func() {
@@ -59,7 +63,7 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 			panicMsg := fmt.Sprintf("执行计划内部异常(panic): %v", r)
 			m.emitError(run.ID, "", "", panicMsg)
 			m.reconcileNonTerminalOnAbortOrPanic(runtimeCtx, handler, run.ID, panicMsg)
-			finishRunWithStatus(handler, runtimeCtx, string(RunStatusFailed), "panic 兜底写入失败终态")
+			finishRunWithStatusWithPlannedStages(handler, runtimeCtx, string(RunStatusFailed), plannedStages, "panic 兜底写入失败终态")
 			m.persistRunMetrics(runtimeCtx, run.ID)
 			m.emitTerminalSnapshot(runtimeCtx, string(RunStatusFailed))
 			emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelError, fmt.Sprintf("任务异常终止: %v", r))
@@ -68,7 +72,7 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 
 	// 若在异步调度开始前已被取消，直接进入取消收尾，避免无意义的 pending -> running -> cancelled 跳变
 	if runtimeCtx.IsCancelled() {
-		m.handleCancellation(runtimeCtx, run.ID)
+		m.handleCancellationWithPlannedStages(runtimeCtx, run.ID, plannedStages)
 		return
 	}
 
@@ -80,7 +84,7 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 	}, "更新运行状态为 running"); err != nil {
 		m.emitError(run.ID, "", "", fmt.Sprintf("更新运行状态失败: %v", err))
 		// L-05 修复：早期启动写入失败时尽力补偿写入 failed 终态并通知前端，防止 Run 永久停留 pending
-		finishRunWithStatus(handler, runtimeCtx, string(RunStatusFailed), "启动失败兜底写入失败终态")
+		finishRunWithStatusWithPlannedStages(handler, runtimeCtx, string(RunStatusFailed), plannedStages, "启动失败兜底写入失败终态")
 		m.emitTerminalSnapshot(runtimeCtx, string(RunStatusFailed))
 		emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelError, fmt.Sprintf("任务启动失败: %v", err))
 		return
@@ -89,20 +93,23 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 	// 发射开始事件
 	emitProjectedRunEvent(runtimeCtx, EventTypeRunStarted, EventLevelInfo, "任务开始执行")
 
-	// 记录每个阶段的执行结果
+	// 记录每个阶段的执行结果及未能落库的跳过阶段（供 L-15/L-16 终态计算兜底）
 	stageResults := make(map[string]error)
+	var unpersistedSkippedStages []TaskRunStage
 
 	// 按顺序执行Stage
 	for i, stagePlan := range plan.Stages {
 		if runtimeCtx.IsCancelled() {
-			m.handleCancellation(runtimeCtx, run.ID)
+			m.handleCancellationWithPlannedStages(runtimeCtx, run.ID, plannedStages)
 			return
 		}
 
 		// 检查阶段依赖
 		if shouldSkip, reason := evaluateStageDependencyPolicy(plan.RunKind, stagePlan, stageResults); shouldSkip {
 			logger.Warn("TaskExec", run.ID, "跳过 Stage %s: %s", stagePlan.Name, reason)
-			m.skipStage(runtimeCtx, run.ID, &stagePlan, reason)
+			if skippedStage, persisted := m.skipStage(runtimeCtx, run.ID, &stagePlan, reason); !persisted && skippedStage != nil {
+				unpersistedSkippedStages = append(unpersistedSkippedStages, *skippedStage)
+			}
 			stageResults[stagePlan.Kind] = fmt.Errorf("skipped: %s", reason)
 			continue
 		}
@@ -116,7 +123,7 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 		if err := m.executeStage(runtimeCtx, run.ID, &stagePlan, i, len(plan.Stages)); err != nil {
 			// L-04 修复：取消错误必须优先进入 handleCancellation，禁止被拓扑等失败策略劫持为 abortPlan
 			if IsContextCancelled(runtimeCtx, err) {
-				m.handleCancellation(runtimeCtx, run.ID)
+				m.handleCancellationWithPlannedStages(runtimeCtx, run.ID, plannedStages)
 				return
 			}
 			stageResults[stagePlan.Kind] = err
@@ -124,7 +131,7 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 
 			if shouldAbort, reason := evaluateStageFailurePolicy(plan.RunKind, stagePlan, err); shouldAbort {
 				logger.Error("TaskExec", run.ID, "阶段失败触发计划中止: stage=%s, reason=%s", stagePlan.Name, reason)
-				m.abortPlan(runtimeCtx, run.ID, reason)
+				m.abortPlanWithRemainingStages(runtimeCtx, run.ID, reason, plan.Stages[i+1:], plannedStages)
 				return
 			}
 		} else {
@@ -135,13 +142,13 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 	}
 
 	if runtimeCtx.IsCancelled() {
-		m.handleCancellation(runtimeCtx, run.ID)
+		m.handleCancellationWithPlannedStages(runtimeCtx, run.ID, plannedStages)
 		return
 	}
 
-	// 计算最终状态
-	finalStatus := m.calculateFinalStatus(runtimeCtx, run.ID)
-	finishRunWithStatus(handler, runtimeCtx, finalStatus, "写入运行终态")
+	// 计算最终状态（L-16：读库重试 + SnapshotHub 回退 + 未落库跳过阶段补偿）
+	finalStatus := m.calculateFinalStatusWithExtras(runtimeCtx, run.ID, unpersistedSkippedStages)
+	finishRunWithStatusWithPlannedStages(handler, runtimeCtx, finalStatus, plannedStages, "写入运行终态")
 
 	// 运行指标聚合落库（方案 §10.2）：终态写入后、结束事件前完成
 	m.persistRunMetrics(runtimeCtx, run.ID)
@@ -196,8 +203,11 @@ func stringsTrim(value string) string {
 }
 
 // skipStage 跳过阶段
-func (m *RuntimeManager) skipStage(runtimeCtx *defaultRuntimeContext, runID string, stagePlan *StagePlan, reason string) {
-	// 创建跳过的 Stage 记录
+// L-15 修复：改用 persistenceCtx 并执行最多 3 次退避重试；若仍落库失败，明确记错且不伪造 SnapshotHub 阶段记录，
+// 返回 (*TaskRunStage, false) 供调用方在内存中感知该跳过阶段，避免 DB/快照漂移或终态误判。
+func (m *RuntimeManager) skipStage(runtimeCtx *defaultRuntimeContext, runID string, stagePlan *StagePlan, reason string) (*TaskRunStage, bool) {
+	handler := NewErrorHandler(runID)
+	now := time.Now()
 	stage := &TaskRunStage{
 		ID:         newStageID(),
 		TaskRunID:  runID,
@@ -206,23 +216,52 @@ func (m *RuntimeManager) skipStage(runtimeCtx *defaultRuntimeContext, runID stri
 		StageOrder: stagePlan.Order,
 		Status:     string(StageStatusSkipped),
 		TotalUnits: 0,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
-	m.repo.CreateStage(runtimeCtx.ctx, stage)
+
+	pCtx := runtimeCtx.persistenceCtx()
+	backoffs := []time.Duration{0, 50 * time.Millisecond, 150 * time.Millisecond}
+	var createErr error
+	for _, wait := range backoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		createErr = m.repo.CreateStage(pCtx, stage)
+		if createErr == nil {
+			break
+		}
+	}
+	if createErr != nil {
+		handler.LogUpdateError("创建跳过 Stage 记录", createErr)
+		m.emitError(runID, stage.ID, "", fmt.Sprintf("创建跳过 Stage 记录失败(%s): %v", stagePlan.Name, createErr))
+		return stage, false
+	}
+
 	if m.snapshotHub != nil {
 		m.snapshotHub.UpsertStage(runID, stage)
 	}
 
 	emitProjectedStageEvent(runtimeCtx, stage.ID, EventTypeStageSkipped, EventLevelWarn,
 		fmt.Sprintf("Stage %s 被跳过: %s", stagePlan.Name, reason))
+	return stage, true
 }
 
 // abortPlan 中止计划执行
 func (m *RuntimeManager) abortPlan(runtimeCtx *defaultRuntimeContext, runID, reason string) {
+	m.abortPlanWithRemainingStages(runtimeCtx, runID, reason, nil, 0)
+}
+
+// abortPlanWithRemainingStages 中止计划执行，并将尚未执行的剩余阶段标记为 skipped (0%)，
+// 使 DB、SnapshotHub 与前端进度在多阶段中止时保持一致（L-18）。
+func (m *RuntimeManager) abortPlanWithRemainingStages(runtimeCtx *defaultRuntimeContext, runID, reason string, remainingStages []StagePlan, plannedStages int) {
 	handler := NewErrorHandler(runID)
 	m.reconcileNonTerminalOnAbortOrPanic(runtimeCtx, handler, runID, reason)
-	finishRunWithStatus(handler, runtimeCtx, string(RunStatusAborted), "写入运行中止状态")
+	for i := range remainingStages {
+		rem := remainingStages[i]
+		m.skipStage(runtimeCtx, runID, &rem, reason)
+	}
+	finishRunWithStatusWithPlannedStages(handler, runtimeCtx, string(RunStatusAborted), plannedStages, "写入运行中止状态")
 	m.emitTerminalSnapshot(runtimeCtx, string(RunStatusAborted))
 	emitProjectedRunEvent(runtimeCtx, EventTypeRunAborted, EventLevelError, fmt.Sprintf("任务中止: %s", reason))
 }
@@ -372,21 +411,116 @@ func (m *RuntimeManager) handleStageError(runtimeCtx *defaultRuntimeContext, run
 
 // calculateFinalStatus 计算最终状态
 func (m *RuntimeManager) calculateFinalStatus(runtimeCtx *defaultRuntimeContext, runID string) string {
-	stages, err := m.repo.GetStagesByRun(runtimeCtx.persistenceCtx(), runID)
-	if err != nil {
-		return string(RunStatusFailed)
-	}
-	return projectRunFinalStatus(stages)
+	return m.calculateFinalStatusWithExtras(runtimeCtx, runID, nil)
 }
 
+// calculateFinalStatusWithExtras 计算最终状态（L-16 修复：读库失败重试 3 次，再回退 SnapshotHub 阶段状态，
+// 仅在 DB 与快照均无有效阶段时才兜底返回 failed 并记录明确错误事件）。
+func (m *RuntimeManager) calculateFinalStatusWithExtras(runtimeCtx *defaultRuntimeContext, runID string, extraStages []TaskRunStage) string {
+	pCtx := runtimeCtx.persistenceCtx()
+	backoffs := []time.Duration{0, 50 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond}
+	var (
+		stages []TaskRunStage
+		err    error
+	)
+	for _, wait := range backoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		stages, err = m.repo.GetStagesByRun(pCtx, runID)
+		if err == nil {
+			break
+		}
+	}
+	if err == nil {
+		stages = mergeUniqueStages(stages, extraStages)
+		return projectRunFinalStatus(stages)
+	}
+
+	logger.Warn("TaskExec", runID, "calculateFinalStatus 重试读库仍失败，尝试回退 SnapshotHub: err=%v", err)
+	if m.snapshotHub != nil {
+		if snap, ok := m.snapshotHub.Get(runID); ok && snap != nil && len(snap.Stages) > 0 {
+			fallbackStages := make([]TaskRunStage, 0, len(snap.Stages)+len(extraStages))
+			for _, st := range snap.Stages {
+				fallbackStages = append(fallbackStages, TaskRunStage{
+					ID:             st.ID,
+					TaskRunID:      runID,
+					StageKind:      st.Kind,
+					StageName:      st.Name,
+					StageOrder:     st.Order,
+					Status:         st.Status,
+					Progress:       st.Progress,
+					TotalUnits:     st.TotalUnits,
+					CompletedUnits: st.CompletedUnits,
+					SuccessUnits:   st.SuccessUnits,
+					FailedUnits:    st.FailedUnits,
+					CancelledUnits: st.CancelledUnits,
+					PartialUnits:   st.PartialUnits,
+				})
+			}
+			fallbackStages = mergeUniqueStages(fallbackStages, extraStages)
+			logger.Warn("TaskExec", runID, "calculateFinalStatus 已使用 SnapshotHub 回退计算终态: stages=%d", len(fallbackStages))
+			return projectRunFinalStatus(fallbackStages)
+		}
+	}
+
+	m.emitError(runID, "", "", fmt.Sprintf("计算任务最终状态失败（DB 与快照均不可用）: %v", err))
+	return string(RunStatusFailed)
+}
+
+func mergeUniqueStages(base []TaskRunStage, extras []TaskRunStage) []TaskRunStage {
+	if len(extras) == 0 {
+		return base
+	}
+	seenID := make(map[string]struct{}, len(base))
+	for _, st := range base {
+		if st.ID != "" {
+			seenID[st.ID] = struct{}{}
+		}
+	}
+	merged := make([]TaskRunStage, 0, len(base)+len(extras))
+	merged = append(merged, base...)
+	for _, ex := range extras {
+		if ex.ID != "" {
+			if _, ok := seenID[ex.ID]; ok {
+				continue
+			}
+			seenID[ex.ID] = struct{}{}
+		}
+		merged = append(merged, ex)
+	}
+	return merged
+}
+
+// finishRunWithStatus 写入 Run 终态。
 func finishRunWithStatus(handler *ErrorHandler, runtimeCtx *defaultRuntimeContext, status string, operation string) {
+	finishRunWithStatusWithPlannedStages(handler, runtimeCtx, status, 0, operation)
+}
+
+// finishRunWithStatusWithPlannedStages 写入 Run 终态，支持传入计划总阶段数作为非成功终态进度的分母下限。
+// L-18 修复：仅在 completed/partial 时将进度置 100；对 cancelled/failed/aborted 基于最新 Stage 列表与计划总阶段数计算真实进度，
+// 若读库失败则不覆盖已有进度字段，避免 0 执行的失败/取消/中止任务被误报为 100%。
+func finishRunWithStatusWithPlannedStages(handler *ErrorHandler, runtimeCtx *defaultRuntimeContext, status string, plannedStages int, operation string) {
 	now := time.Now()
-	progress := 100 // 强制设置进度为100，避免竞态条件导致的进度计算错误
-	handler.UpdateRunBestEffort(runtimeCtx, &RunPatch{
+	patch := &RunPatch{
 		Status:     &status,
-		Progress:   &progress,
 		FinishedAt: &now,
-	}, operation)
+	}
+
+	if status == string(RunStatusCompleted) || status == string(RunStatusPartial) {
+		progress := 100
+		patch.Progress = &progress
+	} else if runtimeCtx != nil && runtimeCtx.repo != nil {
+		stages, err := runtimeCtx.repo.GetStagesByRun(runtimeCtx.persistenceCtx(), runtimeCtx.runID)
+		if err == nil {
+			progress := projectRunProgressFromStagesWithTotal(stages, plannedStages)
+			patch.Progress = &progress
+		} else {
+			handler.LogUpdateError("写入非成功终态前读取 Stage 计算真实进度", err)
+		}
+	}
+
+	handler.UpdateRunBestEffort(runtimeCtx, patch, operation)
 }
 
 func finishStageWithStatus(handler *ErrorHandler, runtimeCtx *defaultRuntimeContext, stageID, status string, operation string) {

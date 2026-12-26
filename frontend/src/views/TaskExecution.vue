@@ -791,6 +791,14 @@ const progressPercent = computed(() => {
   }
 
   const runProgress = snapshot.progress ?? 0;
+  // L-18: 终态下直接采信后端权威计算的 run.progress，避免多阶段中止/取消时被已落库子阶段均值拉高到 100%
+  if (
+    ["completed", "partial", "failed", "cancelled", "aborted"].includes(
+      String(snapshot.status || ""),
+    )
+  ) {
+    return runProgress;
+  }
   if (Array.isArray(snapshot.stages) && snapshot.stages.length > 0) {
     const total = snapshot.stages.reduce(
       (sum, stage) => sum + (stage.progress || 0),

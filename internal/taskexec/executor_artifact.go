@@ -175,7 +175,7 @@ func (e *DeviceCollectExecutor) updateRunDeviceCollectionContext(taskID, deviceI
 	})
 }
 
-func (e *DeviceCollectExecutor) createTaskRawOutput(taskID, deviceIP string, result *executor.CommandResult, rawPath, normalizedPath string, resolved *ResolvedTopologyCommand) error {
+func buildTaskRawOutput(taskID, deviceIP string, result *executor.CommandResult, rawPath, normalizedPath string, resolved *ResolvedTopologyCommand) *TaskRawOutput {
 	if result == nil {
 		return nil
 	}
@@ -206,6 +206,14 @@ func (e *DeviceCollectExecutor) createTaskRawOutput(taskID, deviceIP string, res
 		output.CommandSource = resolved.CommandSource
 		output.ResolvedVendor = resolved.ResolvedVendor
 		output.VendorSource = resolved.VendorSource
+	}
+	return output
+}
+
+func (e *DeviceCollectExecutor) createTaskRawOutput(taskID, deviceIP string, result *executor.CommandResult, rawPath, normalizedPath string, resolved *ResolvedTopologyCommand) error {
+	output := buildTaskRawOutput(taskID, deviceIP, result, rawPath, normalizedPath, resolved)
+	if output == nil {
+		return nil
 	}
 	return e.db.Create(output).Error
 }
