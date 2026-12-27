@@ -1,0 +1,536 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { Library, ListTree, LoaderCircle, Search, X } from '@lucide/vue';
+import { Badge, Button, Dialog, EmptyState, Input, Tabs, Tooltip } from '@/shared/components/ui';
+import {
+  getDocFigure,
+  getDocIndex,
+  getProtocolDoc,
+  searchProtocolDocs,
+  type DocIndex,
+  type DocNavNode,
+  type DocSearchResult,
+  type ProtocolDoc,
+} from '@/shared/api/packetDecoder';
+import { openExternalURL } from '@/shared/api/os';
+import type { ParsedLayer } from '@/features/packet-decoder/engine';
+import { resolveDocKeyForLayer } from '@/features/packet-decoder/utils/docFallback';
+import { extractFigurePaths, sanitizeDocHtml } from '@/features/packet-decoder/utils/sanitizeDocHtml';
+import { getSampleByDocKey } from '@/features/packet-decoder/data/samples';
+import DocCatalogTree from './DocCatalogTree.vue';
+
+const props = withDefaults(defineProps<{
+  layers?: ParsedLayer[];
+  requestDocKey?: string | null;
+}>(), {
+  layers: () => [],
+  requestDocKey: null,
+});
+
+const emit = defineEmits<{ 'load-sample': [hex: string] }>();
+
+// ---------- on-demand caches (zero 4MB JSON in the frontend bundle) ----------
+const indexCache = new Map<string, DocNavNode>();
+const docCache = new Map<string, ProtocolDoc>();
+const figureCache = new Map<string, string>();
+const figureUrls = ref(new Map<string, string>());
+const parentOf = new Map<string, string>();
+
+const index = shallowRef<DocIndex | null>(null);
+const activeKey = ref<string | null>(null);
+const activeDoc = shallowRef<ProtocolDoc | null>(null);
+const docLoading = ref(false);
+const docError = ref('');
+const activeSectionId = ref('');
+const catalogOpen = ref(false);
+const zoomSrc = ref('');
+
+// ---------- index ----------
+onMounted(() => {
+  void loadIndex();
+});
+
+async function loadIndex(): Promise<void> {
+  try {
+    const loaded = await getDocIndex();
+    index.value = loaded;
+    parentOf.clear();
+    indexCache.clear();
+    const walk = (nodes: readonly DocNavNode[], parent: string | null): void => {
+      for (const node of nodes) {
+        indexCache.set(node.key, node);
+        if (parent !== null) parentOf.set(node.key, parent);
+        if (node.children) walk(node.children, node.key);
+      }
+    };
+    walk(loaded.tree, null);
+  } catch {
+    docError.value = '协议文档索引加载失败';
+  }
+}
+
+// ---------- doc loading ----------
+let loadSeq = 0;
+
+async function loadDoc(key: string, anchor?: string): Promise<void> {
+  if (key === '') return;
+  const seq = ++loadSeq;
+  const cached = docCache.get(key);
+  if (cached) {
+    docError.value = '';
+    docLoading.value = false;
+    applyDoc(cached, anchor);
+    return;
+  }
+  activeKey.value = key;
+  docLoading.value = true;
+  docError.value = '';
+  try {
+    const doc = await getProtocolDoc(key);
+    docCache.set(key, doc);
+    if (seq !== loadSeq) return;
+    applyDoc(doc, anchor);
+  } catch {
+    if (seq !== loadSeq) return;
+    docError.value = '协议文档加载失败：' + key;
+    activeDoc.value = null;
+  } finally {
+    if (seq === loadSeq) {
+      docLoading.value = false;
+    }
+  }
+}
+
+function applyDoc(doc: ProtocolDoc, anchor?: string): void {
+  activeKey.value = doc.key;
+  activeDoc.value = doc;
+  const anchored = anchor === undefined ? undefined : doc.anchorSectionMap[anchor];
+  if (anchored !== undefined) {
+    activeSectionId.value = anchored;
+  } else {
+    activeSectionId.value = doc.sections[0]?.id ?? '';
+  }
+}
+
+watch(() => props.requestDocKey, (key) => {
+  if (key) void loadDoc(key);
+});
+
+// ---------- layer pills ----------
+const layerPills = computed(() => {
+  const seen = new Set<string>();
+  const pills: { key: string; label: string }[] = [];
+  for (const layer of props.layers) {
+    const docKey = resolveDocKeyForLayer(layer);
+    if (docKey === null || seen.has(docKey)) continue;
+    seen.add(docKey);
+    pills.push({ key: docKey, label: layer.protocol });
+  }
+  return pills;
+});
+
+// ---------- sibling subtopics (untruncated) ----------
+const siblings = computed<DocNavNode[]>(() => {
+  if (activeKey.value === null) return [];
+  const parentKey = parentOf.get(activeKey.value);
+  if (parentKey === undefined) {
+    const roots = index.value?.tree ?? [];
+    return roots;
+  }
+  const parent = indexCache.get(parentKey);
+  return parent?.children ?? [];
+});
+
+// ---------- sections ----------
+const sectionTabs = computed(() => {
+  const doc = activeDoc.value;
+  if (doc === null) return [];
+  return doc.sections.map((section) => ({ value: section.id, label: section.title }));
+});
+
+const activeHtml = computed(() => {
+  const doc = activeDoc.value;
+  if (doc === null) return '';
+  if (doc.sections.length === 0) return '';
+  return doc.sections.find((section) => section.id === activeSectionId.value)?.html ?? '';
+});
+
+const sanitizedIntroHtml = computed(() => {
+  const intro = activeDoc.value?.introHtml ?? '';
+  return intro === '' ? '' : sanitizeDocHtml(intro);
+});
+const sanitizedHtml = computed(() => sanitizeDocHtml(activeHtml.value));
+
+const SAFE_FIGURE_DATA_URL_RE = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+$/i;
+
+// ---------- lazy figures ----------
+watch([sanitizedIntroHtml, sanitizedHtml, index], () => {
+  void loadFigures(sanitizedIntroHtml.value + '\n' + sanitizedHtml.value);
+});
+
+async function loadFigures(html: string): Promise<void> {
+  for (const path of extractFigurePaths(html)) {
+    if (figureCache.has(path)) continue;
+    figureCache.set(path, '');
+    try {
+      const dataUrl = await getDocFigure(path);
+      if (SAFE_FIGURE_DATA_URL_RE.test(dataUrl.trim())) {
+        figureCache.set(path, dataUrl.trim());
+        figureUrls.value = new Map(figureCache);
+      } else {
+        figureCache.delete(path);
+      }
+    } catch {
+      figureCache.delete(path);
+    }
+  }
+  figureUrls.value = new Map(figureCache);
+}
+
+const PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
+function substituteFigures(html: string): string {
+  let out = html;
+  for (const [path, url] of figureUrls.value) {
+    if (url === '') continue;
+    out = out.split('packet-figure://' + path).join(url);
+  }
+  return out;
+}
+
+const renderedIntroHtml = computed(() => substituteFigures(sanitizedIntroHtml.value));
+const renderedHtml = computed(() => substituteFigures(sanitizedHtml.value));
+
+const docBodyContainer = ref<HTMLElement | null>(null);
+
+// ---------- smart click handling ----------
+async function onContentClick(event: MouseEvent): Promise<void> {
+  const target = event.target as Element | null;
+  if (target === null) return;
+  // 1) links & image-map <area> hotspots take priority before image lightbox
+  const anchorEl = target.closest('a, area');
+  if (anchorEl !== null) {
+    const href = anchorEl.getAttribute('href')?.trim() ?? '';
+    if (href === '') return;
+    // external links always go to the system browser
+    if (/^https?:\/\//i.test(href)) {
+      event.preventDefault();
+      await openExternalURL(href);
+      return;
+    }
+    // cross-document links doc://key[#anchor]
+    if (/^doc:\/\//i.test(href)) {
+      event.preventDefault();
+      const rest = href.slice('doc://'.length);
+      const hashIndex = rest.indexOf('#');
+      const key = hashIndex >= 0 ? rest.slice(0, hashIndex) : rest;
+      const anchor = hashIndex >= 0 ? rest.slice(hashIndex + 1) : undefined;
+      await loadDoc(key, anchor);
+      if (anchor !== undefined) await scrollToAnchor(anchor);
+      return;
+    }
+    // in-document anchors
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const anchor = href.slice(1);
+      const doc = activeDoc.value;
+      const sectionId = doc === null ? undefined : doc.anchorSectionMap[anchor];
+      if (sectionId !== undefined) activeSectionId.value = sectionId;
+      await scrollToAnchor(anchor);
+      return;
+    }
+    // block any other unexpected navigation inside the WebView
+    event.preventDefault();
+    return;
+  }
+  // 2) lightbox for resolved figures
+  const img = target.closest('img');
+  if (img !== null) {
+    const src = img.getAttribute('src') ?? '';
+    if (SAFE_FIGURE_DATA_URL_RE.test(src) && src !== PLACEHOLDER) {
+      zoomSrc.value = src;
+    }
+  }
+}
+
+async function scrollToAnchor(anchor: string): Promise<void> {
+  await nextTick();
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  const root = docBodyContainer.value;
+  if (root === null) return;
+  const el = root.querySelector('[id="' + CSS.escape(anchor) + '"], [name="' + CSS.escape(anchor) + '"]');
+  el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// ---------- search dropdown ----------
+const searchQuery = ref('');
+const searchResults = ref<DocSearchResult[]>([]);
+const searchOpen = ref(false);
+const searchBusy = ref(false);
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+onUnmounted(() => {
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+});
+
+watch(searchQuery, (value) => {
+  if (searchTimer !== null) clearTimeout(searchTimer);
+  const q = value.trim();
+  if (q === '') {
+    searchResults.value = [];
+    searchOpen.value = false;
+    return;
+  }
+  searchTimer = setTimeout(() => {
+    void runSearch(q);
+  }, 250);
+});
+
+async function runSearch(q: string): Promise<void> {
+  searchBusy.value = true;
+  try {
+    searchResults.value = await searchProtocolDocs(q, 30);
+    searchOpen.value = true;
+  } catch {
+    searchResults.value = [];
+  } finally {
+    searchBusy.value = false;
+  }
+}
+
+function selectResult(key: string): void {
+  searchOpen.value = false;
+  searchQuery.value = '';
+  void loadDoc(key);
+}
+
+// ---------- sample loading ----------
+const hasSample = computed(() => {
+  const doc = activeDoc.value;
+  if (doc === null) return false;
+  return getSampleByDocKey(doc.key) !== undefined || (doc.sampleHex ?? '') !== '';
+});
+
+function loadSample(): void {
+  const doc = activeDoc.value;
+  if (doc === null) return;
+  const sample = getSampleByDocKey(doc.key);
+  if (sample !== undefined) {
+    emit('load-sample', sample.hex);
+    return;
+  }
+  const docSample = doc.sampleHex ?? '';
+  if (docSample !== '') emit('load-sample', docSample);
+}
+
+function openCatalog(): void {
+  catalogOpen.value = true;
+}
+
+function onCatalogOpen(key: string): void {
+  catalogOpen.value = false;
+  void loadDoc(key);
+}
+
+function clearDoc(): void {
+  activeKey.value = null;
+  activeDoc.value = null;
+  activeSectionId.value = '';
+}
+
+defineExpose({
+  openDoc: (key: string): void => {
+    void loadDoc(key);
+  },
+});
+</script>
+
+<template>
+  <section class="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card">
+    <!-- top bar -->
+    <header class="relative flex shrink-0 flex-wrap items-center gap-2 border-b border-border/80 px-3 py-2">
+      <div class="relative min-w-0 flex-1 sm:max-w-sm">
+        <Input v-model="searchQuery" size="sm" clearable placeholder="搜索协议文档…" aria-label="搜索协议文档">
+          <template #prefix><LoaderCircle v-if="searchBusy" class="size-3.5 animate-spin" aria-hidden="true" /><Search v-else class="size-3.5" aria-hidden="true" /></template>
+        </Input>
+        <div
+          v-if="searchOpen && searchResults.length > 0"
+          class="scrollbar-custom absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md"
+        >
+          <button
+            v-for="result in searchResults"
+            :key="result.key"
+            type="button"
+            class="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-bg-hover focus-visible:bg-bg-hover"
+            @click="selectResult(result.key)"
+          >
+            <span class="flex w-full items-center gap-2">
+              <span class="truncate text-[13px] text-foreground">{{ result.title }}</span>
+              <Badge variant="outline" size="sm">{{ result.category }}</Badge>
+            </span>
+            <span v-if="result.parentTitle" class="truncate text-[11px] text-muted-foreground">{{ result.parentTitle }}</span>
+          </button>
+        </div>
+      </div>
+      <Button variant="outline" size="sm" title="文档目录树" @click="openCatalog">
+        <ListTree aria-hidden="true" />目录
+      </Button>
+      <Tooltip :content="hasSample ? '载入该协议的样例报文' : '该文档没有关联样例'">
+        <Button variant="outline" size="sm" :disabled="!hasSample" @click="loadSample">
+          <Library aria-hidden="true" />载入示例
+        </Button>
+      </Tooltip>
+      <Button v-if="activeDoc !== null" variant="ghost" size="icon" title="关闭文档" aria-label="关闭文档" @click="clearDoc">
+        <X aria-hidden="true" />
+      </Button>
+    </header>
+
+    <!-- layer pills -->
+    <div v-if="layerPills.length > 0" class="scrollbar-custom flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/80 px-3 py-1.5">
+      <span class="shrink-0 text-[11px] text-muted-foreground">解码层：</span>
+      <button
+        v-for="pill in layerPills"
+        :key="pill.key"
+        type="button"
+        class="shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40"
+        :class="activeKey === pill.key ? 'border-accent bg-accent-bg text-accent' : 'border-border text-text-secondary hover:bg-bg-hover'"
+        @click="void loadDoc(pill.key)"
+      >{{ pill.label }}</button>
+    </div>
+
+    <!-- sibling subtopics -->
+    <div v-if="siblings.length > 1" class="scrollbar-custom flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/80 px-3 py-1.5">
+      <span class="shrink-0 text-[11px] text-muted-foreground">同章节：</span>
+      <button
+        v-for="sibling in siblings"
+        :key="sibling.key"
+        type="button"
+        class="shrink-0 rounded-md px-2 py-0.5 text-[11px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40"
+        :class="activeKey === sibling.key ? 'bg-accent-bg font-medium text-accent' : 'text-text-secondary hover:bg-bg-hover'"
+        @click="void loadDoc(sibling.key)"
+      >{{ sibling.title }}</button>
+    </div>
+
+    <!-- body -->
+    <div v-if="docLoading" class="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+      <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />加载文档中…
+    </div>
+    <div v-else-if="docError !== ''" class="flex flex-1 items-center justify-center text-sm text-destructive">{{ docError }}</div>
+    <EmptyState
+      v-else-if="activeDoc === null"
+      title="协议文档"
+      description="解码后点击协议层的「文档」入口，或使用上方搜索与目录浏览全量协议文档"
+    />
+    <template v-else>
+      <div ref="docBodyContainer" class="scrollbar-custom min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        <!-- intro rendered above section tabs -->
+        <div
+          v-if="renderedIntroHtml !== ''"
+          class="doc-body mb-3"
+          @click="void onContentClick($event)"
+        >
+          <div class="doc-panel__intro" v-html="renderedIntroHtml" />
+        </div>
+        <Tabs
+          v-if="sectionTabs.length > 1"
+          :model-value="activeSectionId"
+          variant="segmented"
+          :tabs="sectionTabs"
+          class="mb-3"
+          @update:model-value="activeSectionId = $event"
+        />
+        <div class="doc-body" @click="void onContentClick($event)">
+          <div class="doc-panel__content" v-html="renderedHtml" />
+        </div>
+      </div>
+    </template>
+
+    <!-- catalog dialog -->
+    <Dialog
+      :open="catalogOpen"
+      title="协议文档目录"
+      description="全部层级协议文档导航"
+      size="lg"
+      @update:open="catalogOpen = $event"
+    >
+      <div class="scrollbar-custom max-h-[60vh] overflow-y-auto">
+        <EmptyState v-if="index === null" title="索引加载中…" />
+        <DocCatalogTree v-else :nodes="index?.tree ?? []" :depth="0" :active-key="activeKey" @open="onCatalogOpen" />
+      </div>
+    </Dialog>
+
+    <!-- figure lightbox -->
+    <Dialog :open="zoomSrc !== ''" title="报文配图" size="2xl" @update:open="zoomSrc = ''">
+      <div class="flex items-center justify-center">
+        <img :src="zoomSrc" alt="协议报文配图" class="max-h-[70vh] max-w-full object-contain" />
+      </div>
+    </Dialog>
+  </section>
+</template>
+
+<style scoped>
+.doc-body :deep(h1),
+.doc-body :deep(h2),
+.doc-body :deep(h3),
+.doc-body :deep(h4),
+.doc-body :deep(h5),
+.doc-body :deep(h6) {
+  margin: 1em 0 0.5em;
+  font-weight: 600;
+  color: var(--color-foreground, #1f2937);
+  line-height: 1.4;
+}
+.doc-body :deep(h1) { font-size: 1.05rem; }
+.doc-body :deep(h2) { font-size: 1rem; }
+.doc-body :deep(h3),
+.doc-body :deep(h4) { font-size: 0.925rem; }
+.doc-body :deep(p) { margin: 0.5em 0; line-height: 1.7; }
+.doc-body :deep(ul),
+.doc-body :deep(ol) { margin: 0.5em 0; padding-left: 1.5em; line-height: 1.7; }
+.doc-body :deep(table) {
+  margin: 0.75em 0;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.doc-body :deep(th),
+.doc-body :deep(td) {
+  border: 1px solid var(--color-border, #e5e7eb);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.doc-body :deep(th) {
+  background: var(--color-muted, #f3f4f6);
+  font-weight: 600;
+}
+.doc-body :deep(pre) {
+  margin: 0.75em 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: var(--color-muted, #f3f4f6);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.doc-body :deep(code) {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+}
+.doc-body :deep(img) {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.doc-body :deep(a) {
+  color: var(--color-accent, #2563eb);
+  text-decoration: none;
+}
+.doc-body :deep(a:hover) { text-decoration: underline; }
+.doc-body :deep(figure) { margin: 0.75em 0; text-align: center; }
+.doc-body :deep(figcaption) { margin-top: 4px; font-size: 11px; color: var(--color-muted-foreground, #6b7280); }
+</style>

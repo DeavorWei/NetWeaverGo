@@ -25,6 +25,7 @@ export default tseslint.config(
         'FormData', 'HTMLElement', 'HTMLInputElement', 'HTMLDivElement', 'Element', 'Node',
         'Event', 'MouseEvent', 'KeyboardEvent', 'ResizeObserver', 'IntersectionObserver',
         'performance', 'crypto', 'alert', 'confirm', 'TextDecoder', 'TextEncoder',
+        'DOMParser', 'CSS', 'XMLSerializer', 'PointerEvent', 'KeyboardEvent',
       ].map((name) => [name, 'readonly'])),
     },
   },
@@ -64,6 +65,14 @@ export default tseslint.config(
     files: ['src/shared/components/ui/**/*.vue', 'src/pages/**/*.vue'],
     rules: {
       'vue/multi-word-component-names': 'off',
+    },
+  },
+  {
+    files: ['src/features/**/*.{ts,js,vue}'],
+    rules: {
+      // Doc HTML is sanitized through the strict allowlist sanitizer
+      // (features/packet-decoder/utils/sanitizeDocHtml.ts) before it is bound.
+      'vue/no-v-html': 'off',
     },
   },
   {

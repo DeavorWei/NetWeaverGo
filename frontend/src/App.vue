@@ -92,7 +92,7 @@
         <router-view v-slot="{ Component }">
           <Suspense>
             <template #default>
-              <keep-alive :include="['NetworkCalc', 'SNMPQuery']">
+              <keep-alive :include="['NetworkCalc', 'SNMPQuery', 'PacketDecoder']">
                 <component :is="Component" />
               </keep-alive>
             </template>

@@ -1,10 +1,10 @@
 import type { Component } from "vue";
 import {
   Activity,
-  BookOpen,
   ClipboardCheck,
   Cpu,
   Crosshair,
+  FileCode2,
   FileDiff,
   FolderOpen,
   Globe,
@@ -67,7 +67,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { key: "SNMPQuery", label: "SNMP 查询", icon: Search, group: "网络工具" },
       { key: "ConfigForge", label: "配置生成", icon: Wrench, group: "网络工具" },
       { key: "NetworkCalc", label: "子网计算", icon: Globe, group: "网络工具" },
-      { key: "ProtocolRef", label: "端口速查", icon: BookOpen, group: "网络工具" },
+      { key: "PacketDecoder", label: "报文解码", icon: FileCode2, group: "网络工具" },
       { key: "FileServers", label: "文件服务器", icon: FolderOpen, group: "网络工具" },
     ],
   },

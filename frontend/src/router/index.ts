@@ -6,7 +6,7 @@ const Commands = () => import('../views/Commands.vue')
 const Tasks = () => import('../views/Tasks.vue')
 const TaskExecution = () => import('../views/TaskExecution.vue')
 const NetworkCalc = () => import('../views/Tools/NetworkCalc.vue')
-const ProtocolRef = () => import('../views/Tools/ProtocolRef.vue')
+const PacketDecoder = () => import('../views/Tools/PacketDecoder.vue')
 const ConfigForge = () => import('../views/Tools/ConfigForge.vue')
 const BatchPing = () => import('../views/Tools/BatchPing.vue')
 const Tracert = () => import('../views/Tools/Tracert.vue')
@@ -59,9 +59,9 @@ const routes = [
     component: NetworkCalc
   },
   {
-    path: '/tools/protocol',
-    name: 'ProtocolRef',
-    component: ProtocolRef
+    path: '/tools/packet-decoder',
+    name: 'PacketDecoder',
+    component: PacketDecoder
   },
   {
     path: '/tools/config',
