@@ -18,7 +18,7 @@ const SNMPQuery = () => import('../views/SNMP/SNMPQuery.vue')
 const HardwareInventory = () => import('../views/HardwareInventory.vue')
 const Inspection = () => import('../views/Inspection.vue')
 
-const routes = [
+export const routes = [
   {
     path: '/',
     redirect: '/devices'
@@ -111,6 +111,13 @@ const routes = [
     path: '/snmp-query',
     name: 'SNMPQuery',
     component: SNMPQuery
+  },
+  {
+    // Catch-all: unknown/deep links land on the default page so the sidebar
+    // highlight (driven by route.name) always matches the rendered view.
+    path: '/:pathMatch(.*)*',
+    name: 'NotFound',
+    redirect: '/devices'
   }
 ]
 

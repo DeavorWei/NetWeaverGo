@@ -21,8 +21,14 @@ const (
 	MaxPcapFrameBytes = 65536
 )
 
+// errPcapFrameTooLarge 表示单帧捕获数据长度超过 MaxPcapFrameBytes。
+// 解析器把超限帧按截断帧优雅处理（置 Truncated=true 并跳过/终止），
+// 而不是让整份抓包文件导入失败。
+var errPcapFrameTooLarge = errors.New("pcap 单帧数据超过上限")
+
 // ParsePcap 解析 PCAP/PCAPNG 字节数据（有界）。maxFrames 非正时取默认值，
-// 超过硬上限时按硬上限截断。TotalFrames 始终统计完整文件帧数。
+// 超过硬上限时按硬上限截断。TotalFrames 始终统计完整文件帧数（包括因单帧捕获长度
+// 超限而被跳过的完整帧记录）；单帧超限、截断帧或帧数超过 maxFrames 时 Truncated 置 true。
 func ParsePcap(data []byte, maxFrames int) (*PcapImportResult, error) {
 	if len(data) > MaxPcapFileBytes {
 		return nil, fmt.Errorf("pcap 文件超过 %d 字节上限", MaxPcapFileBytes)
@@ -153,7 +159,15 @@ func parsePcapClassic(data []byte, maxFrames int) (*PcapImportResult, error) {
 		inclLen := int(order.Uint32(data[off+8 : off+12]))
 		origLen := int(order.Uint32(data[off+12 : off+16]))
 		if inclLen < 0 || inclLen > MaxPcapFrameBytes {
-			return nil, fmt.Errorf("第 %d 帧数据长度 %d 超过上限 %d", result.TotalFrames+1, inclLen, MaxPcapFrameBytes)
+			// 单帧捕获长度超限：按截断帧优雅处理，不让整份文件失败。
+			// 记录在文件内完整存在时跳过并继续解析后续帧（仍计入 TotalFrames），否则终止。
+			result.Truncated = true
+			if inclLen < 0 || inclLen > len(data)-off-16 {
+				break
+			}
+			result.TotalFrames++
+			off += 16 + inclLen
+			continue
 		}
 		if off+16+inclLen > len(data) {
 			// 帧数据被截断：优雅终止并标记 truncated。
@@ -209,6 +223,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 	type pcapngIface struct {
 		linkType int
 		tsResol  uint8
+		snapLen  int
 	}
 	var ifaces []pcapngIface
 	littleEndian := true
@@ -240,7 +255,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 		if blockLen < 12 {
 			return nil, fmt.Errorf("pcapng 块长度非法: %d", blockLen)
 		}
-		if off+blockLen > len(data) || int(order.Uint32(data[off+blockLen-4:off+blockLen])) != blockLen {
+		if blockLen > len(data)-off || int(order.Uint32(data[off+blockLen-4:off+blockLen])) != blockLen {
 			result.Truncated = true
 			break
 		}
@@ -251,6 +266,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 		case blockIDB:
 			if blockLen >= 20 {
 				lt := int(order.Uint16(data[off+8 : off+10]))
+				snapLen := int(order.Uint32(data[off+12 : off+16]))
 				resol := uint8(6) // 默认微秒 (10^-6)
 				optEnd := off + blockLen - 4
 				optOff := off + 16
@@ -265,7 +281,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 					}
 					optOff += 4 + ((optLen + 3) &^ 3)
 				}
-				ifaces = append(ifaces, pcapngIface{linkType: lt, tsResol: resol})
+				ifaces = append(ifaces, pcapngIface{linkType: lt, tsResol: resol, snapLen: snapLen})
 				if len(ifaces) == 1 {
 					result.LinkType = lt
 					result.LinkTypeName = LinkTypeName(lt)
@@ -284,25 +300,41 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 			}
 			frame, err := epbFrame(data[off:off+blockLen], order, resol, lt)
 			if err != nil {
+				if errors.Is(err, errPcapFrameTooLarge) {
+					// 单帧捕获长度超限：按截断帧优雅跳过，保留帧数统计。
+					result.Truncated = true
+					result.TotalFrames++
+					break
+				}
 				return nil, err
 			}
 			result.TotalFrames++
 			frame.No = result.TotalFrames
 			if len(result.Frames) < maxFrames {
+				frame.Hex = hex.EncodeToString(frame.Data)
 				result.Frames = append(result.Frames, frame)
 			}
 		case blockSPB:
 			lt := result.LinkType
+			snapLen := 0
 			if len(ifaces) > 0 {
 				lt = ifaces[0].linkType
+				snapLen = ifaces[0].snapLen
 			}
-			frame, err := spbFrame(data[off:off+blockLen], order, lt)
+			frame, err := spbFrame(data[off:off+blockLen], order, lt, snapLen)
 			if err != nil {
+				if errors.Is(err, errPcapFrameTooLarge) {
+					// 实际捕获数据超过单帧上限：按截断帧优雅跳过，保留帧数统计。
+					result.Truncated = true
+					result.TotalFrames++
+					break
+				}
 				return nil, err
 			}
 			result.TotalFrames++
 			frame.No = result.TotalFrames
 			if len(result.Frames) < maxFrames {
+				frame.Hex = hex.EncodeToString(frame.Data)
 				result.Frames = append(result.Frames, frame)
 			}
 		}
@@ -326,7 +358,7 @@ func epbFrame(block []byte, order binary.ByteOrder, tsResol uint8, linkType int)
 	capLen := int(order.Uint32(block[20:24]))
 	origLen := int(order.Uint32(block[24:28]))
 	if capLen < 0 || capLen > MaxPcapFrameBytes {
-		return PcapFrame{}, fmt.Errorf("pcapng 帧数据长度 %d 超过上限 %d", capLen, MaxPcapFrameBytes)
+		return PcapFrame{}, errPcapFrameTooLarge
 	}
 	if fixedLen+capLen > len(block)-4 {
 		return PcapFrame{}, errors.New("pcapng EPB 帧数据不完整")
@@ -341,29 +373,39 @@ func epbFrame(block []byte, order binary.ByteOrder, tsResol uint8, linkType int)
 		OrigLen:      origLen,
 		LinkType:     linkType,
 		LinkTypeName: LinkTypeName(linkType),
-		Hex:          hex.EncodeToString(frameBytes),
 		Data:         frameBytes,
 	}, nil
 }
 
 // spbFrame 解析简单分组块（Simple Packet Block）。
-// 按 PCAPNG 规范，块内实际捕获长度可能受 snaplen 限制而小于 origLen。
-func spbFrame(block []byte, order binary.ByteOrder, linkType int) (PcapFrame, error) {
+// 按 PCAPNG 规范，origLen 是线上原始报文长度（可合法大于 MaxPcapFrameBytes），
+// 块内实际捕获长度受 IDB snaplen（0 表示不限）与块长限制，可能小于 origLen。
+// snapLen 为 IDB 的 snaplen（0 表示未限制/未知）。
+func spbFrame(block []byte, order binary.ByteOrder, linkType int, snapLen int) (PcapFrame, error) {
 	const fixedLen = 12
 	if len(block) < fixedLen+4 {
 		return PcapFrame{}, errors.New("pcapng SPB 过短")
 	}
 	origLen := int(order.Uint32(block[8:12]))
-	if origLen < 0 || origLen > MaxPcapFrameBytes {
-		return PcapFrame{}, fmt.Errorf("pcapng 帧数据长度 %d 超过上限 %d", origLen, MaxPcapFrameBytes)
+	if origLen < 0 {
+		// 32 位平台上超长原长会溢出为负数，按可表示最大值保守展示。
+		origLen = int(^uint(0) >> 1)
 	}
 	avail := len(block) - 4 - fixedLen
 	if avail < 0 {
 		return PcapFrame{}, errors.New("pcapng SPB 帧数据不完整")
 	}
+	// 规范：捕获长度 = min(原始长度, snaplen)；snaplen 未知时按块内可用数据截取。
 	capLen := origLen
+	if snapLen > 0 && capLen > snapLen {
+		capLen = snapLen
+	}
 	if capLen > avail {
 		capLen = avail
+	}
+	if capLen > MaxPcapFrameBytes {
+		// origLen 本身不受上限约束，但实际捕获数据仍超过单帧上限时按超限帧跳过。
+		return PcapFrame{}, errPcapFrameTooLarge
 	}
 	frameBytes := block[fixedLen : fixedLen+capLen]
 	return PcapFrame{
@@ -371,7 +413,6 @@ func spbFrame(block []byte, order binary.ByteOrder, linkType int) (PcapFrame, er
 		OrigLen:      origLen,
 		LinkType:     linkType,
 		LinkTypeName: LinkTypeName(linkType),
-		Hex:          hex.EncodeToString(frameBytes),
 		Data:         frameBytes,
 	}, nil
 }

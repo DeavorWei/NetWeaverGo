@@ -12,9 +12,6 @@ import (
 type piece struct {
 	id    string
 	nodes []*html.Node
-	// extra 记录归属本片段的容器节点（如 div.section/sectionTab），
-	// 用于把容器自身携带的 id 归入本片段。
-	extra map[*html.Node]bool
 }
 
 // sectionDraft 章节草稿（尚未序列化）。
@@ -154,37 +151,6 @@ func tabTitles(stt *html.Node) []string {
 	return titles
 }
 
-// collectAnchorsIn 扫描（可能已从树上摘除的）片段节点，
-// 将其中的元素 id 与 <a name> 全部映射到指定片段键。
-func collectAnchorsIn(nodes []*html.Node, out *packetdoc.ProtocolDoc, id string) {
-	if out == nil {
-		return
-	}
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode {
-			if v, ok := attrValue(n, "id"); ok {
-				if trimmed := strings.TrimSpace(v); trimmed != "" {
-					out.AnchorSectionMap[trimmed] = id
-				}
-			}
-			if strings.EqualFold(n.Data, "a") {
-				if v, ok := attrValue(n, "name"); ok {
-					if trimmed := strings.TrimSpace(v); trimmed != "" {
-						out.AnchorSectionMap[trimmed] = id
-					}
-				}
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-	}
-	for _, n := range nodes {
-		walk(n)
-	}
-}
-
 // isSkippableNode 判断是否为可跳过的结构性空白节点（纯空白文本/注释）。
 func isSkippableNode(n *html.Node) bool {
 	switch n.Type {
@@ -197,13 +163,9 @@ func isSkippableNode(n *html.Node) bool {
 	}
 }
 
-// newPiece 构造片段；extra 非空时登记为归属容器。
-func newPiece(nodes []*html.Node, extra *html.Node) *piece {
-	p := &piece{nodes: nodes}
-	if extra != nil {
-		p.extra = map[*html.Node]bool{extra: true}
-	}
-	return p
+// newPiece 构造片段。
+func newPiece(nodes []*html.Node) *piece {
+	return &piece{nodes: nodes}
 }
 
 // splitTabbedDoc 处理带 sectionTitleTab 分组的文档：
@@ -247,7 +209,7 @@ func splitTabbedDoc(box *html.Node, stt *html.Node, out *packetdoc.ProtocolDoc) 
 						title = fallbackTabTitle(tabs, childIdx)
 					}
 					childIdx++
-					drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content, c)})
+					drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content)})
 				}
 				tabIdx++
 			}
@@ -259,7 +221,7 @@ func splitTabbedDoc(box *html.Node, stt *html.Node, out *packetdoc.ProtocolDoc) 
 						if title == "" {
 							title = defaultSectionTitle
 						}
-						drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content, c)})
+						drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content)})
 					}
 				}
 			}
@@ -270,10 +232,10 @@ func splitTabbedDoc(box *html.Node, stt *html.Node, out *packetdoc.ProtocolDoc) 
 		if heading := sectionHeadingOf(n); heading != nil {
 			if isHeading(n, "h2", "h3", "h4", "h5", "h6") {
 				// 裸标题节点本身即标题，无独立内容。
-				drafts = append(drafts, sectionDraft{title: textOf(heading), piece: newPiece(nil, nil)})
+				drafts = append(drafts, sectionDraft{title: textOf(heading), piece: newPiece(nil)})
 			} else {
 				title, content := sectionContentFromContainer(n)
-				drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content, n)})
+				drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content)})
 			}
 			i++
 			continue
@@ -289,11 +251,6 @@ func splitTabbedDoc(box *html.Node, stt *html.Node, out *packetdoc.ProtocolDoc) 
 		i++
 	}
 	out.IntroHTML = renderNodes(intro)
-	if curRegistry != nil {
-		curRegistry.addNodes(intro, introSectionKey)
-	}
-	// intro 节点已从树上摘除（含被过滤的 h1 与空锚点），需单独扫描其 id/name。
-	collectAnchorsIn(introRaw, out, introSectionKey)
 	finalizeSections(drafts, out)
 	return nil
 }
@@ -345,7 +302,7 @@ func splitPlainDoc(box *html.Node, out *packetdoc.ProtocolDoc) {
 		}
 	}
 	if headingCount < 2 {
-		finalizeSections([]sectionDraft{{title: defaultSectionTitle, piece: newPiece(nodes, nil)}}, out)
+		finalizeSections([]sectionDraft{{title: defaultSectionTitle, piece: newPiece(nodes)}}, out)
 		return
 	}
 	var drafts []sectionDraft
@@ -353,11 +310,10 @@ func splitPlainDoc(box *html.Node, out *packetdoc.ProtocolDoc) {
 	var current *sectionDraft
 	for _, n := range nodes {
 		if heading := splitHeadingOf(n); heading != nil {
-			d := sectionDraft{title: textOf(heading), piece: newPiece(nil, nil)}
+			d := sectionDraft{title: textOf(heading), piece: newPiece(nil)}
 			if n.Type == html.ElementNode && !isHeading(n, "h2", "h3", "h4") {
 				// 标题位于容器（div.section）内：容器归属本章节，内容为其子节点（去掉标题）。
 				d.piece.nodes = sectionContentNodes(n, heading)
-				d.piece.extra = map[*html.Node]bool{n: true}
 			}
 			drafts = append(drafts, d)
 			current = &drafts[len(drafts)-1]
@@ -372,9 +328,6 @@ func splitPlainDoc(box *html.Node, out *packetdoc.ProtocolDoc) {
 	finalizeSections(drafts, out)
 	if len(intro) > 0 {
 		out.IntroHTML = renderNodes(intro)
-		if curRegistry != nil {
-			curRegistry.addNodes(intro, introSectionKey)
-		}
 	}
 }
 
@@ -399,7 +352,6 @@ func finalizeSections(drafts []sectionDraft, out *packetdoc.ProtocolDoc) {
 			HTML:  renderNodes(d.piece.nodes),
 		}
 		out.Sections = append(out.Sections, sec)
-		registerPiece(d.piece, sec.ID)
 	}
 	if out.Sections == nil {
 		out.Sections = []packetdoc.DocSection{}

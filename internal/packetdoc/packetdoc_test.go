@@ -7,7 +7,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"html"
+	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -103,17 +107,110 @@ func TestPacketDocStoreGetDocCaseInsensitive(t *testing.T) {
 	}
 }
 
+// GetDoc 必须返回深拷贝：调用方修改结果不得污染 Store 内部缓存。
+func TestPacketDocStoreGetDocReturnsDeepCopy(t *testing.T) {
+	s := NewStore(testStoreFS(t))
+	doc, err := s.GetDoc("cd_feature_eth_II")
+	if err != nil {
+		t.Fatalf("GetDoc: %v", err)
+	}
+	if len(doc.Sections) != 1 || len(doc.AnchorSectionMap) != 1 {
+		t.Fatalf("测试夹具状态异常: %+v", doc)
+	}
+	// 修改返回值的所有可变字段。
+	doc.Title = "被篡改的标题"
+	doc.IntroHTML = "<p>被篡改</p>"
+	doc.Sections[0].Title = "被篡改的章节"
+	doc.Sections[0].HTML = "<p>被篡改</p>"
+	doc.Sections = append(doc.Sections, DocSection{ID: "sec-evil", Title: "注入章节", HTML: "x"})
+	doc.AnchorSectionMap["tbl"] = "sec-evil"
+	doc.AnchorSectionMap["injected"] = "sec-evil"
+	delete(doc.AnchorSectionMap, "tbl")
+
+	again, err := s.GetDoc("cd_feature_eth_II")
+	if err != nil {
+		t.Fatalf("再次 GetDoc: %v", err)
+	}
+	if again.Title != "Ethernet II以太帧" || again.IntroHTML != "<p>Ethernet V2帧。</p>" {
+		t.Fatalf("缓存标题/intro 被调用方修改污染: %+v", again)
+	}
+	if len(again.Sections) != 1 || again.Sections[0].Title != "帧格式" || again.Sections[0].HTML != "<table><tr><td>目的MAC</td></tr></table>" {
+		t.Fatalf("缓存 Sections 被子调用方修改污染: %+v", again.Sections)
+	}
+	if len(again.AnchorSectionMap) != 1 || again.AnchorSectionMap["tbl"] != "sec-1" {
+		t.Fatalf("缓存 AnchorSectionMap 被调用方修改污染: %+v", again.AnchorSectionMap)
+	}
+	// 大小写不敏感回退返回的也是独立副本。
+	lower, err := s.GetDoc("CD_FEATURE_ETH_II")
+	if err != nil {
+		t.Fatalf("大小写回退 GetDoc: %v", err)
+	}
+	lower.Sections[0].ID = "sec-hacked"
+	lower.AnchorSectionMap["tbl"] = "hacked"
+	third, _ := s.GetDoc("cd_feature_eth_II")
+	if third.Sections[0].ID != "sec-1" || third.AnchorSectionMap["tbl"] != "sec-1" {
+		t.Fatal("大小写回退路径未返回深拷贝")
+	}
+}
+
+// 并发读取并修改 GetDoc 返回值时，缓存与检索结果必须保持稳定（可配合 -race 运行）。
+func TestPacketDocStoreGetDocConcurrentMutationIsolation(t *testing.T) {
+	s := NewStore(testStoreFS(t))
+	const goroutines = 8
+	const iterations = 150
+	var wg sync.WaitGroup
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				doc, err := s.GetDoc("cd_feature_eth_II")
+				if err != nil || doc == nil {
+					t.Errorf("goroutine %d GetDoc 失败: %v", id, err)
+					return
+				}
+				doc.Title = fmt.Sprintf("mutated-%d-%d", id, i)
+				doc.Sections[0].Title = "mutated"
+				doc.AnchorSectionMap["tbl"] = "mutated"
+				doc.AnchorSectionMap[fmt.Sprintf("extra-%d", id)] = "sec-1"
+
+				check, err := s.GetDoc("cd_feature_eth_II")
+				if err != nil {
+					t.Errorf("goroutine %d 二次 GetDoc 失败: %v", id, err)
+					return
+				}
+				if check.Title != "Ethernet II以太帧" || check.Sections[0].Title != "帧格式" || check.AnchorSectionMap["tbl"] != "sec-1" {
+					t.Errorf("goroutine %d 观察到被其他调用方污染的数据: %+v", id, check)
+					return
+				}
+				results, err := s.Search("以太帧", 10)
+				if err != nil || len(results) == 0 || results[0].Key != "cd_feature_eth_II" {
+					t.Errorf("goroutine %d 检索结果异常: %v %+v", id, err, results)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
 func TestPacketDocStoreSearch(t *testing.T) {
 	s := NewStore(testStoreFS(t))
-	if got := s.Search("", 10); len(got) != 0 {
-		t.Fatal("空查询应返回空结果")
+	if got, err := s.Search("", 10); err != nil || len(got) != 0 {
+		t.Fatalf("空查询应返回空结果且无错误: %v %v", got, err)
 	}
 	// 标题命中优先。
-	results := s.Search("以太帧", 10)
+	results, err := s.Search("以太帧", 10)
+	if err != nil {
+		t.Fatalf("Search(以太帧): %v", err)
+	}
 	if len(results) == 0 || results[0].Key != "cd_feature_eth_II" {
 		t.Fatalf("标题命中排序错误: %+v", results)
 	}
-	results = s.Search("delay_resp", 10)
+	results, err = s.Search("delay_resp", 10)
+	if err != nil {
+		t.Fatalf("Search(delay_resp): %v", err)
+	}
 	if len(results) != 1 || results[0].Key != "cd_feature_1588v2_format-Delay_Resp" {
 		t.Fatalf("正文命中失败: %+v", results)
 	}
@@ -121,9 +218,89 @@ func TestPacketDocStoreSearch(t *testing.T) {
 		t.Fatalf("摘要缺失: %q", results[0].Snippet)
 	}
 	// limit 截断。
-	results = s.Search("报文", 1)
+	results, err = s.Search("报文", 1)
+	if err != nil {
+		t.Fatalf("Search(报文): %v", err)
+	}
 	if len(results) != 1 {
 		t.Fatalf("limit 未生效: %d", len(results))
+	}
+}
+
+// 检索摘要：Unicode 查询、长短边界、大小写折叠改变 UTF-8 字节长度时均不得越界/错位。
+func TestPacketDocSnippetBoundsAndUnicode(t *testing.T) {
+	// 常规中文查询：摘要需包含完整查询词，且带前后省略号。
+	text := "前缀" + strings.Repeat("甲", 200) + "目标关键词" + strings.Repeat("乙", 200)
+	snip := snippetAround(strings.ToLower(text), text, "目标关键词")
+	if !strings.Contains(snip, "目标关键词") {
+		t.Fatalf("摘要未包含中文查询词: %q", snip)
+	}
+	if !strings.HasPrefix(snip, "…") || !strings.HasSuffix(snip, "…") {
+		t.Fatalf("摘要应带前后省略号: %q", snip)
+	}
+
+	// 查询在开头：不应有前省略号。
+	head := "Delay_Resp" + strings.Repeat("尾", 200)
+	snip = snippetAround(strings.ToLower(head), head, "delay_resp")
+	if strings.HasPrefix(snip, "…") {
+		t.Fatalf("查询位于开头时不应有前省略号: %q", snip)
+	}
+	if !strings.Contains(snip, "Delay_Resp") {
+		t.Fatalf("摘要大小写折叠命中失败: %q", snip)
+	}
+
+	// 查询在末尾：不应有后省略号。
+	tail := strings.Repeat("x", 400) + "TAIL"
+	snip = snippetAround(strings.ToLower(tail), tail, "tail")
+	if strings.HasSuffix(snip, "…") {
+		t.Fatalf("查询位于末尾时不应有后省略号: %q", snip)
+	}
+	if !strings.Contains(snip, "TAIL") {
+		t.Fatalf("尾部查询摘要缺失: %q", snip)
+	}
+
+	// 大小写折叠改变字节长度：U+023E(2B) -> U+2C66(3B)；前缀 60 个“Ⱦ”折叠后比原文多 60 字节，
+	// 匹配位于末尾时旧实现用 lowerText 的字节偏移切 text，会得到 start=143 > len(text)=126 并越界 panic。
+	foldText := strings.Repeat("Ⱦ", 60) + "XYZ" + "ⱥ"
+	start, end := findFold(foldText, "ⱥ")
+	if start != 123 || end != 126 {
+		t.Fatalf("findFold 字节偏移错误: start=%d end=%d (len=%d)", start, end, len(foldText))
+	}
+	snip = snippetAround(strings.ToLower(foldText), foldText, "ⱥ")
+	if snip == "" || !strings.Contains(snip, "Ⱦ") {
+		t.Fatalf("折叠字符摘要异常: %q", snip)
+	}
+
+	// 文本短于上下文窗口。
+	if got := snippetAround("short", "short", "sh"); got != "short" {
+		t.Fatalf("短文本摘要错误: %q", got)
+	}
+	// query 不在 text 中时回退为截断文本。
+	fallback := snippetAround("", "只有中文", "不存在")
+	if fallback != "只有中文" {
+		t.Fatalf("兜底摘要错误: %q", fallback)
+	}
+	// 空 query 不应 panic。
+	_ = snippetAround("", "abc", "")
+}
+
+// htmlToText 必须单遍解码实体，避免 &amp;lt; 被二次解码成 <。
+func TestPacketDocHTMLToTextSinglePass(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"<p>hello&nbsp;<b>world</b></p>", "hello&nbsp; world"},
+		{"<p>&amp;lt;b&amp;gt; &amp;amp;</p>", "&lt;b&gt; &amp;"},
+		{"<p>&lt;tag&gt; &quot;q&quot; &#39;s&#39; &amp;&amp;</p>", `<tag> "q" 's' &&`},
+		{"<p>&amp;quot; &amp;#39; &amp;amp;</p>", "&quot; &#39; &amp;"},
+		{"<pre>|  A  |  B  |</pre>", "| A | B |"},
+	}
+	for _, c := range cases {
+		if got := htmlToText(c.in); got != c.want {
+			t.Errorf("htmlToText(%q) = %q, 期望 %q", c.in, got, c.want)
+		}
 	}
 }
 
@@ -188,8 +365,8 @@ func TestPacketDocStoreLoadError(t *testing.T) {
 	if _, err := s.GetDoc("x"); err == nil {
 		t.Fatal("缺少资产时 GetDoc 应报错")
 	}
-	if got := s.Search("x", 1); got == nil || len(got) != 0 {
-		t.Fatal("缺少资产时 Search 应返回空结果")
+	if got, err := s.Search("x", 1); err == nil || len(got) != 0 {
+		t.Fatalf("缺少资产时 Search 应返回错误: got=%v err=%v", got, err)
 	}
 	if _, err := s.GetFigureDataURI("figure/a.png"); err == nil {
 		t.Fatal("缺少资产时 GetFigureDataURI 应报错")
@@ -199,6 +376,9 @@ func TestPacketDocStoreLoadError(t *testing.T) {
 	s2 := NewStore(broken)
 	if _, err := s2.GetIndex(); err == nil {
 		t.Fatal("损坏的 gzip 应报错")
+	}
+	if got, err := s2.Search("x", 1); err == nil || len(got) != 0 {
+		t.Fatalf("损坏资产时 Search 应返回错误: got=%v err=%v", got, err)
 	}
 }
 
@@ -260,6 +440,55 @@ func TestPacketDocRealAssetsInvariants(t *testing.T) {
 	if _, err := s.GetFigureDataURI("figure/zh-cn_image_0000002076320376.png"); err != nil {
 		t.Errorf("协议地图配图缺失: %v", err)
 	}
+	// anchorSectionMap 不得包含死锚点：每个 key 都必须真实出现在渲染后的 HTML 中。
+	for _, key := range docNavKeys(idx.Nav) {
+		doc, err := s.GetDoc(key)
+		if err != nil {
+			t.Errorf("导航文档 %s 无法读取: %v", key, err)
+			continue
+		}
+		live := renderedAnchors(doc)
+		for anchor := range doc.AnchorSectionMap {
+			if _, ok := live[anchor]; !ok {
+				t.Errorf("文档 %s 的 anchorSectionMap 含死锚点 %q", key, anchor)
+			}
+		}
+	}
+}
+
+var (
+	renderedIDAttr   = regexp.MustCompile(`\sid="([^"]*)"`)
+	renderedNameAttr = regexp.MustCompile(`(?i)<a\b[^>]*\sname="([^"]*)"`)
+)
+
+// renderedAnchors 提取渲染后 HTML 中真实存在的锚点（元素 id 与 <a name>），并做实体反转义。
+func renderedAnchors(doc *ProtocolDoc) map[string]struct{} {
+	live := make(map[string]struct{})
+	collect := func(fragment string) {
+		for _, m := range renderedIDAttr.FindAllStringSubmatch(fragment, -1) {
+			live[html.UnescapeString(m[1])] = struct{}{}
+		}
+		for _, m := range renderedNameAttr.FindAllStringSubmatch(fragment, -1) {
+			live[html.UnescapeString(m[1])] = struct{}{}
+		}
+	}
+	collect(doc.IntroHTML)
+	for _, sec := range doc.Sections {
+		collect(sec.HTML)
+	}
+	return live
+}
+
+// docNavKeys 深度优先展开导航树中的全部文档 key。
+func docNavKeys(nodes []DocNavNode) []string {
+	var keys []string
+	for _, n := range nodes {
+		if n.Key != "" {
+			keys = append(keys, n.Key)
+		}
+		keys = append(keys, docNavKeys(n.Children)...)
+	}
+	return keys
 }
 
 // ───────────────────────── PCAP/PCAPNG 测试 ─────────────────────────
@@ -474,20 +703,53 @@ func TestPacketPcapOversizedFile(t *testing.T) {
 	if _, err := ParsePcap(big, 0); err == nil {
 		t.Fatal("超过 32MB 应报错")
 	}
-	// 单帧超大。
-	large := make([]byte, MaxPcapFrameBytes+1)
-	data := buildClassicPcap(t, true, false, 1, []frameSpec{{sec: 1, frac: 1, data: []byte{}}})
-	// 手工改写 incl_len 为超大值。
-	binary.LittleEndian.PutUint32(data[24+8:], uint32(len(large)))
-	if _, err := ParsePcap(data, 0); err == nil {
-		t.Fatal("超大帧应报错")
-	}
 	// 无法识别的格式。
 	if _, err := ParsePcap([]byte("garbage-that-is-not-pcap"), 0); err == nil {
 		t.Fatal("未知格式应报错")
 	}
 	if _, err := ParsePcap([]byte{0x0a}, 0); err == nil {
 		t.Fatal("过短数据应报错")
+	}
+}
+
+// 经典 PCAP 单帧 inclLen 超限：按截断帧优雅处理，不让整份导入失败。
+func TestPacketPcapClassicOversizeFrameGraceful(t *testing.T) {
+	// 1) 记录本身不完整（声明 65537 字节但文件内没有数据）：优雅终止，不报错。
+	base := buildClassicPcap(t, true, false, 1, []frameSpec{{sec: 1, frac: 1, data: []byte{}}})
+	binary.LittleEndian.PutUint32(base[24+8:], uint32(MaxPcapFrameBytes+1))
+	res, err := ParsePcap(base, 0)
+	if err != nil {
+		t.Fatalf("超限帧不应使整份导入失败: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 0 || res.TotalFrames != 0 || len(res.Frames) != 0 {
+		t.Fatalf("不完整超限帧语义错误: %+v", res)
+	}
+
+	// 2) 超限记录在文件内完整存在：跳过该帧并继续解析后续帧，帧号保持文件顺序。
+	huge := bytes.Repeat([]byte{0xAB}, MaxPcapFrameBytes+1)
+	data := buildClassicPcap(t, true, false, 1, []frameSpec{
+		{sec: 10, frac: 1, data: huge},
+		{sec: 11, frac: 2, data: []byte("ok")},
+	})
+	res, err = ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("完整超限帧不应使整份导入失败: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 1 || res.TotalFrames != 2 {
+		t.Fatalf("跳过超限帧统计错误: frame=%d total=%d truncated=%v", res.FrameCount, res.TotalFrames, res.Truncated)
+	}
+	if string(res.Frames[0].Data) != "ok" || res.Frames[0].No != 2 || res.Frames[0].Sec != 11 {
+		t.Fatalf("超限帧后的正常帧解析错误: %+v", res.Frames[0])
+	}
+
+	// 3) 仅含完整超限帧：跳过并计数，不输出帧。
+	onlyHuge := buildClassicPcap(t, true, false, 1, []frameSpec{{sec: 1, frac: 1, data: huge}})
+	res, err = ParsePcap(onlyHuge, 0)
+	if err != nil {
+		t.Fatalf("仅含超限帧也不应报错: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 0 || res.TotalFrames != 1 {
+		t.Fatalf("仅超限帧统计错误: %+v", res)
 	}
 }
 
@@ -610,6 +872,190 @@ func TestPacketPcapngMaxFramesCap(t *testing.T) {
 	}
 	if res.FrameCount != 2 || res.TotalFrames != 5 || !res.Truncated {
 		t.Fatalf("PCAPNG 帧数上限未生效: %+v", res)
+	}
+}
+
+// pcapngEPBBlock 构造小端/大端通用的 EPB 块（payload 应为已含块内数据的完整载荷）。
+func pcapngEPBBlock(order binary.ByteOrder, tsVal uint64, capLen uint32, origLen uint32, payload []byte) []byte {
+	epbBody := make([]byte, 20+len(payload))
+	order.PutUint32(epbBody[0:], 0) // interface 0
+	order.PutUint32(epbBody[4:], uint32(tsVal>>32))
+	order.PutUint32(epbBody[8:], uint32(tsVal&0xffffffff))
+	order.PutUint32(epbBody[12:], capLen)
+	order.PutUint32(epbBody[16:], origLen)
+	copy(epbBody[20:], payload)
+	return pcapngBlock(order, blockEPB, epbBody, nil)
+}
+
+// pcapngSPBBlock 构造 SPB 块（payload 为原样写入块内的数据，调用方自行处理 4 字节填充）。
+func pcapngSPBBlock(order binary.ByteOrder, origLen uint32, payload []byte) []byte {
+	body := make([]byte, 4+len(payload))
+	order.PutUint32(body[0:], origLen)
+	copy(body[4:], payload)
+	return pcapngBlock(order, blockSPB, body, nil)
+}
+
+// EPB 单帧 capLen 超限：按截断帧优雅跳过，后续帧仍可解析。
+func TestPacketPcapngEPBOversizeFrameSkipped(t *testing.T) {
+	le := binary.LittleEndian
+	shb := pcapngBlock(le, blockSHB, nil, []byte{0x4d, 0x3c, 0x2b, 0x1a})
+	idb := pcapngBlock(le, blockIDB, make([]byte, 8), nil)
+	// 超限 EPB（声明 capLen=65537，块本身结构合法），后跟一个正常 EPB。
+	oversize := pcapngEPBBlock(le, 100, MaxPcapFrameBytes+1, 1500, []byte("HUGE"))
+	normal := pcapngEPBBlock(le, 2_000_000, 4, 4, []byte("DATA"))
+	data := append(append(append(append([]byte{}, shb...), idb...), oversize...), normal...)
+	res, err := ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("EPB 超限帧不应使整份导入失败: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 1 || res.TotalFrames != 2 {
+		t.Fatalf("超限 EPB 统计错误: frame=%d total=%d truncated=%v", res.FrameCount, res.TotalFrames, res.Truncated)
+	}
+	f := res.Frames[0]
+	if string(f.Data) != "DATA" || f.Hex != "44415441" || f.No != 2 || f.Sec != 2 {
+		t.Fatalf("超限 EPB 后的正常帧解析错误: %+v", f)
+	}
+	// 仅含超限 EPB：跳过并计数，不输出帧。
+	onlyOversize := append(append(append([]byte{}, shb...), idb...), oversize...)
+	res, err = ParsePcap(onlyOversize, 0)
+	if err != nil {
+		t.Fatalf("仅含超限 EPB 不应报错: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 0 || res.TotalFrames != 1 {
+		t.Fatalf("仅超限 EPB 统计错误: %+v", res)
+	}
+}
+
+// SPB 的 origLen 是线上原始长度，可合法大于 64KiB，不应报错；实际捕获长度按 snaplen/块长截取。
+func TestPacketPcapngSPBLargeOrigLen(t *testing.T) {
+	le := binary.LittleEndian
+	shb := pcapngBlock(le, blockSHB, nil, []byte{0x4d, 0x3c, 0x2b, 0x1a})
+	idbNoSnap := pcapngBlock(le, blockIDB, make([]byte, 8), nil) // snaplen=0（不限）
+	// 1) origLen=100000，块内捕获 8 字节（4 字节对齐，无填充歧义）。
+	spb := pcapngSPBBlock(le, 100000, []byte("HELLO123"))
+	data := append(append(append([]byte{}, shb...), idbNoSnap...), spb...)
+	res, err := ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("SPB 大 origLen 不应报错: %v", err)
+	}
+	if res.FrameCount != 1 || res.TotalFrames != 1 || res.Truncated {
+		t.Fatalf("SPB 大 origLen 统计错误: %+v", res)
+	}
+	f := res.Frames[0]
+	if f.OrigLen != 100000 || f.CapLen != 8 || string(f.Data) != "HELLO123" || f.Hex != "48454c4c4f313233" {
+		t.Fatalf("SPB 大 origLen 帧错误: %+v", f)
+	}
+
+	// 2) uint32 最大 origLen 也不应报错/溢出。
+	maxSpb := pcapngSPBBlock(le, 0xffffffff, []byte("ABCD"))
+	data = append(append(append([]byte{}, shb...), idbNoSnap...), maxSpb...)
+	res, err = ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("SPB uint32 最大 origLen 不应报错: %v", err)
+	}
+	if res.FrameCount != 1 || res.Frames[0].OrigLen != int(0xffffffff) || res.Frames[0].CapLen != 4 || string(res.Frames[0].Data) != "ABCD" {
+		t.Fatalf("SPB 最大 origLen 帧错误: %+v", res.Frames)
+	}
+
+	// 3) IDB 指定 snaplen=5 时，origLen=100000 的 SPB 捕获长度应为 5（排除 3 字节填充）。
+	idbBody := make([]byte, 8)
+	le.PutUint32(idbBody[4:], 5) // snapLen
+	idbSnap := pcapngBlock(le, blockIDB, idbBody, nil)
+	spbPadded := pcapngSPBBlock(le, 100000, []byte("HELLO\x00\x00\x00"))
+	data = append(append(append([]byte{}, shb...), idbSnap...), spbPadded...)
+	res, err = ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("带 snaplen 的 SPB 大 origLen 不应报错: %v", err)
+	}
+	if res.FrameCount != 1 || res.Frames[0].OrigLen != 100000 || res.Frames[0].CapLen != 5 || string(res.Frames[0].Data) != "HELLO" {
+		t.Fatalf("SPB snaplen 截取错误: %+v", res.Frames)
+	}
+}
+
+// SPB 块内实际捕获数据仍超过单帧上限时，按超限帧优雅跳过；恰好等于上限时正常收录。
+func TestPacketPcapngSPBOversizeCapturedData(t *testing.T) {
+	le := binary.LittleEndian
+	shb := pcapngBlock(le, blockSHB, nil, []byte{0x4d, 0x3c, 0x2b, 0x1a})
+	idb := pcapngBlock(le, blockIDB, make([]byte, 8), nil)
+
+	// 刚好 65536 字节：允许收录，OrigLen 仍显示原长。
+	exactPayload := bytes.Repeat([]byte{0x5A}, MaxPcapFrameBytes)
+	spbExact := pcapngSPBBlock(le, 70000, exactPayload)
+	data := append(append(append([]byte{}, shb...), idb...), spbExact...)
+	res, err := ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("SPB 捕获长度等于上限应允许: %v", err)
+	}
+	if res.FrameCount != 1 || res.TotalFrames != 1 || res.Truncated {
+		t.Fatalf("SPB 上限边界统计错误: %+v", res)
+	}
+	if res.Frames[0].CapLen != MaxPcapFrameBytes || res.Frames[0].OrigLen != 70000 || len(res.Frames[0].Data) != MaxPcapFrameBytes {
+		t.Fatalf("SPB 上限边界帧错误: cap=%d orig=%d", res.Frames[0].CapLen, res.Frames[0].OrigLen)
+	}
+
+	// 65540 字节（> 上限）：跳过并置 Truncated，不使导入失败。
+	bigPayload := bytes.Repeat([]byte{0x5A}, MaxPcapFrameBytes+4)
+	spbBig := pcapngSPBBlock(le, 70000, bigPayload)
+	data = append(append(append([]byte{}, shb...), idb...), spbBig...)
+	res, err = ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("SPB 实际捕获超限不应使整份导入失败: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 0 || res.TotalFrames != 1 {
+		t.Fatalf("SPB 捕获超限统计错误: %+v", res)
+	}
+}
+
+// 超过 maxFrames 的 pcapng 帧只计数，不编码 Hex（避免大抓包内存/IPC 放大）。
+func TestPacketPcapngFramesBeyondCapNotHexEncoded(t *testing.T) {
+	le := binary.LittleEndian
+	shb := pcapngBlock(le, blockSHB, nil, []byte{0x4d, 0x3c, 0x2b, 0x1a})
+	idb := pcapngBlock(le, blockIDB, make([]byte, 8), nil)
+	const payloadLen = 8192
+	const frameCount = 1900 // 1900 * 8KiB ≈ 15.6MiB，低于 32MiB 文件上限。
+	payload := bytes.Repeat([]byte{0xAB}, payloadLen)
+	epb := pcapngEPBBlock(le, 0, payloadLen, payloadLen, payload)
+	data := make([]byte, 0, len(shb)+len(idb)+frameCount*len(epb))
+	data = append(data, shb...)
+	data = append(data, idb...)
+	for i := 0; i < frameCount; i++ {
+		data = append(data, epb...)
+	}
+	// 若超上限帧也编码 Hex，仅字符串就会额外分配 1900*8KiB*2 ≈ 31MiB。
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	res, err := ParsePcap(data, 1)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("ParsePcap: %v", err)
+	}
+	if res.FrameCount != 1 || res.TotalFrames != frameCount || !res.Truncated {
+		t.Fatalf("超上限帧统计错误: frame=%d total=%d truncated=%v", res.FrameCount, res.TotalFrames, res.Truncated)
+	}
+	if len(res.Frames) != 1 || len(res.Frames[0].Hex) != payloadLen*2 {
+		t.Fatalf("上限内首帧 Hex 缺失: frames=%d", len(res.Frames))
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 8<<20 {
+		t.Fatalf("超上限帧仍被编码 Hex：解析额外分配 %d 字节（上限 8MiB）", delta)
+	}
+
+	// 白盒验证：EPB/SPB 解码辅助函数本身不再编码 Hex，Hex 只在进入上限内 Frames 时生成。
+	epbBlock := pcapngEPBBlock(le, 0, 4, 4, []byte("DATA"))
+	ef, err := epbFrame(epbBlock, le, 6, 1)
+	if err != nil {
+		t.Fatalf("epbFrame: %v", err)
+	}
+	if ef.Hex != "" || string(ef.Data) != "DATA" {
+		t.Fatalf("epbFrame 不应编码 Hex: hex=%q data=%q", ef.Hex, ef.Data)
+	}
+	spbBlock := pcapngSPBBlock(le, 4, []byte("DATA"))
+	sf, err := spbFrame(spbBlock, le, 1, 0)
+	if err != nil {
+		t.Fatalf("spbFrame: %v", err)
+	}
+	if sf.Hex != "" || string(sf.Data) != "DATA" {
+		t.Fatalf("spbFrame 不应编码 Hex: hex=%q data=%q", sf.Hex, sf.Data)
 	}
 }
 

@@ -13,6 +13,9 @@ const props = withDefaults(defineProps<{
 
 interface Cell { label: string; value: string }
 
+/** Upper bound for the hex preview; `range.length` itself is kept verbatim. */
+const MAX_PREVIEW_BYTES = 32;
+
 function byteAt(list: number[], index: number): number {
   const value = list[index];
   return value ?? 0;
@@ -30,12 +33,17 @@ function bytesAt(offset: number, count: number): number[] {
 
 const bytes = computed(() => {
   if (props.range === null) return [];
-  return bytesAt(props.range.offset, Math.max(props.range.length, 0));
+  return bytesAt(props.range.offset, Math.min(Math.max(props.range.length, 0), MAX_PREVIEW_BYTES));
 });
 
 const offsetText = computed(() => (props.range === null ? '—' : String(props.range.offset)));
 const lengthText = computed(() => (props.range === null ? '—' : String(props.range.length)));
-const hexText = computed(() => bytes.value.map((v) => v.toString(16).padStart(2, '0').toUpperCase()).join(' '));
+const truncated = computed(() => props.range !== null && props.range.length > MAX_PREVIEW_BYTES);
+const hexText = computed(() => {
+  if (bytes.value.length === 0) return '';
+  const joined = bytes.value.map((v) => v.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+  return truncated.value ? joined + ' …' : joined;
+});
 
 const uint8 = computed(() => (bytes.value.length >= 1 ? String(byteAt(bytes.value, 0)) : '—'));
 const int8 = computed(() => (bytes.value.length >= 1 ? String((byteAt(bytes.value, 0) << 24) >> 24) : '—'));
@@ -88,7 +96,8 @@ const cells = computed<Cell[]>(() => [
       <span class="font-mono text-[11px] text-text-secondary">
         偏移 <span class="text-foreground">{{ offsetText }}</span>
         · 长度 <span class="text-foreground">{{ lengthText }}</span>
-        · <span class="text-foreground">{{ hexText || '—' }}</span>
+        · <span class="text-foreground" data-testid="byte-inspector-hex">{{ hexText || '—' }}</span>
+        <span v-if="truncated" class="text-muted-foreground" data-testid="byte-inspector-truncated">（仅预览前 {{ MAX_PREVIEW_BYTES }} 字节）</span>
       </span>
       <span v-if="bits.length" class="flex items-center gap-1" aria-label="二进制位视图">
         <span

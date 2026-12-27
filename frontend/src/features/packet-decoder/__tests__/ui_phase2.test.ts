@@ -8,24 +8,51 @@ import PacketDecoder from '@/views/Tools/PacketDecoder.vue';
 
 vi.mock('@/shared/api/packetDecoder', () => ({
   getDocIndex: vi.fn().mockResolvedValue({
-    version: '1.0',
     totalDocs: 1,
-    totalFigures: 0,
-    nav: [{ key: 'cd_feature_eth_II', title: 'Ethernet II', category: 'Link' }],
+    tree: [
+      {
+        key: 'cd_feature_eth_II',
+        id: 'cd_feature_eth_II',
+        url: 'message/cd_feature_eth_II.html',
+        title: 'Ethernet II',
+        category: 'Link',
+        parentTitle: '',
+      },
+    ],
+    flatList: [
+      {
+        key: 'cd_feature_eth_II',
+        id: 'cd_feature_eth_II',
+        url: 'message/cd_feature_eth_II.html',
+        title: 'Ethernet II',
+        category: 'Link',
+        parentTitle: '',
+      },
+    ],
   }),
   getProtocolDoc: vi.fn().mockResolvedValue({
     key: 'cd_feature_eth_II',
+    id: 'cd_feature_eth_II',
+    url: 'message/cd_feature_eth_II.html',
     title: 'Ethernet II',
     category: 'Link',
+    parentTitle: '',
+    description: 'Ethernet II frame format',
     introHtml: '<p>Ethernet II intro</p>',
     sections: [{ id: 'sec1', title: '格式', html: '<p>Frame format</p>' }],
     anchorSectionMap: {},
-    figures: [],
-    sampleHex: '',
   }),
   searchProtocolDocs: vi.fn().mockResolvedValue([]),
   getDocFigure: vi.fn().mockResolvedValue(''),
-  importPcapFile: vi.fn().mockResolvedValue({ fileName: 'test.pcap', format: 'pcap', totalFrames: 0, truncated: false, frames: [] }),
+  importPcapFile: vi.fn().mockResolvedValue({
+    fileName: 'test.pcap',
+    format: 'pcap',
+    linkType: 1,
+    linkTypeName: 'Ethernet',
+    totalFrames: 0,
+    truncated: false,
+    frames: [],
+  }),
 }));
 
 vi.mock('@/shared/api/os', () => ({
@@ -122,6 +149,28 @@ describe('Phase 2 PacketDecoder view integration', () => {
     const wrapper = mount(PacketDecoder);
     await flushPromises();
     expect(wrapper.text()).toContain('报文解码');
+    wrapper.unmount();
+  });
+
+  it('opens a protocol doc from the catalog using the real DocIndex/ProtocolDoc shape', async () => {
+    const wrapper = mount(PacketDecoder, {
+      global: { stubs: { DialogPortal: { template: '<div><slot /></div>' } } },
+    });
+    await flushPromises();
+
+    const catalogButton = wrapper.findAll('button').find((button) => button.text().trim() === '目录');
+    expect(catalogButton, 'catalog button').toBeDefined();
+    await catalogButton!.trigger('click');
+    await flushPromises();
+
+    const ethButton = wrapper.findAll('button').find((button) => button.text().trim() === 'Ethernet II');
+    expect(ethButton, 'Ethernet II catalog entry').toBeDefined();
+    await ethButton!.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Ethernet II intro');
+    expect(wrapper.text()).toContain('Frame format');
+    expect(wrapper.find('[data-testid="doc-load-error"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

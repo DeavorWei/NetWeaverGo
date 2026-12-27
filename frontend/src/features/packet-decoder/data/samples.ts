@@ -393,9 +393,9 @@ export const SAMPLE_PACKETS: PacketSample[] = [
     category: "MPLS",
     protocol: "MPLS + ATM PWE3",
     docKey: "cd_feature_ATM_PWE3-N-1",
-    description: "ATM 伪线仿真 PWE3 (RFC 4717, N:1 cell mode)：MPLS 标签 100 (S=1, TTL=64) + 4 字节 PWE3 Control Word (Sequence Number 1) + 52 字节 ATM 信元 (4B 头 00100200: VPI 16, VCI 32 + 48 字节载荷)",
+    description: "ATM 伪线仿真 PWE3 (RFC 4717, N:1 cell mode)：MPLS 标签 100 (S=1, TTL=64) + 4 字节 PWE3 Control Word (Sequence Number 1) + 52 字节 ATM 信元 (4B 头 01000200: VPI 16, VCI 32 + 48 字节载荷)",
     startProtocol: "mpls",
-    hex: "000641400000000100100200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    hex: "000641400000000101000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
   },
   {
     id: "mpls-ldp-hello-msg",
@@ -1728,9 +1728,9 @@ export const SAMPLE_PACKETS: PacketSample[] = [
     category: "Telemetry",
     protocol: "MPLS IFIT + IPv4 + ICMP",
     docKey: "cd_feature_ifit_message",
-    description: "MPLS IFIT 随流检测示例报文：FII 指示标签 12 (S=1, TTL=64)，FIH 携带 FlowID 0x12345、L=1/D=1、Header Type Indication=2 (含 FIEH)、Period=1 (10s)；FIEH 携带 FlowIDExt=1、Color=10；内层 IPv4 + ICMP Echo",
+    description: "MPLS IFIT 随流检测示例报文（cd_feature_ifit_message）：FII 指示标签 12 (S=1, TTL=64)；FIH: FlowID 0x12345 (74565)、L=1/D=1、SR=1、NextHeader=0x09 (数据面协议扩展)；FIEH: FlowIDExt=1、E=1 (E2E)、P=0、F=1 (正向)、Len=6 (24B 扩展)；Trace Type=0x000F: Bit0 Timestamp (0x1234 s + 74565 ns)、Bit1 Control (DIP Mask=24, SIP Mask=32, PO=0b101 协议号+目的端口, V=1, DP=0, T=0, Period=10 s)、Bit2 Sequence=1、Bit3 Checksum=0x0000BEEF；内层 IPv4 + ICMP Echo",
     startProtocol: "ifit",
-    hex: "0000C14012345C210000100A4500001C123400004001E559C0A80101C0A801020800F7FD00010001",
+    hex: "0000C14012345D0900001A60000F1234000123451820B00A000000010000BEEF4500001C123440004001A559C0A80101C0A801020800F7FD00010001",
   },
   {
     id: "telemetry-ipfpm-dc",
@@ -1739,8 +1739,8 @@ export const SAMPLE_PACKETS: PacketSample[] = [
     category: "Telemetry",
     protocol: "IPv4 + UDP + IP FPM",
     docKey: "cd_feature_ipfpm_message",
-    description: "IPv4 10.1.1.1 → 10.1.1.2，UDP 端口 880 承载 IP FPM PDU：Version 1 / Reserved 0，PDU Type 0x06 (Data Report)，PDU Length 0x0014 (20B)，MCP 10.1.1.1，DCP 10.1.1.2，Instance TLV (0x10, len 6)：Instance ID 1、Flow Type 2、Direction 1 (ingress)、Interval 1ms",
-    hex: "005056C00008001A2B3C4D5E08004500003012344000401112850A0101010A010102C0000370001C0000100600140A0101010A0101021006000102010001",
+    description: "IPv4 10.1.1.1 → 10.1.1.2，UDP 端口 880 承载 IP FPM Data Report PDU（cd_feature_ipfpm_message）：12B 头 (Ver=1/Resv=0，PDU Type=0x06，PDU Length=0x007B=123B，MCP=10.1.1.1，DCP=10.1.1.2)；Instance TLV (0x10, body 69B)：Period=1、Instance ID=1、Sample Interval=10s、Seq=1、E=1/MG=0，内含 Loss TLV (0x01, 20B: Pkts=1000, Bytes=64000)、Delay TLV (0x02, 20B: Tlp ID=1, Timestamp=0x12345, Pkt Length=64)、Error TLV (0x03, 4B: F=0, ErrNo=0)；Auth TLV (0x04, body 34B)：Key ID=1 + HMAC-SHA256 Key (32B)",
+    hex: "005056C00008001A2B3C4D5E080045000097123440004011121E0A0101010A010102C00003700083A07D1006007B0A0101010A010102001000450100010000000A000000018000000100140000000000000000000003E8000000000000FA00000200140000000100000000000000000001234500000040000300040000000000040022000100112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF",
   },
 ];
 

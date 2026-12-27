@@ -117,6 +117,23 @@ func TestOSBridgeOpenFileWithDefaultAppRejectsExecutablesAndDirs(t *testing.T) {
 		"app.hta",
 		"panel.cpl",
 		"lib.dll",
+		// 补全的常见脚本/可执行/宏/容器后缀（白名单外的全部拒绝）。
+		"payload.py",
+		"PAYLOAD.PY",
+		"script.pyw",
+		"helper.pl",
+		"deploy.rb",
+		"page.php",
+		"run.sh",
+		"module.psm1",
+		"data.psd1",
+		"archive.jar",
+		"shortcut.jnlp",
+		"installer.msi",
+		"macro.docm",
+		"macro.xlsm",
+		"macro.pptm",
+		"vector.svg",
 	}
 
 	for _, name := range forbiddenFiles {
@@ -131,6 +148,81 @@ func TestOSBridgeOpenFileWithDefaultAppRejectsExecutablesAndDirs(t *testing.T) {
 
 	if called {
 		t.Fatal("platform launcher must not be called for forbidden files or directories")
+	}
+}
+
+// 白名单以安全后缀为准：无后缀、双后缀、尾随点/空格、未知后缀一律拒绝。
+func TestOSBridgeOpenFileWithDefaultAppExtensionBypassRejected(t *testing.T) {
+	dir := t.TempDir()
+	called := false
+	bridge := &OSBridge{
+		openDefaultFn: func(abs string) error {
+			called = true
+			return nil
+		},
+	}
+	for _, name := range []string{
+		"README",
+		"payload.txt.exe",
+		"payload.php.txt.exe",
+		"payload.txt.exe.",
+		"payload.py.",
+		"payload.py ",
+		"report.svg",
+		"data.bin",
+	} {
+		fp := filepath.Join(dir, name)
+		if err := os.WriteFile(fp, []byte("test"), 0o600); err != nil {
+			t.Fatalf("write %q: %v", name, err)
+		}
+		if err := bridge.OpenFileWithDefaultApp(fp); err == nil {
+			t.Errorf("OpenFileWithDefaultApp(%q): expected rejection error, got nil", name)
+		}
+	}
+	if called {
+		t.Fatal("platform launcher must not be called for bypass attempts")
+	}
+}
+
+// 白名单后缀的符号链接若指向白名单外的真实文件（如 .exe/.py），必须拒绝；
+// 合法符号链接则校验真实路径后缀后按原路径打开。
+func TestOSBridgeOpenFileWithDefaultAppSymlinkExtension(t *testing.T) {
+	dir := t.TempDir()
+	safeFile := filepath.Join(dir, "safe.txt")
+	exeFile := filepath.Join(dir, "payload.exe")
+	for _, fp := range []string{safeFile, exeFile} {
+		if err := os.WriteFile(fp, []byte("content"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkToExe := filepath.Join(dir, "report.txt")
+	if err := os.Symlink(exeFile, linkToExe); err != nil {
+		t.Skipf("current environment cannot create symlinks: %v", err)
+	}
+	called := false
+	bridge := &OSBridge{openDefaultFn: func(abs string) error { called = true; return nil }}
+	if err := bridge.OpenFileWithDefaultApp(linkToExe); err == nil {
+		t.Fatal("whitelisted-name symlink to .exe must be rejected")
+	}
+	if called {
+		t.Fatal("platform launcher must not be called for rejected symlink")
+	}
+
+	linkToSafe := filepath.Join(dir, "ok.txt")
+	if err := os.Symlink(safeFile, linkToSafe); err != nil {
+		t.Skipf("current environment cannot create symlinks: %v", err)
+	}
+	var opened string
+	bridge2 := &OSBridge{openDefaultFn: func(abs string) error { opened = abs; return nil }}
+	if err := bridge2.OpenFileWithDefaultApp(linkToSafe); err != nil {
+		t.Fatalf("symlink to allowed file should open: %v", err)
+	}
+	want, err := filepath.Abs(linkToSafe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened != want {
+		t.Fatalf("expected %q to be opened, got %q", want, opened)
 	}
 }
 
@@ -150,6 +242,11 @@ func TestOSBridgeAllowsRegularTextAndReportFiles(t *testing.T) {
 		"audit_report, final.xlsx",
 		"report.pdf",
 		"notes.md",
+		"metrics.tsv",
+		"events.jsonl",
+		"inspection_report.docx",
+		"slides.pptx",
+		"screenshot.png",
 	}
 
 	var openedDefault []string
@@ -195,6 +292,14 @@ func TestOSBridgeAllowsRegularTextAndReportFiles(t *testing.T) {
 	}
 	if !openedDir {
 		t.Fatal("expected OpenFileLocation(dir) to pass isDir=true")
+	}
+	// OpenFileLocation 仅在资源管理器中定位文件、不执行文件，仍应允许白名单外的常规文件。
+	scriptPath := filepath.Join(subDir, "diagnose.py")
+	if err := os.WriteFile(scriptPath, []byte("print('hi')"), 0o600); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	if err := bridge.OpenFileLocation(scriptPath); err != nil {
+		t.Fatalf("OpenFileLocation(script): expected reveal-only operation to be allowed, got %v", err)
 	}
 }
 

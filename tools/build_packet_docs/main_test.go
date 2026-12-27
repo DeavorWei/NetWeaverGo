@@ -5,8 +5,10 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -135,11 +137,11 @@ func writeTestSrc(t *testing.T) string {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"cd_feature_cover.html":                       fixtureCover,
-		"cd_feature_eth_ii.html":                      fixtureEthII,
-		"cd_feature_stamp_message.html":               fixtureStamp,
-		"cd_feature_1588v2_format-delay_resp.html":    fixtureDelayResp,
-		"cd_feature_bgP_message_open.html":            fixtureBgpOpen,
+		"cd_feature_cover.html":                    fixtureCover,
+		"cd_feature_eth_ii.html":                   fixtureEthII,
+		"cd_feature_stamp_message.html":            fixtureStamp,
+		"cd_feature_1588v2_format-delay_resp.html": fixtureDelayResp,
+		"cd_feature_bgP_message_open.html":         fixtureBgpOpen,
 	}
 	for name, content := range files {
 		// navi.xml 中的大小写与磁盘不一致：eth_II/cover 为精确匹配，其余为大小写差异。
@@ -250,8 +252,9 @@ func TestIntroHTMLPreserved(t *testing.T) {
 	if got, ok := doc.AnchorSectionMap["stamp-anchor"]; !ok || got != "sec-1" {
 		t.Fatalf("章节内 id 应映射到 sec-1，实际 %q", got)
 	}
-	if got, ok := doc.AnchorSectionMap["ID_STAMP"]; !ok || got != "intro" {
-		t.Fatalf("body 级空锚点应映射到 intro，实际 %q", got)
+	// body 级空锚点在渲染时被移除，不得作为死锚点收入 anchorSectionMap。
+	if _, ok := doc.AnchorSectionMap["ID_STAMP"]; ok {
+		t.Fatal("body 级空锚点 ID_STAMP 不应收入 anchorSectionMap")
 	}
 }
 
@@ -362,8 +365,9 @@ func TestCaseInsensitiveResolution(t *testing.T) {
 func TestAnchorSectionMap(t *testing.T) {
 	bundle, _ := buildTestBundle(t)
 	bgp := bundle.Docs["cd_feature_bgP_message_open"]
-	if got := bgp.AnchorSectionMap["ID_BGP"]; got != "intro" {
-		t.Fatalf("body 空锚点应映射 intro，实际 %q", got)
+	// body 级空锚点在渲染时被移除，不应收入（死锚点）。
+	if _, ok := bgp.AnchorSectionMap["ID_BGP"]; ok {
+		t.Fatal("body 级空锚点 ID_BGP 不应收入 anchorSectionMap")
 	}
 	if got := bgp.AnchorSectionMap["bgp-format"]; got != "sec-1" {
 		t.Fatalf("报文格式章节 id 应映射 sec-1，实际 %q", got)
@@ -372,6 +376,98 @@ func TestAnchorSectionMap(t *testing.T) {
 	if got := eth.AnchorSectionMap["tbl-eth"]; got != "sec-1" {
 		t.Fatalf("章节表格 id 应映射 sec-1，实际 %q", got)
 	}
+	// 全部文档的 anchorSectionMap 只应包含真实存在于渲染 HTML 中的锚点。
+	for key, doc := range bundle.Docs {
+		live := testRenderedAnchors(doc)
+		for anchor := range doc.AnchorSectionMap {
+			if _, ok := live[anchor]; !ok {
+				t.Errorf("文档 %s 的 anchorSectionMap 含死锚点 %q", key, anchor)
+			}
+		}
+	}
+}
+
+// 构建器只收录真实渲染到 intro/sections HTML 中的 id 与 <a name>：
+// h1、空锚点、被剥除标签的未知元素 id、未渲染的章节容器/标题 id 全部不得进入映射。
+func TestAnchorSectionMapOnlyContainsRenderedAnchors(t *testing.T) {
+	const anchorHTML = `<!DOCTYPE html><html><head><title>锚点测试</title></head>
+<body><a name="BODY_EMPTY"></a>
+<div class="articleBoxWithoutHead">
+<h1 class="topicTitle-h1" id="h1-id"><a name="H1_CHILD">锚点测试</a></h1>
+<div>
+<p id="intro-live">导语</p><a id="intro-empty"></a>
+<font id="intro-font"><a name="intro-font-anchor">可见</a></font>
+<div class="sectionTitleTab"><ul><li class="active"><a href="#">章节一</a></li></ul></div>
+<div class="sectionTab"><div class="section" id="sec-container-id"><h4 class="sectiontitle" id="sec-heading-id">章节一</h4>
+<p id="sec-live">正文</p><a name="sec-empty"></a>
+<table id="sec-table"><tr><td><a name="sec-table-anchor">x</a></td></tr></table>
+</div></div>
+</div></div></body></html>`
+	doc, _, err := convertDoc(docRef{Key: "anchor_test", Title: "锚点测试"}, gb18030Encode(t, anchorHTML), map[string]string{}, map[string]bool{})
+	if err != nil {
+		t.Fatalf("convertDoc: %v", err)
+	}
+	want := map[string]string{
+		"intro-live":        "intro",
+		"intro-font-anchor": "intro",
+		"sec-live":          "sec-1",
+		"sec-table":         "sec-1",
+		"sec-table-anchor":  "sec-1",
+	}
+	for anchor, section := range want {
+		if got, ok := doc.AnchorSectionMap[anchor]; !ok || got != section {
+			t.Errorf("锚点 %q 应映射到 %q，实际 %q (存在=%v)", anchor, section, got, ok)
+		}
+	}
+	dead := []string{
+		"BODY_EMPTY", "h1-id", "H1_CHILD", "intro-empty", "intro-font",
+		"sec-container-id", "sec-heading-id", "sec-empty",
+	}
+	allHTML := doc.IntroHTML
+	for _, sec := range doc.Sections {
+		allHTML += "\n" + sec.HTML
+	}
+	for _, anchor := range dead {
+		if _, ok := doc.AnchorSectionMap[anchor]; ok {
+			t.Errorf("未渲染锚点 %q 不应收入 anchorSectionMap", anchor)
+		}
+		if strings.Contains(allHTML, `id="`+anchor+`"`) || strings.Contains(allHTML, `name="`+anchor+`"`) {
+			t.Errorf("未渲染锚点 %q 不应出现在输出 HTML 中", anchor)
+		}
+	}
+	// 映射中的每个 key 都必须能在输出 HTML 中找到。
+	live := testRenderedAnchors(&doc)
+	for anchor := range doc.AnchorSectionMap {
+		if _, ok := live[anchor]; !ok {
+			t.Errorf("anchorSectionMap 含死锚点 %q", anchor)
+		}
+	}
+	if len(doc.Sections) != 1 || doc.Sections[0].Title != "章节一" {
+		t.Fatalf("章节解析异常: %+v", doc.Sections)
+	}
+}
+
+var (
+	testRenderedIDAttr   = regexp.MustCompile(`\sid="([^"]*)"`)
+	testRenderedNameAttr = regexp.MustCompile(`(?i)<a\b[^>]*\sname="([^"]*)"`)
+)
+
+// testRenderedAnchors 提取渲染后 HTML 中真实存在的锚点（元素 id 与 <a name>）。
+func testRenderedAnchors(doc *packetdoc.ProtocolDoc) map[string]struct{} {
+	live := make(map[string]struct{})
+	collect := func(fragment string) {
+		for _, m := range testRenderedIDAttr.FindAllStringSubmatch(fragment, -1) {
+			live[html.UnescapeString(m[1])] = struct{}{}
+		}
+		for _, m := range testRenderedNameAttr.FindAllStringSubmatch(fragment, -1) {
+			live[html.UnescapeString(m[1])] = struct{}{}
+		}
+	}
+	collect(doc.IntroHTML)
+	for _, sec := range doc.Sections {
+		collect(sec.HTML)
+	}
+	return live
 }
 
 // 严格净化：script/style/iframe 等全部剔除，on*/style 属性剥除。

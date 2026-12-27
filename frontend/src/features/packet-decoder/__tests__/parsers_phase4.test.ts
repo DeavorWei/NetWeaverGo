@@ -42,7 +42,7 @@ function assertPacketInvariants(decoded: DecodedPacket): void {
 
 // --- Fixtures (shared with the curated sample library where applicable) ---
 const ATM_CELL = '0010020000' + '00'.repeat(48); // 53-byte UNI cell (VPI 1, VCI 32, PTI 0)
-const ATM_N1_CELL = '00100200' + '00'.repeat(48); // 52-byte RFC 4717 N:1 cell (4B header + 48B payload)
+const ATM_N1_CELL = '01000200' + '00'.repeat(48); // 52-byte RFC 4717 N:1 cell (4B header: VPI 16, VCI 32 + 48B payload)
 const RPR_DATA = '203000112233445566778899AABB2000000008004500001C123400004001E559C0A80101C0A801020800F7FD00010001';
 const RRPP_RAW = '00200105000100010000001122334455000100030000000000000000';
 const RRPP_ETH = 'FFFFFFFFFFFF001A2B3C4D5E88FA' + RRPP_RAW;
@@ -63,9 +63,9 @@ const RRPP_DOC = '0040010a00010001000000112233445500010003000000010000';
 const BIERV6_MODE4 = '001122334455aabbccddeeffab37' + '6000000000103c40' + '20010db8000000000000000000000001' + '20010db8000000000000000000000002' + '3c017a0c01000040501000000004000a' + '0000';
 const SRV6_SRH = '3B0404010100000020010DB800000000000000000000000120010DB8000000000000000000000002';
 const BIERV6 = '01000040501000000004000A0000000000000001';
-const IFIT_MPLS = '0000C14012345C210000100A4500001C123400004001E559C0A80101C0A801020800F7FD00010001';
-const IPFPM_PDU = '100600140A0101010A0101021006000102010001';
-const IPFPM_ETH = '005056C00008001A2B3C4D5E08004500003012344000401112850A0101010A010102C0000370001C0000100600140A0101010A0101021006000102010001';
+const IFIT_MPLS = '0000C14012345D0900001A60000F1234000123451820B00A000000010000BEEF4500001C123440004001A559C0A80101C0A801020800F7FD00010001';
+const IPFPM_PDU = '1006007B0A0101010A010102001000450100010000000A000000018000000100140000000000000000000003E8000000000000FA00000200140000000100000000000000000001234500000040000300040000000000040022000100112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF';
+const IPFPM_ETH = '005056C00008001A2B3C4D5E080045000097123440004011121E0A0101010A010102C00003700083A07D1006007B0A0101010A010102001000450100010000000A000000018000000100140000000000000000000003E8000000000000FA00000200140000000100000000000000000001234500000040000300040000000000040022000100112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF';
 const XSEC_RAW = '000000FF0000123400000001' + '00112233445566778899AABBCCDDEEFF';
 const XSEC_ETH = '005056C00008001A2B3C4D5E0800' + '4500003012344000403212640A0101010A010102' + XSEC_RAW;
 const XSEC_IPV6 = '60000000' + '001C' + '32' + '40' + '20010DB8000000000000000000000001' + '20010DB8000000000000000000000002' + XSEC_RAW;
@@ -106,11 +106,14 @@ describe('Phase 4 Link / Carrier / Huawei application parsers', () => {
     expect(raw.layers[0]?.protocol).toBe('ATM PWE3');
     expect(raw.layers[0]?.docKey).toBe('cd_feature_ATM_PWE3-N-1');
     expect(findField(raw.layers[0]!.fields, (f) => f.name === 'PWE3 Control Word')).toBeDefined();
+    expect(findField(raw.layers[0]!.fields, (f) => f.name.startsWith('VPI') && f.value === 16)).toBeDefined();
+    expect(findField(raw.layers[0]!.fields, (f) => f.name.startsWith('VCI') && f.value === 32)).toBeDefined();
     const chained = decodePacket(PWE3_MPLS, { startProtocol: 'mpls' });
     assertPacketInvariants(chained);
     expect(chained.layers.map((l) => l.protocol)).toEqual(['MPLS', 'ATM PWE3']);
     expect(chained.layers[1]?.docKey).toBe('cd_feature_ATM_PWE3-N-1');
     expect(findField(chained.layers[1]!.fields, (f) => f.name === 'PWE3 Control Word')).toBeDefined();
+    expect(findField(chained.layers[1]!.fields, (f) => f.name.startsWith('VPI') && f.value === 16)).toBeDefined();
   });
 });
 
@@ -135,21 +138,25 @@ describe('Phase 4 SRv6 / BIERv6 / IFIT / IPFPM / Xsec / NETCONF parsers', () => 
     expect(findField(decoded.layers[0]!.fields, (f) => (f.displayValue ?? '').includes('BFR-IDs: [64]'))).toBeDefined();
   });
 
-  it('IFIT MPLS mode (FII label 12 + FIH + FIEH) chains inner IPv4/ICMP', () => {
+  it('IFIT MPLS mode (FII label 12 + FIH + FIEH Len=6 + metadata) chains inner IPv4/ICMP', () => {
     const decoded = decodePacket(IFIT_MPLS, { startProtocol: 'ifit' });
     assertPacketInvariants(decoded);
     expect(decoded.layers.map((l) => l.protocol)).toEqual(['IFIT', 'IPv4', 'ICMP']);
     expect(decoded.layers[0]?.docKey).toBe('cd_feature_ifit_message');
     expect(findField(decoded.layers[0]!.fields, (f) => (f.displayValue ?? '').includes('FlowID: 74565'))).toBeDefined();
     expect(findField(decoded.layers[0]!.fields, (f) => (f.displayValue ?? '').includes('L: 1, D: 1'))).toBeDefined();
+    expect(findField(decoded.layers[0]!.fields, (f) => (f.displayValue ?? '').includes('Len: 6 (24 bytes)'))).toBeDefined();
+    expect(findField(decoded.layers[0]!.fields, (f) => f.name === 'Trace Type (Bitmap)' && (f.displayValue ?? '').includes('Bit0 Timestamp'))).toBeDefined();
   });
 
-  it('IP FPM PDU (Ver 1, PDU Type 0x06, MCP/DCP, Instance TLV) raw and over UDP 880', () => {
+  it('IP FPM PDU (Ver 1, PDU Type 0x06, 12B header, 16-bit T/L Instance/Loss/Delay/Error/Auth TLVs) raw and over UDP 880', () => {
     const raw = decodePacket(IPFPM_PDU, { startProtocol: 'ipfpm' });
     assertPacketInvariants(raw);
     expect(raw.layers[0]?.protocol).toBe('IP FPM');
     expect(raw.layers[0]?.docKey).toBe('cd_feature_ipfpm_message');
-    expect(findField(raw.layers[0]!.fields, (f) => (f.displayValue ?? '').includes('Data Report (6)'))).toBeDefined();
+    expect(findField(raw.layers[0]!.fields, (f) => (f.displayValue ?? '').includes('Data Report (0x06)'))).toBeDefined();
+    expect(findField(raw.layers[0]!.fields, (f) => f.name === 'IP FPM TLV: Instance TLV' && (f.displayValue ?? '').includes('Loss TLV'))).toBeDefined();
+    expect(findField(raw.layers[0]!.fields, (f) => f.name === 'IP FPM TLV: Auth TLV' && (f.displayValue ?? '').includes('Key ID 1'))).toBeDefined();
     const eth = decodePacket(IPFPM_ETH);
     assertPacketInvariants(eth);
     expect(eth.layers.map((l) => l.protocol)).toEqual(['Ethernet II', 'IPv4', 'UDP', 'IP FPM']);

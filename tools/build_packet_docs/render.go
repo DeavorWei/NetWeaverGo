@@ -112,64 +112,32 @@ func renderNode(sb *strings.Builder, n *html.Node) {
 	sb.WriteString("</" + tag + ">")
 }
 
-// pieceRegistry 记录片段归属，用于把元素 id / <a name> 映射到 intro 或 sec-N。
-type pieceRegistry struct {
-	roots      map[*html.Node]string
-	containers map[*html.Node]string
-}
-
-// curRegistry 当前文档的片段归属表（构建器单线程执行）。
-var curRegistry *pieceRegistry
-
-func newPieceRegistry() *pieceRegistry {
-	return &pieceRegistry{roots: map[*html.Node]string{}, containers: map[*html.Node]string{}}
-}
-
-func (r *pieceRegistry) addNodes(nodes []*html.Node, id string) {
-	for _, n := range nodes {
-		r.roots[n] = id
-	}
-}
-
-func (r *pieceRegistry) addContainer(n *html.Node, id string) {
-	if n != nil {
-		r.containers[n] = id
-	}
-}
-
-// registerPiece 将片段（含归属容器）登记到当前归属表。
-func registerPiece(p *piece, id string) {
-	if curRegistry == nil {
+// collectRenderedAnchors 从最终渲染出的 intro/章节 HTML 中收集锚点映射。
+// 只有真实输出到前端的 id 与 <a name> 才会进入 anchorSectionMap，因此不会收录
+// 渲染时被移除的 h1、空锚点、未渲染的章节容器，以及被剥除标签的未知元素 id，
+// 从根源上避免 anchorSectionMap 出现死锚点。
+func collectRenderedAnchors(out *packetdoc.ProtocolDoc) {
+	if out == nil {
 		return
 	}
-	curRegistry.addNodes(p.nodes, id)
-	if p.extra != nil {
-		for n := range p.extra {
-			curRegistry.addContainer(n, id)
-		}
+	out.AnchorSectionMap = map[string]string{}
+	collectRenderedAnchorsIn(out.IntroHTML, introSectionKey, out.AnchorSectionMap)
+	for _, sec := range out.Sections {
+		collectRenderedAnchorsIn(sec.HTML, sec.ID, out.AnchorSectionMap)
 	}
 }
 
-// resolveOwner 解析节点所属片段：自身或祖先命中片段根/容器即返回，
-// 否则视为 intro（body 顶级空锚点、h1 等）。
-func resolveOwner(n *html.Node) string {
-	if curRegistry == nil {
-		return introSectionKey
+// collectRenderedAnchorsIn 解析单段渲染后的 HTML，按文档序收集 id 与 <a name>。
+func collectRenderedAnchorsIn(rendered, sectionID string, anchors map[string]string) {
+	if strings.TrimSpace(rendered) == "" {
+		return
 	}
-	for x := n; x != nil; x = x.Parent {
-		if id, ok := curRegistry.roots[x]; ok {
-			return id
-		}
-		if id, ok := curRegistry.containers[x]; ok {
-			return id
-		}
+	doc, err := html.Parse(strings.NewReader(rendered))
+	if err != nil {
+		return
 	}
-	return introSectionKey
-}
-
-// collectAnchors 遍历 body，把全部元素 id 与 <a name> 映射到所属片段。
-func collectAnchors(body *html.Node, out *packetdoc.ProtocolDoc) {
-	if curRegistry == nil || out == nil {
+	body := findElement(doc, "body")
+	if body == nil {
 		return
 	}
 	var walk func(*html.Node)
@@ -177,13 +145,13 @@ func collectAnchors(body *html.Node, out *packetdoc.ProtocolDoc) {
 		if n.Type == html.ElementNode {
 			if id, ok := attrValue(n, "id"); ok {
 				if trimmed := strings.TrimSpace(id); trimmed != "" {
-					out.AnchorSectionMap[trimmed] = resolveOwner(n)
+					anchors[trimmed] = sectionID
 				}
 			}
 			if strings.EqualFold(n.Data, "a") {
 				if name, ok := attrValue(n, "name"); ok {
 					if trimmed := strings.TrimSpace(name); trimmed != "" {
-						out.AnchorSectionMap[trimmed] = resolveOwner(n)
+						anchors[trimmed] = sectionID
 					}
 				}
 			}
@@ -192,5 +160,7 @@ func collectAnchors(body *html.Node, out *packetdoc.ProtocolDoc) {
 			walk(c)
 		}
 	}
-	walk(body)
+	for c := body.FirstChild; c != nil; c = c.NextSibling {
+		walk(c)
+	}
 }

@@ -44,6 +44,17 @@ watch(
   },
 );
 
+// A new packet (rawHex change) starts at offset 0 instead of keeping the
+// previous packet's scroll position; selection is reset by the parent.
+watch(
+  () => props.rawHex,
+  () => {
+    const container = scrollContainer.value;
+    if (container !== undefined) container.scrollTop = 0;
+    void rowVirtualizer.value.scrollToIndex(0, { align: 'start' });
+  },
+);
+
 interface RowModel {
   row: number;
   offset: number;

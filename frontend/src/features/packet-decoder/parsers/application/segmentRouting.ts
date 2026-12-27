@@ -1,7 +1,8 @@
 // frontend/src/features/packet-decoder/parsers/application/segmentRouting.ts
 // SRv6 Segment Routing Header (SRH, RFC 8754) with a segment list bounded
 // strictly to Last Entry + 1 and trailing TLVs bounded by createSubReader(srhEnd - cursor)
-// (zero payload overrun). TLVs: Pad1 (0), PadN (4), HMAC (5), IFIT/OAM (130).
+// (zero payload overrun). TLVs: Pad1 (0), PadN (4), HMAC (5), IFIT (130,
+// cd_feature_ifit_message: 2B Rsv then the shared FIH + FIEH + metadata block).
 // NOTE: SR-MPLS is intentionally NOT aliased here - the MPLS label stack is
 // parsed by parsers/mpls/mpls.ts and SR-MPLS IS-IS TLV helpers live in
 // parsers/link/isisSrExtensions.ts (parseIsisSrTlv).
@@ -9,6 +10,7 @@ import type { ParsedField, ParsedLayer, ProtocolRef } from '../../engine/types';
 import { PacketReader } from '../../engine/PacketReader';
 import { registry } from '../../engine/registry';
 import { bytesToHex, toHex } from '../../engine/utils';
+import { IFIT_SRH_TLV_TYPE, parseIfitHeaderBlock } from './ifit';
 
 /** SRH flag bits (MSB-0) per RFC 8754 Section 2.1. */
 const SRH_FLAGS: { name: string; bit: number }[] = [
@@ -61,47 +63,26 @@ function parseSrhTlvValue(val: PacketReader, tlvType: number): { display: string
         length: hmac.length,
       });
     }
-  } else if (tlvType === 130 && val.remaining >= 4) {
-    // Huawei IFIT / OAM TLV: FlowID(20b) + L + D + R(2) + Period(8),
-    // optional second word: FlowIDExt(20b) + Color(12b).
-    const off = val.absoluteOffset;
-    const word0 = val.readUint32();
-    const flowId = word0 >>> 12;
-    const lBit = (word0 >>> 11) & 0x01;
-    const dBit = (word0 >>> 10) & 0x01;
-    const rBits = (word0 >>> 8) & 0x03;
-    const period = word0 & 0xff;
-    display = `IFIT / OAM TLV: FlowID ${flowId}${lBit ? ', L' : ''}${dBit ? ', D' : ''}`;
-    children.push({
-      name: 'IFIT Flow Instruction Word',
-      value: word0,
-      displayValue: `FlowID: ${flowId}, L: ${lBit}, D: ${dBit}, R: ${rBits}, Period: ${period}`,
-      offset: off,
-      length: 4,
-      children: [
-        { name: 'Flow ID', value: flowId, displayValue: `${flowId} (${toHex(flowId, 5)})`, offset: off, length: 4, bitOffset: 0, bitLength: 20 },
-        { name: 'Loss Measurement Flag (L)', value: lBit, displayValue: `${lBit}`, offset: off, length: 4, bitOffset: 20, bitLength: 1 },
-        { name: 'Delay Measurement Flag (D)', value: dBit, displayValue: `${dBit}`, offset: off, length: 4, bitOffset: 21, bitLength: 1 },
-        { name: 'Reserved (R)', value: rBits, displayValue: `${rBits}`, offset: off, length: 4, bitOffset: 22, bitLength: 2 },
-        { name: 'Period', value: period, displayValue: `${period}`, offset: off, length: 4, bitOffset: 24, bitLength: 8 },
-      ],
-    });
-    if (val.remaining >= 4) {
-      const extOff = val.absoluteOffset;
-      const word1 = val.readUint32();
-      const flowIdExt = word1 >>> 12;
-      const color = word1 & 0xfff;
-      children.push({
-        name: 'IFIT Extension Word',
-        value: word1,
-        displayValue: `FlowIDExt: ${flowIdExt}, Color: ${color}`,
-        offset: extOff,
-        length: 4,
-        children: [
-          { name: 'Flow ID Extension', value: flowIdExt, displayValue: `${flowIdExt}`, offset: extOff, length: 4, bitOffset: 0, bitLength: 20 },
-          { name: 'Color', value: color, displayValue: `${color}`, offset: extOff, length: 4, bitOffset: 20, bitLength: 12 },
-        ],
-      });
+  } else if (tlvType === IFIT_SRH_TLV_TYPE) {
+    // Huawei IFIT TLV (cd_feature_ifit_message Section 2): the TLV value starts
+    // with a 16-bit Rsv, then the shared FIH (+ optional FIEH + metadata) block
+    // from ifit.ts. parseIfitHeaderBlock consumes exactly the IFIT header inside
+    // this TLV's bounded sub-reader, so a truncated TLV can never overrun.
+    const block = parseIfitHeaderBlock(val, { rsvBytes: 2 });
+    if (block) {
+      display = `IFIT TLV: ${block.summary}`;
+      children.push(...block.fields);
+      if (val.remaining > 0) {
+        const extraOff = val.absoluteOffset;
+        const extra = val.readRemaining();
+        children.push({
+          name: 'Trailing / Padding',
+          value: bytesToHex(extra),
+          displayValue: bytesToHex(extra),
+          offset: extraOff,
+          length: extra.length,
+        });
+      }
     }
   } else if (tlvType === 4) {
     display = `PadN (${val.remaining} bytes)`;
@@ -214,7 +195,7 @@ export function parseSRv6(reader: PacketReader): ParsedLayer | null {
     const tlvLen = srh.readUint8();
     const val = srh.createSubReader(tlvLen);
     const result = parseSrhTlvValue(val, tlvType);
-    const tlvName = tlvType === 4 ? 'PadN' : tlvType === 5 ? 'HMAC' : tlvType === 130 ? 'IFIT / OAM' : `Type ${tlvType}`;
+    const tlvName = tlvType === 4 ? 'PadN' : tlvType === 5 ? 'HMAC' : tlvType === IFIT_SRH_TLV_TYPE ? 'IFIT' : `Type ${tlvType}`;
     // The value may have been clamped to the remaining SRH bytes when the
     // declared TLV length overruns a truncated frame: use the actual value
     // length so the field never extends past the buffer.

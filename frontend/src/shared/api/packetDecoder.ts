@@ -6,7 +6,7 @@ import type {
   PcapImportResult as RawPcapImportResult,
   ProtocolDoc as RawProtocolDoc,
 } from '@/bindings/github.com/NetWeaverGo/core/internal/packetdoc/models'
-import { invoke } from './invoke'
+import { invoke, type InvokeOptions } from './invoke'
 
 export interface DocSection {
   id: string
@@ -212,9 +212,13 @@ export function getDocFigure(relPath: string): Promise<string> {
 export async function importPcapFile(
   path: string,
   maxFrames = 500,
+  options: InvokeOptions = {},
 ): Promise<PcapImportResult> {
-  const raw: RawPcapImportResult | null = await invoke(() =>
-    PacketDecoderService.ImportPcapFile(path, maxFrames),
+  const raw: RawPcapImportResult | null = await invoke(
+    () => PacketDecoderService.ImportPcapFile(path, maxFrames),
+    // Callers that show their own contextual toast pass { notify: false } to
+    // avoid invoke() raising a second, generic error toast.
+    { notify: options.notify !== false },
   )
   if (!raw) {
     throw new Error('抓包文件导入返回空结果')

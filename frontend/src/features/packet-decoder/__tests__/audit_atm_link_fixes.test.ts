@@ -188,7 +188,10 @@ describe('ATM PWE3 RFC 4717 mode layouts after audit fixes', () => {
     const layer = d.layers[0]!;
     expect(layer.docKey).toBe('cd_feature_ATM_PWE3-pdu');
     expect(layer.length).toBe(52);
-    expect(layer.headerLength).toBe(32);
+    // Header = Generic CW (4) + LLC/SNAP (8); the 12-byte AAL5 PAD and the
+    // 8-byte CPCS-PDU trailer stay in layer.length/payloadOffset but are not
+    // counted in headerLength.
+    expect(layer.headerLength).toBe(12);
     expect(layer.payloadOffset).toBe(12);
     expect(layer.payload?.length).toBe(20);
     expect(layer.nextProtocol).toEqual({ ns: 'ethertype', value: 0x0800 });
@@ -296,7 +299,8 @@ describe('ATM AAL5 minimum-length guards and clamping', () => {
     expect(d.layers.map((l) => l.protocol)).toEqual(['ATM AAL5', 'IPv4']);
     const layer = d.layers[0]!;
     expect(layer.length).toBe(48);
-    expect(layer.headerLength).toBe(28);
+    // Header = LLC/SNAP (8) only; AAL5 PAD (12) + trailer (8) are not header.
+    expect(layer.headerLength).toBe(8);
     expect(layer.payloadOffset).toBe(8);
     expect(layer.payload?.length).toBe(20);
     const llc = findField(layer.fields, (f) => f.name.includes('LLC/SNAP'))!;
@@ -313,6 +317,9 @@ describe('ATM AAL5 minimum-length guards and clamping', () => {
     expect(d.layers.map((l) => l.protocol)).toEqual(['ATM AAL5', 'Ethernet II', 'IPv4']);
     const layer = d.layers[0]!;
     expect(layer.length).toBe(96);
+    // LLC/SNAP (8) is the header; the 2-byte bridged PAD + AAL5 PAD + trailer
+    // are excluded from headerLength while payloadOffset stays after the pad.
+    expect(layer.headerLength).toBe(8);
     expect(layer.payloadOffset).toBe(10);
     expect(layer.payload?.length).toBe(34);
     expect(d.layers[1]!.offset).toBe(10);
@@ -323,6 +330,7 @@ describe('ATM AAL5 minimum-length guards and clamping', () => {
     assertInvariants(d, 'aal5-pppoa');
     expect(d.layers[0]!.protocol).toBe('ATM AAL5');
     expect(d.layers[0]!.length).toBe(48);
+    expect(d.layers[0]!.headerLength).toBe(4);
     expect(d.layers[0]!.payloadOffset).toBe(4);
     expect(d.layers[0]!.payload?.length).toBe(22);
     expect(findField(d.layers[0]!.fields, (f) => f.name.startsWith('LLC/NLPID'))?.offset).toBe(0);

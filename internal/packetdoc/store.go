@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -36,17 +37,27 @@ var figureMimeByExt = map[string]string{
 // htmlTagPattern 用于检索文本提取的 HTML 标签匹配。
 var htmlTagPattern = regexp.MustCompile(`(?s)<[^>]*>`)
 
+// htmlEntitiesReplacer 单遍解码常见 HTML 实体（先匹配到的先替换，不重扫替换结果），
+// 避免 &amp;lt; 之类输入被双重解码成 <。
+var htmlEntitiesReplacer = strings.NewReplacer(
+	"&lt;", "<",
+	"&gt;", ">",
+	"&quot;", "\"",
+	"&#39;", "'",
+	"&amp;", "&",
+)
+
 // Store 协议文档存储：懒加载内嵌资产，提供索引/正文/检索/图片访问。
 type Store struct {
 	fsys fs.FS
 
-	once sync.Once
+	once    sync.Once
 	loadErr error
 
-	index  DocIndex
-	docs   map[string]*ProtocolDoc
+	index   DocIndex
+	docs    map[string]*ProtocolDoc
 	byLower map[string]*ProtocolDoc
-	texts  map[string]string // key -> 纯文本（检索用）
+	texts   map[string]string // key -> 纯文本（检索用）
 }
 
 var (
@@ -136,6 +147,7 @@ func cloneNavNodes(nodes []DocNavNode) []DocNavNode {
 }
 
 // GetDoc 按精确 key 获取文档；大小写不敏感回退。
+// 返回深拷贝，调用方修改不会污染 Store 内部缓存。
 func (s *Store) GetDoc(key string) (*ProtocolDoc, error) {
 	if err := s.ensureLoaded(); err != nil {
 		return nil, err
@@ -145,22 +157,42 @@ func (s *Store) GetDoc(key string) (*ProtocolDoc, error) {
 		return nil, errors.New("packetdoc: 文档 key 为空")
 	}
 	if doc, ok := s.docs[key]; ok && doc != nil {
-		return doc, nil
+		return cloneProtocolDoc(doc), nil
 	}
 	if doc, ok := s.byLower[strings.ToLower(key)]; ok && doc != nil {
-		return doc, nil
+		return cloneProtocolDoc(doc), nil
 	}
 	return nil, fmt.Errorf("packetdoc: 未找到文档 %q", key)
 }
 
+// cloneProtocolDoc 深拷贝文档（含 Sections 切片与 AnchorSectionMap 映射）。
+func cloneProtocolDoc(doc *ProtocolDoc) *ProtocolDoc {
+	if doc == nil {
+		return nil
+	}
+	out := *doc
+	if doc.Sections != nil {
+		out.Sections = make([]DocSection, len(doc.Sections))
+		copy(out.Sections, doc.Sections)
+	}
+	if doc.AnchorSectionMap != nil {
+		out.AnchorSectionMap = make(map[string]string, len(doc.AnchorSectionMap))
+		for k, v := range doc.AnchorSectionMap {
+			out.AnchorSectionMap[k] = v
+		}
+	}
+	return &out
+}
+
 // Search 按标题/摘要/章节标题/正文进行大小写无关检索。
-func (s *Store) Search(query string, limit int) []DocSearchResult {
+// 文档资产加载失败时返回错误，调用方不再把失败误当作空结果。
+func (s *Store) Search(query string, limit int) ([]DocSearchResult, error) {
 	if err := s.ensureLoaded(); err != nil {
-		return []DocSearchResult{}
+		return nil, err
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
-		return []DocSearchResult{}
+		return []DocSearchResult{}, nil
 	}
 	if limit <= 0 {
 		limit = defaultSearchLimit
@@ -235,7 +267,7 @@ func (s *Store) Search(query string, limit int) []DocSearchResult {
 			Snippet:  h.snippet,
 		})
 	}
-	return results
+	return results, nil
 }
 
 // GetFigureDataURI 读取内嵌配图并返回 data URI（严格路径校验）。
@@ -259,8 +291,8 @@ func (s *Store) GetFigureDataURI(relPath string) (string, error) {
 }
 
 const (
-	assetsDir       = "assets"
-	figuresDirName  = "figures"
+	assetsDir      = "assets"
+	figuresDirName = "figures"
 )
 
 // validateFigureRelPath 严格校验相对路径：拒绝目录穿越、反斜杠、绝对路径、
@@ -335,44 +367,93 @@ func htmlToText(h string) string {
 		return ""
 	}
 	text := htmlTagPattern.ReplaceAllString(h, " ")
-	text = strings.ReplaceAll(text, "&amp;", "&")
-	text = strings.ReplaceAll(text, "&lt;", "<")
-	text = strings.ReplaceAll(text, "&gt;", ">")
-	text = strings.ReplaceAll(text, "&quot;", "\"")
-	text = strings.ReplaceAll(text, "&#39;", "'")
+	text = htmlEntitiesReplacer.Replace(text)
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// snippetAround 在文本中定位 query 并截取上下文片段。
-func snippetAround(lowerText string, text string, query string) string {
-	idx := strings.Index(lowerText, query)
-	if idx < 0 {
+// snippetAround 在文本中定位 query（大小写不敏感）并截取上下文片段。
+// lowerText 为调用方已计算的小写文本（保留参数以兼容调用约定）；定位直接以 text 为准，
+// 避免 strings.ToLower 改变 UTF-8 字节长度时用 lowerText 的字节偏移切割 text 造成错位/越界。
+func snippetAround(_ string, text string, query string) string {
+	start, end := findFold(text, query)
+	if start < 0 {
 		// 摘要兜底。
 		return truncateRunes(strings.TrimSpace(text), maxSnippetRunes)
 	}
-	start := idx - 40
-	if start < 0 {
-		start = 0
+	s := start - 40
+	if s < 0 {
+		s = 0
 	}
-	end := idx + len([]rune(query)) + 120
-	if end > len(text) {
-		end = len(text)
+	// 上下文按字节扩展：匹配片段在 text 中的实际结束偏移（end）+ 120 字节。
+	e := end + 120
+	if e > len(text) {
+		e = len(text)
+	}
+	if s > len(text) {
+		s = len(text)
+	}
+	if e < s {
+		e = s
 	}
 	// 按字符边界收缩。
-	for start > 0 && !utf8.RuneStart(text[start]) {
-		start--
+	for s > 0 && s < len(text) && !utf8.RuneStart(text[s]) {
+		s--
 	}
-	for end < len(text) && !utf8.RuneStart(text[end]) {
-		end++
+	for e < len(text) && !utf8.RuneStart(text[e]) {
+		e++
 	}
-	snippet := strings.Join(strings.Fields(text[start:end]), " ")
-	if start > 0 {
+	snippet := strings.Join(strings.Fields(text[s:e]), " ")
+	if s > 0 {
 		snippet = "…" + snippet
 	}
-	if end < len(text) {
+	if e < len(text) {
 		snippet += "…"
 	}
 	return truncateRunes(snippet, maxSnippetRunes)
+}
+
+// findFold 在 text 中按大小写不敏感（与 strings.ToLower 一致的逐 rune 小写比较）
+// 查找 query 的首次出现，返回匹配片段在 text 中的字节起止偏移；未找到返回 (-1, -1)。
+// 不依赖大小写转换后的字节偏移，因此对大小写映射会改变 UTF-8 字节长度的字符仍然安全。
+func findFold(text string, query string) (int, int) {
+	if query == "" {
+		return 0, 0
+	}
+	for i := 0; i < len(text); {
+		if n, ok := matchFoldPrefix(text[i:], query); ok {
+			return i, i + n
+		}
+		_, size := utf8.DecodeRuneInString(text[i:])
+		if size <= 0 {
+			break
+		}
+		i += size
+	}
+	return -1, -1
+}
+
+// matchFoldPrefix 判断 s 是否以 query 的大小写折叠形式开头，返回匹配消耗的 s 字节数。
+func matchFoldPrefix(s string, query string) (int, bool) {
+	si := 0
+	for qi := 0; qi < len(query); {
+		qr, qsize := utf8.DecodeRuneInString(query[qi:])
+		if qsize <= 0 {
+			break
+		}
+		if si >= len(s) {
+			return 0, false
+		}
+		sr, ssize := utf8.DecodeRuneInString(s[si:])
+		if ssize <= 0 {
+			return 0, false
+		}
+		if unicode.ToLower(sr) != unicode.ToLower(qr) {
+			return 0, false
+		}
+		si += ssize
+		qi += qsize
+	}
+	return si, true
 }
 
 // truncateRunes 按 rune 数截断。

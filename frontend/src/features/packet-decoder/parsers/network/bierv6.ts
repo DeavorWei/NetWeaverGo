@@ -31,9 +31,11 @@ function bitStringBytes(bsl: number): number {
 }
 
 /**
- * Maximum number of active BFR-IDs expanded into the display/children.
- * Larger BitStrings (BSL >= 5) are capped here and the total active count is
- * reported explicitly in the BitString field, so truncation is never silent.
+ * Maximum number of active BFR-IDs collected/expanded for very large
+ * BitStrings (BSL >= 5 can carry up to 1024+ set bits). Every collected id is
+ * expanded as a child; when a BitString has more set bits than this, the
+ * display and description report the exact total explicitly, so truncation
+ * is never silent.
  */
 const MAX_BFR_IDS = 512;
 
@@ -156,8 +158,10 @@ function parseBierCore(sub: PacketReader, fields: ParsedField[]): BierCoreResult
       (truncatedIds ? `; ${active.total} active BFR-IDs total, first ${ids.length} expanded` : ''),
     offset: bsOff,
     length: bsLen,
-    children: ids.slice(0, 16).map((id, i) => ({
-      name: `BFR-ID ${i + 1}`,
+    // Expand every active BFR-ID (not just a prefix): the display above lists
+    // the ids in full, capped only at MAX_BFR_IDS with an explicit total.
+    children: ids.map((id) => ({
+      name: `BFR-ID ${id}`,
       value: id,
       displayValue: `${id}`,
       offset: bsOff + Math.floor((id - 1) / 8),

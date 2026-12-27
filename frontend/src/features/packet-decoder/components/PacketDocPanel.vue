@@ -37,6 +37,8 @@ const figureUrls = ref(new Map<string, string>());
 const parentOf = new Map<string, string>();
 
 const index = shallowRef<DocIndex | null>(null);
+const indexLoading = ref(false);
+const indexError = ref('');
 const activeKey = ref<string | null>(null);
 const activeDoc = shallowRef<ProtocolDoc | null>(null);
 const docLoading = ref(false);
@@ -51,9 +53,11 @@ onMounted(() => {
 });
 
 async function loadIndex(): Promise<void> {
+  if (indexLoading.value) return;
+  indexLoading.value = true;
+  indexError.value = '';
   try {
     const loaded = await getDocIndex();
-    index.value = loaded;
     parentOf.clear();
     indexCache.clear();
     const walk = (nodes: readonly DocNavNode[], parent: string | null): void => {
@@ -63,9 +67,12 @@ async function loadIndex(): Promise<void> {
         if (node.children) walk(node.children, node.key);
       }
     };
-    walk(loaded.tree, null);
+    walk(loaded.tree ?? [], null);
+    index.value = loaded;
   } catch {
-    docError.value = '协议文档索引加载失败';
+    indexError.value = '协议文档索引加载失败';
+  } finally {
+    indexLoading.value = false;
   }
 }
 
@@ -94,6 +101,7 @@ async function loadDoc(key: string, anchor?: string): Promise<void> {
     if (seq !== loadSeq) return;
     docError.value = '协议文档加载失败：' + key;
     activeDoc.value = null;
+    activeSectionId.value = '';
   } finally {
     if (seq === loadSeq) {
       docLoading.value = false;
@@ -102,6 +110,7 @@ async function loadDoc(key: string, anchor?: string): Promise<void> {
 }
 
 function applyDoc(doc: ProtocolDoc, anchor?: string): void {
+  docError.value = '';
   activeKey.value = doc.key;
   activeDoc.value = doc;
   const anchored = anchor === undefined ? undefined : doc.anchorSectionMap[anchor];
@@ -120,7 +129,7 @@ function hasSection(doc: ProtocolDoc, sectionId: string): boolean {
 
 watch(() => props.requestDocKey, (key) => {
   if (key) void loadDoc(key);
-});
+}, { immediate: true });
 
 // ---------- layer pills ----------
 const layerPills = computed(() => {
@@ -168,6 +177,7 @@ const sanitizedIntroHtml = computed(() => {
 const sanitizedHtml = computed(() => sanitizeDocHtml(activeHtml.value));
 
 const SAFE_FIGURE_DATA_URL_RE = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+$/i;
+const PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 
 // ---------- lazy figures ----------
 watch([sanitizedIntroHtml, sanitizedHtml, index], () => {
@@ -179,27 +189,53 @@ async function loadFigures(html: string): Promise<void> {
     if (figureCache.has(path)) continue;
     figureCache.set(path, '');
     try {
-      const dataUrl = await getDocFigure(path);
-      if (SAFE_FIGURE_DATA_URL_RE.test(dataUrl.trim())) {
-        figureCache.set(path, dataUrl.trim());
-        figureUrls.value = new Map(figureCache);
+      const dataUrl = (await getDocFigure(path)).trim();
+      if (SAFE_FIGURE_DATA_URL_RE.test(dataUrl) && dataUrl !== PLACEHOLDER) {
+        figureCache.set(path, dataUrl);
       } else {
-        figureCache.delete(path);
+        figureCache.set(path, PLACEHOLDER);
       }
     } catch {
-      figureCache.delete(path);
+      figureCache.set(path, PLACEHOLDER);
     }
+    // Publish after each figure so resolved images never wait on a slow/failed sibling.
+    figureUrls.value = new Map(figureCache);
   }
   figureUrls.value = new Map(figureCache);
 }
 
-const PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+/** Inline fallback for a figure whose data could not be loaded. */
+function figureFallbackHtml(imgTag: string): string {
+  const altMatch = /\balt="([^"]*)"/.exec(imgTag);
+  const alt = altMatch?.[1]?.trim() ?? '';
+  const label = alt === '' ? '配图加载失败' : '配图加载失败：' + alt;
+  return '<span class="doc-figure-fallback" role="img" aria-label="' + label + '">'
+    + '<img src="' + PLACEHOLDER + '" alt="" aria-hidden="true" data-figure-placeholder="true" />'
+    + '<span class="doc-figure-fallback__text">' + label + '</span>'
+    + '</span>';
+}
 
 function substituteFigures(html: string): string {
+  if (html === '') return '';
   let out = html;
+  let hasFallback = false;
   for (const [path, url] of figureUrls.value) {
+    if (url === PLACEHOLDER) {
+      hasFallback = true;
+      continue;
+    }
     if (url === '') continue;
     out = out.split('packet-figure://' + path).join(url);
+  }
+  // Failed figure loads never keep a broken packet-figure:// URL: replace the
+  // whole <img> with a placeholder image plus a visible failure hint.
+  if (hasFallback) {
+    out = out.replace(/<img\b[^>]*>/g, (tag) => {
+      const match = /\bsrc="packet-figure:\/\/([^"]+)"/.exec(tag);
+      if (match === null) return tag;
+      const path = match[1] ?? '';
+      return figureUrls.value.get(path) === PLACEHOLDER ? figureFallbackHtml(tag) : tag;
+    });
   }
   return out;
 }
@@ -221,7 +257,12 @@ async function onContentClick(event: MouseEvent): Promise<void> {
     // external links always go to the system browser
     if (/^https?:\/\//i.test(href)) {
       event.preventDefault();
-      await openExternalURL(href);
+      try {
+        await openExternalURL(href);
+      } catch {
+        // IPC failures are already surfaced by invoke()'s toast; never let the
+        // click handler reject (it is invoked via `void onContentClick`).
+      }
       return;
     }
     // cross-document links doc://key[#anchor]
@@ -266,15 +307,28 @@ async function scrollToAnchor(anchor: string): Promise<void> {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   const root = docBodyContainer.value;
   if (root === null) return;
-  const el = root.querySelector('[id="' + CSS.escape(anchor) + '"], [name="' + CSS.escape(anchor) + '"]');
-  el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  try {
+    const el = root.querySelector('[id="' + CSS.escape(anchor) + '"], [name="' + CSS.escape(anchor) + '"]');
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  } catch {
+    // Malformed anchors must not reject the delegated content click handler.
+  }
 }
+
+// Switching documents (including cached ones) or non-anchor section tabs keeps
+// the previous scroll offset on the persistent container; reset it. Anchor
+// jumps are the exception: scrollToAnchor() owns the final position.
+watch([activeDoc, activeSectionId], () => {
+  const container = docBodyContainer.value;
+  if (container !== null) container.scrollTop = 0;
+}, { flush: 'post' });
 
 // ---------- search dropdown ----------
 const searchQuery = ref('');
 const searchResults = ref<DocSearchResult[]>([]);
 const searchOpen = ref(false);
 const searchBusy = ref(false);
+const searchError = ref('');
 const searchBox = ref<HTMLElement | null>(null);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
@@ -301,6 +355,7 @@ onMounted(() => {
 watch(searchQuery, (value) => {
   if (searchTimer !== null) clearTimeout(searchTimer);
   const q = value.trim();
+  searchError.value = '';
   if (q === '') {
     searchSeq++;
     searchBusy.value = false;
@@ -309,6 +364,7 @@ watch(searchQuery, (value) => {
     return;
   }
   searchTimer = setTimeout(() => {
+    searchTimer = null;
     void runSearch(q);
   }, 250);
 });
@@ -316,14 +372,17 @@ watch(searchQuery, (value) => {
 async function runSearch(q: string): Promise<void> {
   const seq = ++searchSeq;
   searchBusy.value = true;
+  searchError.value = '';
   try {
     const results = await searchProtocolDocs(q, 30);
     if (seq !== searchSeq || searchQuery.value.trim() !== q) return;
     searchResults.value = results;
     searchOpen.value = true;
   } catch {
-    if (seq !== searchSeq) return;
+    if (seq !== searchSeq || searchQuery.value.trim() !== q) return;
     searchResults.value = [];
+    searchError.value = '搜索协议文档失败，请稍后重试';
+    searchOpen.value = true;
   } finally {
     if (seq === searchSeq) searchBusy.value = false;
   }
@@ -331,6 +390,7 @@ async function runSearch(q: string): Promise<void> {
 
 function selectResult(key: string): void {
   searchOpen.value = false;
+  searchError.value = '';
   searchQuery.value = '';
   void loadDoc(key);
 }
@@ -356,6 +416,13 @@ function loadSample(): void {
 
 function openCatalog(): void {
   catalogOpen.value = true;
+  // A failed initial index load must not leave the catalog stuck on "loading";
+  // opening it retries automatically and still offers the explicit retry button.
+  if (index.value === null && !indexLoading.value) void loadIndex();
+}
+
+function retryDoc(): void {
+  if (activeKey.value !== null) void loadDoc(activeKey.value);
 }
 
 function onCatalogOpen(key: string): void {
@@ -385,9 +452,10 @@ defineExpose({
           <template #prefix><LoaderCircle v-if="searchBusy" class="size-3.5 animate-spin" aria-hidden="true" /><Search v-else class="size-3.5" aria-hidden="true" /></template>
         </Input>
         <div
-          v-if="searchOpen && searchResults.length > 0"
+          v-if="searchOpen && (searchResults.length > 0 || searchError !== '')"
           class="scrollbar-custom absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md"
         >
+          <p v-if="searchError !== ''" role="alert" data-testid="doc-search-error" class="px-2 py-1.5 text-xs text-destructive">{{ searchError }}</p>
           <button
             v-for="result in searchResults"
             :key="result.key"
@@ -415,6 +483,17 @@ defineExpose({
         <X aria-hidden="true" />
       </Button>
     </header>
+
+    <!-- index failure: kept separate from doc load errors and never blocks search/doc rendering -->
+    <div
+      v-if="indexError !== '' && index === null"
+      role="alert"
+      data-testid="doc-index-error"
+      class="flex shrink-0 items-center gap-2 border-b border-border/80 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
+    >
+      <span class="min-w-0 flex-1 truncate">{{ indexError }}</span>
+      <Button variant="ghost" size="sm" :loading="indexLoading" @click="void loadIndex()">重试</Button>
+    </div>
 
     <!-- layer pills -->
     <div v-if="layerPills.length > 0" class="scrollbar-custom flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/80 px-3 py-1.5">
@@ -446,14 +525,22 @@ defineExpose({
     <div v-if="docLoading" class="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
       <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />加载文档中…
     </div>
-    <div v-else-if="docError !== ''" class="flex flex-1 items-center justify-center text-sm text-destructive">{{ docError }}</div>
+    <div
+      v-else-if="docError !== ''"
+      role="alert"
+      data-testid="doc-load-error"
+      class="flex flex-1 flex-col items-center justify-center gap-2 text-sm text-destructive"
+    >
+      <span>{{ docError }}</span>
+      <Button variant="outline" size="sm" :disabled="activeKey === null" @click="retryDoc">重试</Button>
+    </div>
     <EmptyState
       v-else-if="activeDoc === null"
       title="协议文档"
       description="解码后点击协议层的「文档」入口，或使用上方搜索与目录浏览全量协议文档"
     />
     <template v-else>
-      <div ref="docBodyContainer" class="scrollbar-custom min-h-0 flex-1 overflow-y-auto px-4 py-3">
+      <div ref="docBodyContainer" data-testid="doc-scroll" class="scrollbar-custom min-h-0 flex-1 overflow-y-auto px-4 py-3">
         <!-- intro rendered above section tabs -->
         <div
           v-if="renderedIntroHtml !== ''"
@@ -485,7 +572,16 @@ defineExpose({
       @update:open="catalogOpen = $event"
     >
       <div class="scrollbar-custom max-h-[60vh] overflow-y-auto">
-        <EmptyState v-if="index === null" title="索引加载中…" />
+        <div
+          v-if="index === null && indexError !== ''"
+          role="alert"
+          data-testid="doc-catalog-index-error"
+          class="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center"
+        >
+          <p class="text-sm text-destructive">{{ indexError }}</p>
+          <Button variant="outline" size="sm" :loading="indexLoading" @click="void loadIndex()">重试</Button>
+        </div>
+        <EmptyState v-else-if="index === null" title="索引加载中…" />
         <DocCatalogTree v-else :nodes="index?.tree ?? []" :depth="0" :active-key="activeKey" @open="onCatalogOpen" />
       </div>
     </Dialog>
@@ -561,4 +657,24 @@ defineExpose({
 .doc-body :deep(a:hover) { text-decoration: underline; }
 .doc-body :deep(figure) { margin: 0.75em 0; text-align: center; }
 .doc-body :deep(figcaption) { margin-top: 4px; font-size: 11px; color: var(--color-muted-foreground, #6b7280); }
+.doc-body :deep(.doc-figure-fallback) {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 0.25em 0;
+  padding: 10px 14px;
+  border: 1px dashed var(--color-border, #e5e7eb);
+  border-radius: 8px;
+  background: var(--color-muted, #f3f4f6);
+  color: var(--color-muted-foreground, #6b7280);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.doc-body :deep(.doc-figure-fallback img) {
+  width: 24px;
+  height: 24px;
+  cursor: default;
+  opacity: 0.55;
+}
 </style>

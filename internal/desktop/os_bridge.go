@@ -13,46 +13,37 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-// forbiddenExecutableExts lists executable, script, shortcut, and handler extensions
-// that must never be launched via OpenFileWithDefaultApp.
-var forbiddenExecutableExts = map[string]struct{}{
-	".exe":     {},
-	".bat":     {},
-	".cmd":     {},
-	".com":     {},
-	".ps1":     {},
-	".psm1":    {},
-	".psd1":    {},
-	".vbs":     {},
-	".vbe":     {},
-	".js":      {},
-	".jse":     {},
-	".wsf":     {},
-	".wsh":     {},
-	".msi":     {},
-	".msp":     {},
-	".mst":     {},
-	".scr":     {},
-	".pif":     {},
-	".lnk":     {},
-	".reg":     {},
-	".hta":     {},
-	".cpl":     {},
-	".dll":     {},
-	".ocx":     {},
-	".sys":     {},
-	".msc":     {},
-	".jar":     {},
-	".jnlp":    {},
-	".chm":     {},
-	".url":     {},
-	".scf":     {},
-	".inf":     {},
-	".sh":      {},
-	".command": {},
-	".app":     {},
-	".dmg":     {},
-	".pkg":     {},
+// allowedDefaultAppExts is a safe extension allowlist for OpenFileWithDefaultApp.
+// Only plain documents, reports, data files, and images may be handed to the OS
+// default application. Executables, scripts (.exe/.bat/.ps1/.py/.pyw/.pl/.rb/.php/
+// .sh/.js/...), installers, shortcuts, macro-enabled Office documents, containers,
+// and unknown/no extensions are all rejected by omission.
+var allowedDefaultAppExts = map[string]struct{}{
+	// Text, logs, and report data.
+	".txt":   {},
+	".log":   {},
+	".md":    {},
+	".csv":   {},
+	".tsv":   {},
+	".json":  {},
+	".jsonl": {},
+	// Documents and office files (macro-enabled variants such as .docm/.xlsm are intentionally absent).
+	".pdf":  {},
+	".html": {},
+	".htm":  {},
+	".doc":  {},
+	".docx": {},
+	".xls":  {},
+	".xlsx": {},
+	".ppt":  {},
+	".pptx": {},
+	// Images (SVG is intentionally absent because it can carry active content).
+	".png":  {},
+	".jpg":  {},
+	".jpeg": {},
+	".gif":  {},
+	".webp": {},
+	".bmp":  {},
 }
 
 // OSBridge exposes native desktop operations without business-service coupling.
@@ -77,14 +68,25 @@ func isUNCPath(p string) bool {
 	return (first == '\\' || first == '/') && (second == '\\' || second == '/')
 }
 
-func isForbiddenExecutableExt(p string) bool {
+// isAllowedDefaultAppExt reports whether p has an allowlisted extension.
+// Trailing dots/spaces are trimmed first because Windows ignores them in filenames.
+func isAllowedDefaultAppExt(p string) bool {
 	base := strings.TrimRight(filepath.Base(p), ". ")
 	ext := strings.ToLower(filepath.Ext(base))
 	if ext == "" {
 		return false
 	}
-	_, blocked := forbiddenExecutableExts[ext]
-	return blocked
+	_, allowed := allowedDefaultAppExts[ext]
+	return allowed
+}
+
+// extensionLabel returns a readable extension label for error messages.
+func extensionLabel(p string) string {
+	base := strings.TrimRight(filepath.Base(p), ". ")
+	if ext := strings.ToLower(filepath.Ext(base)); ext != "" {
+		return ext
+	}
+	return "(no extension)"
 }
 
 func validateExistingPath(path string) (string, os.FileInfo, error) {
@@ -134,12 +136,16 @@ func validateDefaultAppFile(path string) (string, error) {
 	if info.IsDir() || !info.Mode().IsRegular() {
 		return "", errors.New("target path must be a regular file")
 	}
-	if isForbiddenExecutableExt(abs) {
-		return "", fmt.Errorf("opening executable or script file is not allowed: %s", filepath.Ext(abs))
+	if !isAllowedDefaultAppExt(abs) {
+		return "", fmt.Errorf("opening this file type is not allowed: %s", extensionLabel(abs))
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		if isForbiddenExecutableExt(resolved) {
-			return "", fmt.Errorf("opening executable or script file is not allowed: %s", filepath.Ext(resolved))
+	// 同时校验解析后的真实路径后缀，防止白名单后缀的符号链接指向脚本/可执行文件。
+	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
+		if isUNCPath(resolved) {
+			return "", errors.New("UNC network paths are not allowed")
+		}
+		if !isAllowedDefaultAppExt(resolved) {
+			return "", fmt.Errorf("opening this file type is not allowed: %s", extensionLabel(resolved))
 		}
 	}
 	return abs, nil

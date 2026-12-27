@@ -88,8 +88,12 @@ popd
 echo [6/8] Generating Windows icon and syso resources...
 if not exist "build\windows\icon.ico" (
     pushd build
-    wails3 generate icons -input appicon.png -windowsfilename windows/icon.ico
+    rem Keep the macOS icon output inside the existing windows/ directory so the
+    rem generator does not fail on a missing default build/darwin path; the
+    rem temporary .icns is removed afterwards (Windows release build only).
+    wails3 generate icons -input appicon.png -windowsfilename windows/icon.ico -macfilename windows/_icon_tmp.icns
     if errorlevel 1 goto :fail
+    if exist "windows\_icon_tmp.icns" del /Q "windows\_icon_tmp.icns" >nul 2>&1
     popd
 )
 set "SYSO_FILE=cmd\netweaver\wails_windows_%SYSO_ARCH%.syso"

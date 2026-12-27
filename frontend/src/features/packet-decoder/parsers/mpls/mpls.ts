@@ -117,24 +117,34 @@ function looksLikeAtmPwPayload(bytes: Uint8Array): boolean {
   if (bytes.length < 5) return false;
   const afterCw = bytes.subarray(4);
   const n = afterCw.length;
-  // N:1 cell mode: one or more 52-byte ATM cells (4B cell header + 48B payload).
-  if (n >= 52 && n % 52 === 0) return true;
   // RFC 4717 generic control word (1:1 cell / AAL5 PDU): the M/V/... ATM
   // specific bits are the 4th control-word byte (bytes[3]); there is NO extra
   // 5th header octet. afterCw starts right after the 4-byte control word.
   const atm = bytes[3] ?? 0;
   const m = (atm >> 7) & 0x01;
   const v = (atm >> 6) & 0x01;
+  const n1Shape = n >= 52 && n % 52 === 0;
+  const pduShape = n >= 48 && n % 48 === 0;
   const trailer = aal5TrailerLooksValid(afterCw);
   const aal5Like =
     (n >= 3 && afterCw[0] === 0xaa && afterCw[1] === 0xaa && afterCw[2] === 0x03) ||
     (n >= 4 && afterCw[0] === 0xfe && afterCw[1] === 0xfe && afterCw[2] === 0x03 && afterCw[3] === 0xcf) ||
     (n >= 4 && afterCw[0] === 0xff && afterCw[1] === 0x03 && (afterCw[2] === 0x00 || afterCw[2] === 0xc0 || afterCw[2] === 0x80));
-  // AAL5 PDU mode: M=1 announces an AAL5 payload; the CPCS-PDU is a 48-byte
-  // multiple ending in an 8-byte trailer.
-  if (m === 1 && n >= 48 && (n % 48 === 0 || trailer)) return true;
-  // AAL5 PDU carrying LLC/SNAP or PPPoA with a valid trailer (legacy M=0 senders).
-  if (aal5Like && n >= 48 && n % 48 === 0 && trailer) return true;
+  // AAL5 PDU mode: M=1 announces an AAL5 payload; only a 52-byte N:1 single
+  // cell whose 4th CW byte (the sequence low byte) has bit 7 set may look
+  // like M=1, so M=1 is honoured when the size is PDU-shaped or N:1 is
+  // impossible.
+  if (m === 1 && (pduShape || !n1Shape)) return true;
+  // N:1 cell mode: one or more 52-byte ATM cells (4B cell header + 48B payload).
+  if (n1Shape) return true;
+  // AAL5 CPCS-PDU: 48-byte multiple ending in a valid trailer whose CPCS-SDU
+  // length fits with a 0..47-byte PAD (covers legacy M=0 PDUs that carry
+  // VC-mux IP or another non-LLC/PPPoA payload).
+  if (pduShape && trailer) {
+    const sduLen = ((afterCw[n - 6] ?? 0) << 8) | (afterCw[n - 5] ?? 0);
+    const padLen = n - 8 - sduLen;
+    if (sduLen > 0 && sduLen <= n - 8 && padLen >= 0 && padLen < 48) return true;
+  }
   // 1:1 cell mode: V=0 -> 48B cell payloads; V=1 -> 2B VCI + 48B cell payload.
   // Concatenated cells either repeat the ATM-specific byte (RFC 4717: +49B /
   // +51B per extra cell) or use compact 48B payload concatenation.

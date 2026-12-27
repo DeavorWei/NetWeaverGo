@@ -16,13 +16,25 @@
  *  - AAL5 PDU mode  : AAL5 CPCS-PDU (48B multiples incl. the 8-byte trailer)
  *                     directly after the Generic CW.
  * The mode is selected from context.metadata.atmPwe3Mode or inferred
- * from the payload structure. OAM cells (PTI 4-7) are never treated as
- * AAL5 payloads.
+ * from the payload structure:
+ *  - N:1 cell mode is a stream of 52-byte cells (4B header + 48B payload),
+ *  - 1:1 cell mode is CW + 48B cell payload(s) (+2B VCI when V=1),
+ *  - AAL5 PDU mode is CW + a 48-byte-multiple CPCS-PDU (PAD + 8B trailer);
+ *    M=1 in the Generic CW announces a PDU, and legacy M=0 PDUs are
+ *    recognised from the trailer + CPCS-SDU Length (LLC/SNAP or PPPoA with
+ *    SDU length >= 8, or any other payload whose SDU length/pad fit).
+ *  - AAL5 SDU mode is CW + CPCS-SDU (no trailer).
+ * The 48-byte-multiple PDU structure and 1:1 cell shapes only overlap when
+ * M=0 and the payload is not LLC/SNAP/PPPoA; the trailer consistency check in
+ * inferAtmPwe3Mode() resolves that ambiguity while keeping 1:1 multi-cell
+ * streams 1:1. OAM/management cells (PTI >= 4) are never treated as AAL5
+ * payloads.
  */
 import type { ParsedField, ParsedLayer, ParseContext, ProtocolRef } from '../../engine/types';
 import { PacketReader } from "../../engine/PacketReader";
 import { registry } from "../../engine/registry";
 import { bytesToHex, toHex } from "../../engine/utils";
+import { bridgedPidName, inferBridgedPadLength, isBridgedEthernetPid } from "../link/atm";
 
 function requestedMode(context: ParseContext): string | null {
   const raw = context.metadata["atmPwe3Mode"];
@@ -198,36 +210,47 @@ function aal5TrailerSduLength(frame: Uint8Array): number {
 
 /**
  * Infer the ATM PWE3 encapsulation mode from the control word + after-CW bytes.
- * The M bit of the generic control word announces AAL5 PDU payloads; otherwise
- * 1:1 cells are recognised by their 48-byte cell structure, and PDU mode also
- * falls back to a 48-byte multiple with a valid AAL5 trailer. N:1 stays a
- * 52-byte cell multiple. The Preferred-CW T bit is NOT used to select PDU
- * mode (in SDU mode T=1 means an N:1-encapsulated ATM management cell).
+ *  - M=1 in the Generic CW explicitly announces an AAL5 PDU payload. A single
+ *    52-byte N:1 cell can show M=1 because its 4th CW byte is the sequence low
+ *    byte, so M=1 is only honoured as PDU when the size is PDU-compatible
+ *    (48-byte multiple) or N:1 is impossible.
+ *  - A CPCS-PDU is a 48-byte multiple ending in a valid AAL5 trailer
+ *    (CPCS-UU/CPI/Length/CRC). LLC/SNAP or PPPoA payloads with CPCS-SDU
+ *    Length >= 8 are always PDUs; any other payload is a PDU when the trailer
+ *    carries a consistent SDU length (1..n-8 with a PAD of 0..47 bytes).
+ *    A 1:1 cell payload whose trailing zero padding merely parses as SDU
+ *    length 0 therefore stays 1:1.
+ *  - N:1 is a stream of 52-byte cells; 1:1 is one or more 48-byte cell
+ *    payloads (V=1 adds the 2-byte VCI). The Preferred-CW T bit is NOT used
+ *    to select PDU mode (in SDU mode T=1 means an ATM management cell).
  */
 function inferAtmPwe3Mode(cw: CwInfo, afterCw: Uint8Array): string {
   const n = afterCw.length;
   const trailer = trailerOk(afterCw);
   const trailerSduLen = aal5TrailerSduLength(afterCw);
   const aal5Like = isLlc(afterCw) || isPppoaLlc(afterCw) || isPppoaVcMux(afterCw);
+  const n1Shape = n >= 52 && n % 52 === 0;
+  const pduShape = n >= 48 && n % 48 === 0;
+
+  // M=1 explicitly announces an AAL5 payload (unless it is a 52-byte N:1
+  // single cell whose sequence low byte has bit 7 set).
+  if (cw.m === 1 && (pduShape || !n1Shape)) return "pdu";
+
+  // AAL5 CPCS-PDU structure: 48-byte multiple + valid trailer.
+  if (pduShape && trailer) {
+    const padLen = n - 8 - trailerSduLen;
+    // Legacy M=0 senders: LLC/SNAP or PPPoA with a plausible CPCS-SDU.
+    if (aal5Like && trailerSduLen >= 8) return "pdu";
+    // Any other SDU (e.g. VC-mux IP inside a CPCS-PDU): the trailer must
+    // describe a non-empty SDU that fits with a 0..47-byte PAD.
+    if (trailerSduLen > 0 && trailerSduLen <= n - 8 && padLen >= 0 && padLen < 48) return "pdu";
+  }
 
   // N:1 cell mode: whole 52-byte cells after the (Preferred) control word.
-  if (n >= 52 && n % 52 === 0) return "n1";
-
-  // AAL5 PDU mode: M=1 announces an AAL5 payload; 48-byte multiples (or a
-  // valid AAL5 trailer) select PDU mode.
-  if (cw.m === 1 && n >= 48 && (n % 48 === 0 || trailer)) return "pdu";
-
-  // PDU carrying LLC/SNAP or PPPoA with a valid CPCS-PDU trailer (even if a
-  // legacy sender left the M bit clear). A real LLC/SNAP CPCS-SDU is at
-  // least 8 bytes, so a 48B cell payload that merely ends in zero bytes is
-  // not mistaken for a PDU.
-  if (aal5Like && n >= 48 && n % 48 === 0 && trailer && trailerSduLen >= 8) return "pdu";
+  if (n1Shape) return "n1";
 
   // 1:1 cell mode (CW + 48B cells; V=1 adds the 2-byte VCI).
   if (isOneToOneShape(n, cw.v)) return "1to1";
-
-  // Structural PDU fallback: 48-byte multiple ending in a valid AAL5 trailer.
-  if (n >= 48 && n % 48 === 0 && trailer) return "pdu";
 
   // Default: try AAL5 SDU classification (falls back to General if unknown).
   return "sdu";
@@ -236,12 +259,20 @@ function inferAtmPwe3Mode(cw: CwInfo, afterCw: Uint8Array): string {
 /**
  * Classify an AAL5 inner payload (RFC 2684 LLC/SNAP routed + bridged,
  * RFC 2364 PPPoA LLC and VC-mux, direct VC-mux IP) consuming the
- * encapsulation header from `reader` and returning the dispatch target.
+ * encapsulation header from `reader` and returning the dispatch target plus
+ * the actual encapsulation-header length (bridged pad and trailer excluded).
  */
+interface Aal5Classification {
+  next: ProtocolRef | string | null;
+  encap: string;
+  /** Encapsulation-header octets before the payload (pad/trailer excluded). */
+  headerLen: number;
+}
+
 function classifyAal5Payload(
   reader: PacketReader,
   fields: ParsedField[],
-): { next: ProtocolRef | string | null; encap: string } {
+): Aal5Classification {
   const view = reader.peekBytes(reader.remaining);
   if (isLlc(view) && view.length >= 8) {
     const dsapOffset = reader.absoluteOffset;
@@ -257,18 +288,33 @@ function classifyAal5Payload(
         offset: dsapOffset,
         length: 8,
       });
-      return { next: { ns: "ethertype", value: pid }, encap: "LLC/SNAP routed" };
+      return { next: { ns: "ethertype", value: pid }, encap: "LLC/SNAP routed", headerLen: 8 };
     }
     if (oui === "0080c2") {
+      const pidName = bridgedPidName(pid);
       fields.push({
         name: 'LLC/SNAP (Bridged, RFC 2684)',
         value: pid,
-        displayValue: "OUI 00:80:C2, PID " + toHex(pid, 4) + " (bridged Ethernet)",
+        displayValue: "OUI 00:80:C2, PID " + toHex(pid, 4) + " (" + pidName + ")",
+        description: "RFC 2684 bridged LLC/SNAP; PIDs 0x0001/0x0007 carry 802.3/Ethernet",
         offset: dsapOffset,
         length: 8,
       });
-      if (reader.remaining >= 2 && reader.peekUint16() === 0x0000) reader.skip(2);
-      return { next: "ethernet", encap: "LLC/SNAP bridged Ethernet" };
+      if (isBridgedEthernetPid(pid)) {
+        // Pad inference: never swallow the first two MAC octets when the
+        // destination MAC begins 00:00 (see inferBridgedPadLength).
+        if (inferBridgedPadLength(view) === 2) {
+          const padOffset = reader.absoluteOffset;
+          reader.skip(2);
+          fields.push({ name: 'Pad', value: 0, displayValue: '0x0000 (bridged frame pad)', offset: padOffset, length: 2 });
+        }
+        return { next: "ethernet", encap: "LLC/SNAP bridged Ethernet", headerLen: 8 };
+      }
+      return {
+        next: null,
+        encap: "LLC/SNAP bridged (PID " + toHex(pid, 4) + ": " + pidName + ", not Ethernet)",
+        headerLen: 8,
+      };
     }
     fields.push({
       name: 'LLC/SNAP',
@@ -277,7 +323,7 @@ function classifyAal5Payload(
       offset: dsapOffset,
       length: 8,
     });
-    return { next: null, encap: "LLC/SNAP" };
+    return { next: null, encap: "LLC/SNAP", headerLen: 8 };
   }
   if (isPppoaLlc(view)) {
     reader.skip(4);
@@ -288,7 +334,7 @@ function classifyAal5Payload(
       offset: reader.absoluteOffset - 4,
       length: 4,
     });
-    return { next: "ppp", encap: "PPPoA (LLC)" };
+    return { next: "ppp", encap: "PPPoA (LLC)", headerLen: 4 };
   }
   if (isPppoaVcMux(view)) {
     reader.skip(2);
@@ -299,21 +345,21 @@ function classifyAal5Payload(
       offset: reader.absoluteOffset - 2,
       length: 2,
     });
-    return { next: "ppp", encap: "PPPoA (VC-mux)" };
+    return { next: "ppp", encap: "PPPoA (VC-mux)", headerLen: 2 };
   }
   if (view.length >= 1) {
     const nibble = ((view[0] ?? 0) >> 4) & 0x0f;
     if (nibble === 4) {
-      return { next: { ns: "ethertype", value: 0x0800 }, encap: "VC-mux IPv4" };
+      return { next: { ns: "ethertype", value: 0x0800 }, encap: "VC-mux IPv4", headerLen: 0 };
     }
     if (nibble === 6) {
-      return { next: { ns: "ethertype", value: 0x86dd }, encap: "VC-mux IPv6" };
+      return { next: { ns: "ethertype", value: 0x86dd }, encap: "VC-mux IPv6", headerLen: 0 };
     }
     if (view.length >= 2 && view[0] === 0x00 && view[1] === 0x00) {
-      return { next: "ethernet", encap: "VC-mux bridged Ethernet" };
+      return { next: "ethernet", encap: "VC-mux bridged Ethernet", headerLen: 0 };
     }
   }
-  return { next: null, encap: "unrecognised" };
+  return { next: null, encap: "unrecognised", headerLen: 0 };
 }
 
 /** Read the 8-byte AAL5 trailer at the current reader position. */
@@ -353,7 +399,9 @@ function parseN1Cells(
     const b1 = reader.readUint8();
     const b2 = reader.readUint8();
     const b3 = reader.readUint8();
-    const vpi = (((b0 & 0x0f) << 8) | b1) >>> 0;
+    // RFC 4717 N:1 cell header (cd_feature_ATM_PWE3-N-1): VPI is the 12 bits at
+    // offsets 0..11 (byte 0 + high nibble of byte 1), VCI the next 16 bits.
+    const vpi = ((b0 << 4) | ((b1 >> 4) & 0x0f)) >>> 0;
     const vci = (((b1 & 0x0f) << 12) | (b2 << 4) | ((b3 >> 4) & 0x0f)) >>> 0;
     const pti = (b3 >> 1) & 0x07;
     const clp = b3 & 0x01;
@@ -551,6 +599,9 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
   let payloadBytes: Uint8Array | null = null;
   let embeddedPayloadOffset: number | undefined;
   let cellCount = 0;
+  // Header length excluding AAL5 PAD/trailer (set by the PDU/SDU/general
+  // branches); N:1 and 1:1 keep the consumed-bytes-before-payload rule.
+  let explicitHeaderLength: number | null = null;
 
   if (modeKey === "1to1" || modeKey === "pdu") {
     // 1:1 / AAL5 PDU use the 4-byte Generic Control Word (the ATM-specific
@@ -592,23 +643,30 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
     if (pdu.length >= 8 && trailerOk(pdu)) {
       const pduRegion = reader.createSubReader(pdu.length);
       const pduLength = pdu.length - 8;
-      const body = pduRegion.createSubReader(pduLength);
+      // CPCS-SDU Length trims the AAL5 padding before the trailer; the PDU
+      // body is bounded by the SDU so PAD bytes are never classified as
+      // payload or mistaken for an encapsulation header.
+      const trailerSduLen = aal5TrailerSduLength(pdu);
+      const sduLen = Math.min(trailerSduLen, pduLength);
+      const body = pduRegion.fork(sduLen);
+      pduRegion.seek(pduLength);
       const cls = classifyAal5Payload(body, fields);
       next = cls.next;
       const innerSkip = body.cursor;
-      // CPCS-SDU Length trims the AAL5 padding before the trailer.
-      const trailerSduLen = aal5TrailerSduLength(pdu);
-      const sduLen = Math.min(trailerSduLen, pduLength);
       const payloadLen = Math.max(0, sduLen - innerSkip);
       const payloadStart = body.absoluteOffset;
       payloadBytes = body.readBytes(payloadLen);
       embeddedPayloadOffset = payloadStart;
+      // Header = Generic CW (4B) + encapsulation header only; the AAL5 PAD
+      // and the 8-byte trailer stay inside layer.length but not headerLength.
+      explicitHeaderLength = 4 + cls.headerLen;
       pushAal5TrailerTail(pduRegion, fields);
       encap = "AAL5 CPCS-PDU frame mode (" + cls.encap + "), PDU: " + pdu.length + " bytes";
     } else {
       // No valid trailer: classify in place and keep the remainder as payload.
       const cls = classifyAal5Payload(reader, fields);
       next = cls.next;
+      explicitHeaderLength = 4 + cls.headerLen;
       encap = "AAL5 CPCS-PDU frame mode (" + cls.encap + ", no valid trailer)";
     }
     modeKey = "AAL5 PDU";
@@ -618,6 +676,7 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
     // AAL5 CPCS-SDU frame mode: the SDU directly follows the Preferred CW.
     const cls = classifyAal5Payload(reader, fields);
     next = cls.next;
+    explicitHeaderLength = 4 + cls.headerLen;
     if (cls.encap === "unrecognised") {
       // Unrecognised SDU: report the general ATM PWE3 fallback.
       encap = "general (unrecognised SDU)";
@@ -633,6 +692,7 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
   } else {
     const cls = classifyAal5Payload(reader, fields);
     next = cls.next;
+    explicitHeaderLength = 4 + cls.headerLen;
     encap = "general (" + cls.encap + ")";
     modeKey = "General";
     docKey = "cd_feature_ATM_PWE3-general";
@@ -643,13 +703,20 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
   const readerConsumed = reader.absoluteOffset - startOffset;
   const hasEmbedded = payloadBytes !== null && payloadBytes.length > 0;
   const payload: Uint8Array = hasEmbedded ? (payloadBytes as Uint8Array) : reader.readRemaining();
-  // Embedded payload (N:1 / 1:1 cell payload, AAL5 PDU body) lives inside the
-  // consumed bytes, so it must not be counted twice: the rest of the consumed
-  // bytes are the header (including any trailing cells / AAL5 trailer),
-  // keeping length = headerLength + payload.length = consumed bytes. For
-  // SDU / general modes the payload is the unread reader tail beyond the
-  // consumed header.
-  const headerLength = hasEmbedded ? Math.max(0, readerConsumed - payload.length) : readerConsumed;
+  // headerLength never counts AAL5 PAD or trailer:
+  //  - PDU / SDU / general: CW + actual encapsulation header (explicit),
+  //  - N:1 / 1:1 with an embedded payload: consumed bytes before the embedded
+  //    payload,
+  //  - tail-payload modes: everything consumed before the unread payload tail.
+  // layer.length always covers every consumed byte: for embedded payloads it
+  // is the consumed span (trailing cells / AAL5 PAD + trailer included), for
+  // tail-payload modes it is consumed header + payload.
+  const headerLength = explicitHeaderLength !== null
+    ? explicitHeaderLength
+    : hasEmbedded
+      ? Math.max(0, readerConsumed - payload.length)
+      : readerConsumed;
+  const totalLength = hasEmbedded ? readerConsumed : readerConsumed + payload.length;
   const resolvedPayloadOffset = payload.length > 0
     ? (embeddedPayloadOffset ?? reader.absoluteOffset - payload.length)
     : reader.absoluteOffset;
@@ -664,7 +731,7 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
     summary,
     headerLength,
     offset: startOffset,
-    length: headerLength + payload.length,
+    length: totalLength,
     fields,
     payload: payload.length > 0 ? payload : null,
     payloadOffset: resolvedPayloadOffset,

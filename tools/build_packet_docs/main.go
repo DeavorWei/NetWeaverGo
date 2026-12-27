@@ -286,7 +286,6 @@ func convertDoc(ref docRef, raw []byte, keys map[string]string, wanted map[strin
 	title := extractTitle(doc, ref.Title)
 	abstract := extractAbstract(doc)
 
-	curRegistry = newPieceRegistry()
 	box := findArticleBox(body)
 	if box == nil {
 		return packetdoc.ProtocolDoc{}, nil, errors.New("HTML 缺少 articleBoxWithoutHead 且无 body 可用")
@@ -307,7 +306,7 @@ func convertDoc(ref docRef, raw []byte, keys map[string]string, wanted map[strin
 	} else {
 		splitPlainDoc(box, &out)
 	}
-	collectAnchors(body, &out)
+	collectRenderedAnchors(&out)
 	return out, warnings, nil
 }
 

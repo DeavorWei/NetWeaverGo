@@ -56,6 +56,7 @@ export const START_PROTOCOL_OPTIONS: StartProtocolOption[] = [
   { value: 'lacp', label: 'LACP / Slow Protocols', category: 'Link' },
   { value: 'lldp', label: 'LLDP', category: 'Link' },
   { value: 'rpr', label: 'RPR (IEEE 802.17)', category: 'Link' },
+  { value: 'atm-nni', label: 'ATM (NNI)', category: 'Link', description: 'ATM cells with the 12-bit NNI cell header (no GFC field)' },
   { value: 'dhcp', label: 'DHCPv4', category: 'Application' },
   { value: 'dhcpv6', label: 'DHCPv6', category: 'Application' },
   { value: 'dns', label: 'DNS', category: 'Application' },
@@ -77,6 +78,15 @@ interface DecodeState {
   warnings: string[];
   payloadCounter: number;
 }
+
+/**
+ * Decode-As options that select a mode variant of an existing parser.
+ * The parser reads the flag from context.metadata, so the option value itself
+ * (e.g. 'atm-nni') only has to be registered as a parser alias.
+ */
+const DECODE_AS_METADATA: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  'atm-nni': { atmNni: true },
+};
 
 const ELLIPSIS = String.fromCharCode(46, 46, 46);
 
@@ -241,6 +251,7 @@ export function decodePacket(rawHexInput: string, options?: DecodeOptions): Deco
     ...context.metadata,
     initialProtocol: detection.initialProtocol,
     manual: detection.manual === true,
+    ...(DECODE_AS_METADATA[detection.initialProtocol] ?? {}),
   };
 
   let nextRef: ProtocolRef | string | number | null = detection.initialProtocol;

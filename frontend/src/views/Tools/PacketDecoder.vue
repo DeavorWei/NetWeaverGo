@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
-import { useDebounceFn } from '@vueuse/core';
 import { PageHeader } from '@/shared/components/ui';
 import { useToast } from '@/shared/composables/useToast';
 import { selectFile } from '@/shared/api/os';
@@ -83,9 +82,26 @@ function onHexInput(value: string): void {
 function onManualStartProtocol(value: string): void {
   startProtocol.value = value;
   implicitStartProtocol = false;
+  decodeNow();
+}
+
+// ---------- decode scheduling ----------
+// A single scheduler drives decoding: typing is debounced, while explicit
+// actions (frame select / sample load / format / manual protocol) decode
+// immediately and cancel any pending debounce so one user action never triggers
+// 2-3 redundant decodes.
+const DECODE_DEBOUNCE_MS = 80;
+let decodeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelScheduledDecode(): void {
+  if (decodeTimer !== null) {
+    clearTimeout(decodeTimer);
+    decodeTimer = null;
+  }
 }
 
 function decodeNow(): void {
+  cancelScheduledDecode();
   resetSelection();
   if (rawHexInput.value.trim() === '') {
     decoded.value = null;
@@ -102,15 +118,19 @@ function decodeNow(): void {
   }
 }
 
-const decodeDebounced = useDebounceFn(decodeNow, 80);
+function scheduleDecode(): void {
+  cancelScheduledDecode();
+  decodeTimer = setTimeout(() => {
+    decodeTimer = null;
+    decodeNow();
+  }, DECODE_DEBOUNCE_MS);
+}
 
-watch(rawHexInput, () => {
-  decodeDebounced();
-});
-
-watch(startProtocol, () => {
-  decodeNow();
-});
+// Synchronous watchers keep the ordering deterministic: when an explicit
+// action assigns rawHexInput/startProtocol and then calls decodeNow(), the
+// watcher-scheduled timer is cancelled again by decodeNow().
+watch(rawHexInput, scheduleDecode, { flush: 'sync' });
+watch(startProtocol, scheduleDecode, { flush: 'sync' });
 
 // ---------- Ctrl+K, strictly scoped to this view's lifecycle ----------
 let keyListenerAttached = false;
@@ -134,7 +154,10 @@ function detachKeyListener(): void {
 }
 
 onMounted(attachKeyListener);
-onUnmounted(detachKeyListener);
+onUnmounted(() => {
+  detachKeyListener();
+  cancelScheduledDecode();
+});
 onActivated(attachKeyListener);
 onDeactivated(detachKeyListener);
 
@@ -158,6 +181,7 @@ function onClear(): void {
   startProtocol.value = '';
   implicitStartProtocol = false;
   resetSelection();
+  cancelScheduledDecode();
 }
 
 async function onCopyJson(): Promise<void> {
@@ -221,9 +245,23 @@ function stringifyFieldValue(value: unknown): string {
 async function onImportPcap(): Promise<void> {
   pcapBusy.value = true;
   try {
-    const path = await selectFile('选择 PCAP/PCAPNG 抓包文件', '抓包文件 (*.pcap;*.pcapng)', '*.pcap;*.pcapng');
-    if (path === '') return;
-    const result = await importPcapFile(path, 500);
+    let path: string | null = '';
+    try {
+      path = await selectFile('选择 PCAP/PCAPNG 抓包文件', '抓包文件 (*.pcap;*.pcapng)', '*.pcap;*.pcapng');
+    } catch {
+      // selectFile() already surfaces the IPC failure through invoke()'s toast.
+      return;
+    }
+    if (path === null || path === '') return;
+    let result: PcapImportResult;
+    try {
+      // notify:false -> this view owns the contextual "PCAP 导入失败" toast, so
+      // invoke() must not raise a second, generic one.
+      result = await importPcapFile(path, 500, { notify: false });
+    } catch (error) {
+      toast.error('PCAP 导入失败：' + (error instanceof Error ? error.message : String(error)));
+      return;
+    }
     pcapResult.value = result;
     activeFrameIndex.value = null;
     activeLinkType = undefined;
@@ -234,8 +272,6 @@ async function onImportPcap(): Promise<void> {
     } else {
       resetSelection();
     }
-  } catch (error) {
-    toast.error('PCAP 导入失败：' + (error instanceof Error ? error.message : String(error)));
   } finally {
     pcapBusy.value = false;
   }
@@ -264,6 +300,7 @@ function loadSample(sample: PacketSample): void {
   rawHexInput.value = sample.hex.toUpperCase();
   startProtocol.value = sample.startProtocol ?? '';
   implicitStartProtocol = startProtocol.value !== '';
+  decodeNow();
   toast.success('已载入样例：' + sample.chineseName);
 }
 

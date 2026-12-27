@@ -8,6 +8,12 @@ import { PacketReader } from '../../engine/PacketReader';
 import { registry } from '../../engine/registry';
 import { bytesToHex, bytesToIPv6, toHex } from '../../engine/utils';
 import { IP_PROTOCOLS, DSCP_NAMES, ECN_NAMES } from './ipv4';
+import {
+  IFIT_DOH_OPTION_TYPE,
+  IFIT_SRH_TLV_TYPE,
+  parseIfitDohOption,
+  parseIfitHeaderBlock,
+} from '../application/ifit';
 
 type NextRef = ProtocolRef | string | null;
 
@@ -22,7 +28,7 @@ const SRH_TLV_TYPES: Record<number, string> = {
   0: 'Pad1',
   4: 'PadN',
   5: 'HMAC TLV (RFC 8754)',
-  130: 'OAM / IFIT TLV (Huawei)',
+  130: 'IFIT TLV (Huawei)',
 };
 
 const MOBILITY_TYPES: Record<number, string> = {
@@ -144,17 +150,15 @@ function parseOption(reader: PacketReader, optStart: number): ParsedField {
     };
   }
 
-  if (optType === 0x1f && optData.length >= 5) {
-    // Huawei IFIT DOH option: 1B IFIT flags + 4B FlowID in Destination Options.
-    const flowId = ((at(optData, 1) << 24) | (at(optData, 2) << 16) | (at(optData, 3) << 8) | at(optData, 4)) >>> 0;
+  if (optType === IFIT_DOH_OPTION_TYPE) {
+    // Huawei IFIT DOH option (cd_feature_ifit_message Section 3): 12-byte
+    // option data = FlowMonID/L/D/R/R/HTI, NodeMonID/F/P/T/Rsv, Ext FM Type, Reserved.
+    const ifitDoh = parseIfitDohOption(optData, optStart + 2);
     return {
       name: 'IFIT DOH Option',
-      displayValue: `IFIT DOH Option (0x1F): FlowID ${flowId}`,
-      description: 'Huawei IFIT in-situ flow telemetry option (Destination Options)',
-      children: [
-        { name: 'IFIT Flags', value: at(optData, 0), displayValue: toHex(at(optData, 0), 2), offset: optStart + 2, length: 1 },
-        { name: 'IFIT Flow ID', value: flowId, displayValue: `${flowId} (${toHex(flowId, 8)})`, offset: optStart + 3, length: 4 },
-      ],
+      displayValue: optLen === 12 ? ifitDoh.summary : `${ifitDoh.summary} (declared ${optLen} bytes)`,
+      description: 'Huawei IFIT in-situ flow telemetry DOH option (0x12, cd_feature_ifit_message)',
+      children: ifitDoh.fields.length > 0 ? ifitDoh.fields : undefined,
       ...common,
     };
   }
@@ -271,14 +275,20 @@ function parseRoutingHeader(reader: PacketReader, ext: PacketReader, extOffset: 
           { name: 'HMAC Key ID', value: hmacKeyId, displayValue: `${hmacKeyId} (${toHex(hmacKeyId, 8)})`, offset: tlvOffset + 4, length: 4 },
           { name: 'HMAC Value', value: bytesToHex(tlvData.subarray(6)), displayValue: bytesToHex(tlvData.subarray(6)), offset: tlvOffset + 8, length: tlvData.length - 6 },
         );
-      } else if (tlvType === 130 && tlvData.length >= 4) {
-        const flowId = ((at(tlvData, 0) << 24) | (at(tlvData, 1) << 16) | (at(tlvData, 2) << 8) | at(tlvData, 3)) >>> 0;
-        tlvChildren.push(
-          { name: 'IFIT Flags', value: at(tlvData, 0), displayValue: toHex(at(tlvData, 0), 2), offset: tlvOffset + 2, length: 1 },
-          { name: 'IFIT Flow ID', value: flowId, displayValue: `${flowId} (${toHex(flowId, 8)})`, offset: tlvOffset + 2, length: 4 },
-        );
-        if (tlvData.length > 4) {
-          tlvChildren.push({ name: 'IFIT Header', value: bytesToHex(tlvData.subarray(4)), displayValue: bytesToHex(tlvData.subarray(4)), offset: tlvOffset + 6, length: tlvData.length - 4 });
+      } else if (tlvType === IFIT_SRH_TLV_TYPE) {
+        // Huawei IFIT SRH TLV (cd_feature_ifit_message Section 2): 2B Rsv then
+        // the shared FIH (+ optional FIEH + metadata) block from ifit.ts.
+        const ifit = parseIfitHeaderBlock(new PacketReader(tlvData, tlvOffset + 2), { rsvBytes: 2 });
+        if (ifit) {
+          tlvChildren.push(...ifit.fields);
+        } else if (tlvData.length > 0) {
+          tlvChildren.push({
+            name: 'IFIT Data',
+            value: bytesToHex(tlvData),
+            displayValue: bytesToHex(tlvData),
+            offset: tlvOffset + 2,
+            length: tlvData.length,
+          });
         }
       }
       children.push({

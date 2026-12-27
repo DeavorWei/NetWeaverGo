@@ -560,25 +560,57 @@ function checkRawSpfc(b: Uint8Array, c: CandidateList): void {
 }
 
 /**
- * Raw MPLS IFIT telemetry packet: FII indication label 12 (S=1, TTL > 0),
- * then a Flow Instruction Header (FIH) and, when the Header Type Indication
- * is 2, a Flow Instruction Extension Header (FIEH), followed by the inner
- * IPv4/IPv6 payload. Without this probe a raw IFIT header (00 00 c1 40 ...)
- * is misread as an ICMPv4 Echo Reply by the 00 00 ... heuristics.
+ * Raw IFIT telemetry packet per cd_feature_ifit_message:
+ *  - MPLS mode: FII indication label 12 (S=1, TTL > 0), FIH at offset 4; when
+ *    FIH.NextHeader is 0x09 (Data Plane Extension) a FIEH at offset 8 carries
+ *    Len (4-bit, 4-byte units counted from the FIEH) and the inner IPv4/IPv6
+ *    payload starts at 8 + Len*4; without the extension it starts at 8.
+ *  - Direct mode: an FIH at offset 0 with NextHeader=0x09, SR=1, at least one
+ *    of L/D set, FIEH Rsv=0 and Len 1..15, followed by inner IPv4/IPv6 at
+ *    4 + Len*4.
+ * Without this probe a raw IFIT header (00 00 c1 40 ...) is misread as an
+ * ICMPv4 Echo Reply by the 00 00 ... heuristics.
  */
 function checkRawIfit(b: Uint8Array, c: CandidateList): void {
-  if (b.length < 28) return;
-  if (u32(b, 0) >>> 12 !== 12) return; // FII label 12
-  if ((u8(b, 2) & 0x01) !== 1) return; // S bit (bottom of stack)
-  if (u8(b, 3) === 0) return; // TTL
-  if (isValidRawIPv4At(b, 4) || isValidRawIPv6At(b, 4)) return; // plain MPLS label 12, not IFIT
-  const headerTypeInd = (u32(b, 4) >>> 4) & 0x0f;
-  if (headerTypeInd > 2) return; // only FIH / FIH+FIEH layouts are validated here
-  const inner = headerTypeInd === 2 ? 12 : 8;
-  if (isValidRawIPv4At(b, inner)) {
-    c.add(2, 'ifit', 0.94, `Detected Raw MPLS IFIT telemetry packet (FII label 12, FIH${headerTypeInd === 2 ? ' + FIEH' : ''}, inner IPv4 validated)`);
-  } else if (isValidRawIPv6At(b, inner)) {
-    c.add(2, 'ifit', 0.94, `Detected Raw MPLS IFIT telemetry packet (FII label 12, FIH${headerTypeInd === 2 ? ' + FIEH' : ''}, inner IPv6 validated)`);
+  if (b.length < 12) return;
+  const word0 = u32(b, 0);
+  const isMplsFii = (word0 >>> 12) === 12 && (u8(b, 2) & 0x01) === 1 && u8(b, 3) !== 0;
+  if (isMplsFii) {
+    if (isValidRawIPv4At(b, 4) || isValidRawIPv6At(b, 4)) return; // plain MPLS label 12, not IFIT
+    let innerOff = 8;
+    let extNote = '';
+    if (u8(b, 7) === 0x09) {
+      // FIEH at offset 8: FlowIDExt(20) | E | P | F | R | Len(4) | Rsv(4).
+      const lenField = (u32(b, 8) >>> 4) & 0x0f;
+      const extWords = Math.max(1, lenField);
+      innerOff = 8 + extWords * 4;
+      extNote = ` + FIEH (Len ${lenField})`;
+    }
+    if (innerOff >= b.length) return;
+    if (isValidRawIPv4At(b, innerOff)) {
+      c.add(2, 'ifit', 0.94, `Detected Raw MPLS IFIT telemetry packet (FII label 12, FIH${extNote}, inner IPv4 validated)`);
+    } else if (isValidRawIPv6At(b, innerOff)) {
+      c.add(2, 'ifit', 0.94, `Detected Raw MPLS IFIT telemetry packet (FII label 12, FIH${extNote}, inner IPv6 validated)`);
+    }
+    return;
+  }
+  // Direct FIH (no MPLS FII): only a structurally strong FIH + FIEH match is
+  // accepted, so ordinary buffers that merely start with 4 bytes are ignored.
+  if ((word0 >>> 12) === 12) return;
+  if (isValidRawIPv4At(b, 0) || isValidRawIPv6At(b, 0)) return;
+  if ((word0 & 0xff) !== 0x09) return; // NextHeader = Data Plane Extension
+  if (((word0 >>> 8) & 0x01) !== 1) return; // SR = 1
+  if ((word0 & 0x0c00) === 0) return; // at least one of L / D set
+  const fiehWord = u32(b, 4);
+  if ((fiehWord & 0x0f) !== 0) return; // FIEH Rsv nibble must be zero
+  const dirLen = (fiehWord >>> 4) & 0x0f;
+  if (dirLen === 0) return;
+  const dirInner = 4 + dirLen * 4;
+  if (dirInner >= b.length) return;
+  if (isValidRawIPv4At(b, dirInner)) {
+    c.add(2, 'ifit', 0.92, `Detected Raw Direct IFIT header (FIH + FIEH, Len ${dirLen}, inner IPv4 validated)`);
+  } else if (isValidRawIPv6At(b, dirInner)) {
+    c.add(2, 'ifit', 0.92, `Detected Raw Direct IFIT header (FIH + FIEH, Len ${dirLen}, inner IPv6 validated)`);
   }
 }
 
@@ -586,14 +618,135 @@ function checkRawIfit(b: Uint8Array, c: CandidateList): void {
 // Priority 3 - bare Application / Routing / Control protocols
 // =====================================================================
 
+/**
+ * RFC 6242 1.1 chunked NETCONF framing: when the buffer starts with a chunk
+ * header (`\n#<n>\n`), concatenate the chunk payloads by their declared byte
+ * counts (so a literal `\n#<n>\n` inside XML data is never read as a header)
+ * and return the leading bytes for signature matching. Returns null for
+ * malformed framing or non-chunked buffers. A truncated final chunk (e.g. a
+ * TCP segment cut the message) is accepted for detection purposes.
+ */
+function chunkedNetconfPayloadPrefix(b: Uint8Array, maxBytes = 256): Uint8Array | null {
+  if (b.length < 4 || u8(b, 0) !== 0x0a || u8(b, 1) !== 0x23) return null;
+  const out: number[] = [];
+  let pos = 2; // right after the leading LF '#'
+  let chunks = 0;
+  let guard = 0;
+  while (guard++ < 128) {
+    if (pos >= b.length) break;
+    if (u8(b, pos) === 0x23) {
+      // End-of-chunks marker: the remaining '#' of LF '#' '#' LF.
+      return chunks > 0 && out.length > 0 ? Uint8Array.from(out) : null;
+    }
+    // Chunk size digits followed by LF.
+    const digitsStart = pos;
+    let size = 0;
+    while (pos < b.length && u8(b, pos) >= 0x30 && u8(b, pos) <= 0x39) {
+      if (size <= b.length) size = size * 10 + (u8(b, pos) - 0x30);
+      pos++;
+    }
+    if (pos === digitsStart) return null;
+    if (pos >= b.length || u8(b, pos) !== 0x0a) return null;
+    pos++; // skip the LF after the digits
+    chunks++;
+    const take = Math.max(0, Math.min(size, b.length - pos, maxBytes - out.length));
+    for (let i = 0; i < take; i++) out.push(u8(b, pos + i));
+    if (take < size) break; // truncated last chunk: accept what is present
+    pos += size;
+    if (pos >= b.length) break;
+    // The next chunk header / end marker starts with LF '#' (optional CR).
+    if (u8(b, pos) === 0x0d) pos++;
+    if (pos + 1 >= b.length || u8(b, pos) !== 0x0a || u8(b, pos + 1) !== 0x23) return null;
+    pos += 2; // skip LF '#'
+  }
+  return chunks > 0 && out.length > 0 ? Uint8Array.from(out) : null;
+}
+
+/**
+ * True when the concatenated chunk payload starts with an XML / NETCONF
+ * signature after optional leading whitespace. Plain prose containing '<rpc'
+ * or '<hello' mid-sentence is never matched.
+ */
+function looksLikeNetconfChunkPayload(payload: Uint8Array): boolean {
+  let i = 0;
+  while (i < payload.length && (payload[i] === 0x20 || payload[i] === 0x09 || payload[i] === 0x0a || payload[i] === 0x0d)) i++;
+  let head = '';
+  for (let j = i; j < Math.min(payload.length, i + 48); j++) head += String.fromCharCode(u8(payload, j));
+  return (
+    head.startsWith('<?xml') ||
+    head.startsWith('<rpc') ||
+    head.startsWith('<hello') ||
+    head.startsWith('<notification')
+  );
+}
+
+/**
+ * Bare IP FPM report PDU (cd_feature_ipfpm_message): Version 1 / Reserved 0
+ * (0x10), PDU Type 0x06, PDU Length (including the 12-byte header) equal to
+ * the buffer length, and a structurally valid body of 16-bit Type/Length TLVs:
+ * >= 1 Instance TLV (0x10: 13-byte fixed header + Loss 0x01 / Delay 0x02 /
+ * Error 0x03 sub-TLVs tiling the body) and an optional trailing Auth TLV.
+ */
+function checkRawIpfpm(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 12 + 4 + 13) return;
+  if (u8(b, 0) !== 0x10 || u8(b, 1) !== 0x06) return;
+  const pduLen = u16(b, 2);
+  if (pduLen !== b.length) return;
+  let pos = 12;
+  let instances = 0;
+  let auth = 0;
+  while (pos < b.length) {
+    if (pos + 4 > b.length) return;
+    const tlvType = u16(b, pos);
+    const tlvLen = u16(b, pos + 2);
+    const end = pos + 4 + tlvLen;
+    if (end > b.length) return;
+    if (tlvType === 0x10) {
+      if (tlvLen < 13) return;
+      instances++;
+      let q = pos + 4 + 13;
+      let errorSeen = 0;
+      while (q < end) {
+        if (q + 4 > end) return;
+        const subType = u16(b, q);
+        const subLen = u16(b, q + 2);
+        const subEnd = q + 4 + subLen;
+        if (subEnd > end) return;
+        if (subType === 0x01) {
+          if (subLen !== 20) return;
+        } else if (subType === 0x02) {
+          if (subLen !== 20) return;
+        } else if (subType === 0x03) {
+          if (subLen !== 4 || ++errorSeen > 1) return;
+        } else {
+          return;
+        }
+        q = subEnd;
+      }
+      if (q !== end) return;
+    } else {
+      // Optional Auth TLV: at most one, trailing, at least the 16-bit Key Id.
+      if (instances === 0 || auth > 0 || tlvLen < 2) return;
+      auth++;
+    }
+    pos = end;
+  }
+  if (instances === 0 || pos !== b.length) return;
+  c.add(3, 'ipfpm', 0.95, `Detected Raw IP FPM report PDU (Version 1, PDU Type 0x06, ${instances} Instance TLV(s), PDU Length ${pduLen})`);
+}
+
 function checkTextProtocols(b: Uint8Array, c: CandidateList): void {
   if (b.length < 8) return;
+  const chunked = chunkedNetconfPayloadPrefix(b);
+  if (chunked !== null && looksLikeNetconfChunkPayload(chunked)) {
+    c.add(3, 'netconf', 0.95, 'Detected RFC 6242 chunked NETCONF / XML signature');
+  }
   const head = asciiHead(b);
   const httpMethods = ['GET ', 'POST ', 'PUT ', 'DELETE ', 'HEAD ', 'OPTIONS ', 'PATCH ', 'TRACE ', 'CONNECT ', 'HTTP/1.', 'HTTP/2'];
   if (httpMethods.some((m) => head.startsWith(m))) {
     c.add(3, 'http', 0.96, 'Detected HTTP signature');
   }
-  if (head.startsWith('<?xml') || head.startsWith('<rpc') || head.startsWith('<hello')) {
+  if (head.startsWith('<?xml') || head.startsWith('<rpc') || head.startsWith('<hello') || head.startsWith('<notification')) {
     c.add(3, 'netconf', 0.96, 'Detected NETCONF / XML signature');
   }
   if (/^<\d{1,3}>/.test(head)) {
@@ -1202,6 +1355,7 @@ export function detectInitialProtocol(bytes: Uint8Array): DetectionResult {
 
   // Priority 3: bare application / routing / control protocols
   checkTextProtocols(bytes, candidates);
+  checkRawIpfpm(bytes, candidates);
   checkBgp(bytes, candidates);
   checkDhcpv4(bytes, candidates);
   checkDhcpv6(bytes, candidates);

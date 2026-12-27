@@ -114,11 +114,16 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
       fields.push({ name: "Source MAC", value: srcMac, displayValue: bytesToMac(srcMac), offset: srcOffset, length: 6 });
       if (frameType === 2) {
         // Fairness frame: fairnessHeader (Version: 0 = Single Choke, 1 = Multi Choke).
+        // The doc (cd_feature_rpr_message_format) describes the 2-byte
+        // fairnessHeader by Version semantics only; the 2-bit Version is read
+        // from the most significant bits of the 16-bit field and the low 14
+        // bits are reserved.
         if (reader.remaining >= 2) {
           const fhOffset = reader.absoluteOffset;
           const fh = reader.readUint16();
           const version = (fh >>> 14) & 0x03;
-          const versionName = version === 0 ? 'Version 0 (Single Choke Fairness)' : version === 1 ? 'Version 1 (Multi Choke Fairness)' : 'Version ' + version;
+          const versionLabel = version === 0 ? 'Single Choke Fairness' : version === 1 ? 'Multi Choke Fairness' : 'Reserved';
+          const versionName = 'Version ' + version + ' (' + versionLabel + ')';
           fields.push({
             name: "Fairness Header",
             value: fh,
@@ -126,6 +131,10 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
             description: "fairnessHeader: Version=0 Single Choke fairness (point-to-point, every fairness cycle), Version=1 Multi Choke fairness (broadcast, every 10 cycles)",
             offset: fhOffset,
             length: 2,
+            children: [
+              { name: 'Version', value: version, displayValue: version + ' (' + versionLabel + ')', offset: fhOffset, length: 2, bitOffset: 0, bitLength: 2 },
+              { name: 'Reserved', value: fh & 0x3fff, displayValue: toHex(fh & 0x3fff, 4), offset: fhOffset, length: 2, bitOffset: 2, bitLength: 14 },
+            ],
           });
         } else {
           pushRemainingAsTruncated();
