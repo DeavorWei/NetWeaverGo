@@ -71,13 +71,17 @@ export function parseIPv4(reader: PacketReader, context: ParseContext): ParsedLa
   if (reader.remaining < 20) return null;
 
   const startOffset = reader.absoluteOffset;
+  // Capture the full available span BEFORE reading the version/IHL octet: the
+  // header-length check below must compare against the original length so a
+  // legal zero-payload IPv4 packet (Total Length === Header Length) parses.
+  const availableAtStart = reader.remaining;
 
   const verIhl = reader.readUint8();
   const version = verIhl >> 4;
   const ihl = verIhl & 0x0f;
   const headerLength = ihl * 4;
 
-  if (version !== 4 || ihl < 5 || reader.remaining < headerLength) {
+  if (version !== 4 || ihl < 5 || availableAtStart < headerLength) {
     return null;
   }
 
@@ -544,9 +548,20 @@ export function parseIPv4(reader: PacketReader, context: ParseContext): ParsedLa
     );
   }
 
-  const nextProtocol: ProtocolRef | string | null = isNonFirstFragment
+  // IP protocol 50 is shared by IPsec ESP and Huawei Xsec: an Xsec payload
+  // starts with the 32-bit Extern Flag 255 (0x000000FF, see
+  // parsers/network/xsec.ts), while ESP starts with a 4-byte SPI. When the
+  // first four payload octets are 00 00 00 FF (and enough bytes exist for
+  // the 12-byte Xsec header) hand the payload to the Xsec parser; every
+  // other proto-50 payload stays ESP.
+  const looksLikeXsec =
+    protocol === 50 && payload.length >= 12 && payload[0] === 0x00 && payload[1] === 0x00 && payload[2] === 0x00 && payload[3] === 0xff;
+  let nextProtocol: ProtocolRef | string | null = isNonFirstFragment
     ? null
     : { ns: 'ipproto', value: protocol };
+  if (!isNonFirstFragment && looksLikeXsec) {
+    nextProtocol = 'xsec';
+  }
 
   return {
     id: `layer_ipv4_${startOffset}`,

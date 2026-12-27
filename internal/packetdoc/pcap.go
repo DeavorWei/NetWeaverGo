@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 )
 
 // 解析安全边界：防止超大文件/超大帧/无上限帧数拖垮内存。
@@ -47,17 +48,17 @@ func ParsePcap(data []byte, maxFrames int) (*PcapImportResult, error) {
 
 // 常用链路类型（LINKTYPE_ 值，与 pcap/pcapng 全局头一致）。
 const (
-	linkTypeEthernet    = 1   // Ethernet
-	linkTypePPP         = 9   // PPP
-	linkTypeRawIP       = 12  // Raw IP
-	linkTypeRaw101      = 101 // Raw IP（Linux pcap 变体）
-	linkTypeCiscoHDLC   = 104 // Cisco HDLC
-	linkTypeIEEE80211   = 105 // IEEE 802.11
-	linkTypeFrameRelay  = 107 // Frame Relay
-	linkTypeLinuxSLL    = 113 // Linux cooked (SLL)
-	linkTypeRawIPv4     = 228 // Raw IPv4
-	linkTypeRawIPv6     = 229 // Raw IPv6
-	linkTypeLinuxSLL2   = 276 // Linux cooked v2 (SLL2)
+	linkTypeEthernet   = 1   // Ethernet
+	linkTypePPP        = 9   // PPP
+	linkTypeRawIP      = 12  // Raw IP
+	linkTypeRaw101     = 101 // Raw IP（Linux pcap 变体）
+	linkTypeCiscoHDLC  = 104 // Cisco HDLC
+	linkTypeIEEE80211  = 105 // IEEE 802.11
+	linkTypeFrameRelay = 107 // Frame Relay
+	linkTypeLinuxSLL   = 113 // Linux cooked (SLL)
+	linkTypeRawIPv4    = 228 // Raw IPv4
+	linkTypeRawIPv6    = 229 // Raw IPv6
+	linkTypeLinuxSLL2  = 276 // Linux cooked v2 (SLL2)
 )
 
 // LinkTypeName 返回链路类型的可读名称（未收录时返回 LINKTYPE_N 形式）。
@@ -161,9 +162,15 @@ func parsePcapClassic(data []byte, maxFrames int) (*PcapImportResult, error) {
 		}
 		result.TotalFrames++
 		if len(result.Frames) < maxFrames {
-			nsec := tsFrac * 1000
+			// Normalize malformed fractional values (writers may emit >= 1e6 µs
+			// or >= 1e9 ns) so Nsec always stays in [0, 1e9).
+			var nsec int64
 			if nanoseconds {
-				nsec = tsFrac
+				tsSec += tsFrac / 1_000_000_000
+				nsec = (tsFrac % 1_000_000_000)
+			} else {
+				tsSec += tsFrac / 1_000_000
+				nsec = (tsFrac % 1_000_000) * 1000
 			}
 			frameBytes := data[off+16 : off+16+inclLen]
 			result.Frames = append(result.Frames, PcapFrame{
@@ -390,7 +397,10 @@ func splitTimestamp(ts uint64, resol uint8) (int64, int64) {
 	}
 	sec := ts / div
 	frac := ts % div
-	nsec := uint64(float64(frac) / float64(div) * 1e9)
+	// Integer-exact nanosecond conversion: avoid float64 truncation (e.g.
+	// 65 µs via float64 used to yield 64999 ns instead of 65000 ns).
+	hi, lo := bits.Mul64(frac, 1_000_000_000)
+	nsec, _ := bits.Div64(hi, lo, div)
 	if nsec >= 1000000000 {
 		nsec = 999999999
 	}

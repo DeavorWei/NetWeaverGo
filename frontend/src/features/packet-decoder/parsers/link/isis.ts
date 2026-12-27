@@ -4,6 +4,11 @@ import type { ParsedField, ParsedLayer, ParseContext } from '../../engine/types'
 import { PacketReader } from '../../engine/PacketReader';
 import { registry } from '../../engine/registry';
 import { bytesToHex, bytesToIPv4, bytesToIPv6, bytesToString, toHex } from '../../engine/utils';
+import {
+  parseIsisAdjSubTlvs,
+  parseIsisPrefixSubTlvs,
+  parseIsisSrTlv,
+} from './isisSrExtensions';
 
 function hx(value: number, width: number): string {
   const raw = toHex(value, width);
@@ -31,6 +36,7 @@ export const ISIS_TLV_NAMES: Record<number, string> = {
   9: 'LSP Entries',
   10: 'Authentication Information',
   22: 'Extended IS Reachability',
+  27: 'SRv6 Locator',
   128: 'IP Internal Reachability',
   129: 'Protocols Supported (NLPID)',
   130: 'IP External Reachability',
@@ -38,22 +44,14 @@ export const ISIS_TLV_NAMES: Record<number, string> = {
   134: 'Traffic Engineering Router ID',
   135: 'Extended IP Reachability',
   137: 'Dynamic Hostname',
+  149: 'SID/Label Binding',
   211: 'Restart Signaling',
+  222: 'Multi Topology IS Reachability',
   232: 'IPv6 Interface Address',
   236: 'IPv6 Reachability',
+  237: 'Multi Topology Reachable IPv6 Prefixes',
   240: 'P2P Three-Way Adjacency',
-};
-
-const SUBTLV_NAMES: Record<number, string> = {
-  1: 'Administrative Group (Color)',
-  3: 'Maximum Link Bandwidth',
-  4: 'Maximum Reservable Bandwidth',
-  6: 'IPv4 Router ID',
-  7: 'Unreserved Bandwidth',
-  9: 'TE Default Metric',
-  18: 'SRLG',
-  22: 'Adjacency Segment Identifier',
-  40: 'IPv6 Prefix Segment Identifier',
+  242: 'Router Capability',
 };
 
 function formatSystemId(bytes: Uint8Array): string {
@@ -82,34 +80,32 @@ function formatIpv6Prefix(bytes: Uint8Array, prefixLen: number): string {
   return `${bytesToIPv6(padded)}/${prefixLen}`;
 }
 
-/** Skip and record sub-TLVs (Type 1B, Length 1B, value). */
-function skipSubTlvs(tlv: PacketReader, children: ParsedField[]): void {
-  while (tlv.remaining >= 2) {
-    const stType = tlv.readUint8();
-    const stLen = tlv.readUint8();
-    if (stLen > tlv.remaining) break;
-    const off = tlv.absoluteOffset;
-    const data = tlv.readBytes(stLen);
-    children.push({
-      name: `Sub-TLV ${stType} (${SUBTLV_NAMES[stType] || 'Unknown'})`,
-      value: bytesToHex(data),
-      displayValue: `Type ${stType}, Length ${stLen}`,
-      description: 'Sub-TLV (skipped)',
-      offset: off,
-      length: stLen,
-    });
-  }
+/** Doc-key specificity when an LSP carries several SR / BIER TLVs. */
+const SR_DOCKEY_PRIORITY: Record<string, number> = {
+  'cd_feature_segment_routing_message_ISIS': 1,
+  'cd_feature_segment_routing_ipv6_message_1': 2,
+  'cd_feature_bierv6_2_message_format': 3,
+};
+
+/** Keep the most specific SR / BIER doc-key hint among the parsed TLVs. */
+function mergeDocKeyHint(current: string | undefined, next: string | undefined): string | undefined {
+  if (!next) return current;
+  if (!current) return next;
+  return (SR_DOCKEY_PRIORITY[next] ?? 0) > (SR_DOCKEY_PRIORITY[current] ?? 0) ? next : current;
 }
 
 interface TlvResult {
   display: string;
   children: ParsedField[];
+  /** Suggested enclosing-layer docKey when an SR / BIER TLV was parsed. */
+  docKeyHint?: string;
 }
 
 /** Parse the value of a single IS-IS TLV inside a bounded sub reader. */
 function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): TlvResult {
   const children: ParsedField[] = [];
   let display: string;
+  let docKeyHint: string | undefined;
 
   if (tlvType === 1 && tlv.remaining > 0) {
     // Area Addresses: (length 1B, area ID) entries.
@@ -189,8 +185,15 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
       const dataDisplay = authType === 1 ? `"${bytesToString(data)}"` : bytesToHex(data);
       children.push({ name: 'Authentication Data', value: dataDisplay, displayValue: dataDisplay, offset: baseOffset + 3, length: data.length });
     }
-  } else if (tlvType === 22 && tlv.remaining >= 11) {
+  } else if ((tlvType === 22 || tlvType === 222) && tlv.remaining >= (tlvType === 222 ? 2 : 11)) {
     // Extended IS Reachability (RFC 5305 §3): 7B Neighbor ID + 3B Metric + 1B Sub-TLVs Length + Sub-TLVs.
+    // TLV 222 (RFC 5120 / docs): 2B MT-ID (4b Reserved + 12b MT-ID) followed by the same entries.
+    if (tlvType === 222) {
+      const mtOff = tlv.absoluteOffset;
+      const mtRaw = tlv.readUint16();
+      const mtId = mtRaw & 0x0fff;
+      children.push({ name: 'MT-ID', value: mtId, displayValue: `${mtId}`, offset: mtOff, length: 2 });
+    }
     let idx = 1;
     while (tlv.remaining >= 11) {
       const off = tlv.absoluteOffset;
@@ -206,7 +209,9 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
       ];
       if (actualSubLen > 0) {
         const sub = tlv.createSubReader(actualSubLen);
-        skipSubTlvs(sub, entryChildren);
+        const subResult = parseIsisAdjSubTlvs(sub);
+        entryChildren.push(...subResult.fields);
+        docKeyHint = mergeDocKeyHint(docKeyHint, subResult.docKeyHint);
       }
       children.push({ name: `Extended IS Neighbor ${idx}`, value: neighbor, displayValue: `${neighbor} (Metric: ${metric})`, offset: off, length: entryLen, children: entryChildren });
       idx++;
@@ -279,7 +284,9 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
         entryLen += 1 + actualSubLen;
         if (actualSubLen > 0) {
           const sub = tlv.createSubReader(actualSubLen);
-          skipSubTlvs(sub, entryChildren);
+          const subResult = parseIsisPrefixSubTlvs(sub);
+          entryChildren.push(...subResult.fields);
+          docKeyHint = mergeDocKeyHint(docKeyHint, subResult.docKeyHint);
         }
       }
       children.push({ name: `Extended IPv4 Prefix ${idx}`, value: `${prefix}/${prefixLen}`, displayValue: `${prefix}/${prefixLen} (Metric: ${metric})`, offset: off, length: entryLen, children: entryChildren });
@@ -312,8 +319,15 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
       idx++;
     }
     display = `${idx - 1} IPv6 address(es)`;
-  } else if (tlvType === 236 && tlv.remaining >= 6) {
+  } else if ((tlvType === 236 || tlvType === 237) && tlv.remaining >= (tlvType === 237 ? 2 : 6)) {
     // IPv6 IP Reachability (RFC 5308 §2): 4B Metric + 1B Control (U|X|S) + 1B PrefixLen + Prefix + optional (1B Sub-TLVs Len + Sub-TLVs).
+    // TLV 237 (RFC 5120 / docs): 2B MT-ID (4b Reserved + 12b MT-ID) followed by the same entries.
+    if (tlvType === 237) {
+      const mtOff = tlv.absoluteOffset;
+      const mtRaw = tlv.readUint16();
+      const mtId = mtRaw & 0x0fff;
+      children.push({ name: 'MT-ID', value: mtId, displayValue: `${mtId}`, offset: mtOff, length: 2 });
+    }
     let idx = 1;
     while (tlv.remaining >= 6) {
       const off = tlv.absoluteOffset;
@@ -336,13 +350,31 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
         entryLen += 1 + actualSubLen;
         if (actualSubLen > 0) {
           const sub = tlv.createSubReader(actualSubLen);
-          skipSubTlvs(sub, entryChildren);
+          const subResult = parseIsisPrefixSubTlvs(sub);
+          entryChildren.push(...subResult.fields);
+          docKeyHint = mergeDocKeyHint(docKeyHint, subResult.docKeyHint);
         }
       }
       children.push({ name: `IPv6 Prefix ${idx}`, value: prefix, displayValue: `${prefix} (Metric: ${metric})`, offset: off, length: entryLen, children: entryChildren });
       idx++;
     }
     display = `${idx - 1} IPv6 prefix(es)`;
+  } else if (tlvType === 27 || tlvType === 149 || tlvType === 242) {
+    // SR-MPLS / SRv6 / BIERv6 TLVs (RFC 8667 / RFC 9352) parsed by
+    // isisSrExtensions: 242 Router Capability, 149 SID/Label Binding and
+    // 27 SRv6 Locator. `baseOffset` is the TLV start (Type + Length), while
+    // the helper expects the absolute offset of the TLV value.
+    const sr = parseIsisSrTlv(tlvType, tlv, baseOffset + 2);
+    if (sr) {
+      docKeyHint = mergeDocKeyHint(docKeyHint, sr.docKeyHint);
+      display = sr.name;
+      children.push(...sr.fields);
+    } else {
+      // Truncated SR TLV: keep the generic raw hex view.
+      const data = tlv.readRemaining();
+      display = bytesToHex(data);
+      children.push({ name: 'Data', value: bytesToHex(data), displayValue: bytesToHex(data), offset: baseOffset + 2, length: data.length });
+    }
   } else if (tlvType === 240 && tlv.remaining >= 1) {
     // P2P Three-Way Adjacency (RFC 5303 §4.1): 0 = Up, 1 = Initializing, 2 = Down.
     const state = tlv.readUint8();
@@ -368,7 +400,7 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
     children.push({ name: 'Data', value: bytesToHex(data), displayValue: bytesToHex(data), offset: baseOffset + 2, length: data.length });
   }
 
-  return { display, children };
+  return { display, children, docKeyHint };
 }
 
 /**
@@ -416,6 +448,7 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
 
   let summary = `IS-IS ${pduName.split(' ')[0]}`;
   let pduLen = 0;
+  let docKeyHint: string | undefined;
 
   // 2. PDU-specific header.
   if ((pduType === 15 || pduType === 16) && reader.remaining >= 19) {
@@ -520,6 +553,7 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
       const tlvBase = tlvArea.cursor;
       const tlv = tlvArea.createSubReader(tlvLen);
       const result = parseTlvValue(tlv, tlvType, tlvStart);
+      docKeyHint = mergeDocKeyHint(docKeyHint, result.docKeyHint);
 
       // Align the TLV-area cursor past the bounded TLV.
       const tlvConsumed = tlvArea.cursor - tlvBase;
@@ -541,7 +575,9 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
   context.metadata['l2Protocol'] = 'isis';
 
   const headerLength = reader.cursor - initialCursor;
-  const docKey =
+  // SR / BIER TLVs may promote the layer to their Huawei reference doc;
+  // plain IS-IS PDUs keep the existing PDU-type docKey.
+  const pduDocKey =
     pduType === 15 || pduType === 16 || pduType === 17
       ? 'cd_feature_isis_message_hello'
       : pduType === 18 || pduType === 20
@@ -551,6 +587,7 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
           : pduType === 26 || pduType === 27
             ? 'cd_feature_isis_message_PSNP'
             : 'cd_feature_isis_message_general';
+  const docKey = docKeyHint ?? pduDocKey;
 
   return {
     id: `layer_isis_${startOffset}`,

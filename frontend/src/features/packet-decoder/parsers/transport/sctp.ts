@@ -274,6 +274,7 @@ export function parseSCTP(reader: PacketReader, context: ParseContext): ParsedLa
   const startOffset = reader.absoluteOffset;
   const segLen = reader.remaining;
   const segCopy = reader.peekBytes(segLen);
+  const rawEnd = startOffset + segLen;
 
   // 1-2. Ports.
   const srcPort = reader.fieldUint16('Source Port Number', {
@@ -329,15 +330,21 @@ export function parseSCTP(reader: PacketReader, context: ParseContext): ParsedLa
     const chunkFlags = reader.readUint8();
     const chunkLength = reader.readUint16();
 
-    if (chunkLength < 4 || chunkLength - 4 > reader.remaining) {
-      // Malformed chunk: rewind to the chunk start and stop.
+    if (chunkLength < 4) {
+      // Malformed length: rewind to the chunk start and stop.
       reader.seek(chunkStartCursor);
       break;
     }
 
+    // A chunk whose declared length runs past the captured bytes (snaplen
+    // truncation or a short/malformed frame) is still decoded as far as the
+    // available bytes allow; every field length below uses the actual bytes.
+    const declaredBodyLen = chunkLength - 4;
+    const bodyLen = Math.min(declaredBodyLen, reader.remaining);
+    const chunkTruncated = bodyLen < declaredBodyLen;
+
     if (firstChunkType === null) firstChunkType = chunkType;
     const typeName = SCTP_CHUNK_TYPES[chunkType] || `Chunk ${chunkType}`;
-    const bodyLen = chunkLength - 4;
     const baseCursor = reader.cursor;
     const body = reader.createSubReader(bodyLen);
     const chunkChildren: ParsedField[] = [
@@ -431,9 +438,11 @@ export function parseSCTP(reader: PacketReader, context: ParseContext): ParsedLa
     chunkSummaries.push(chunkDesc);
     chunkCount++;
 
-    reader.customField(`Chunk: ${typeName}`, chunkType, chunkDesc, chunkOffset, chunkLength + padding, {
+    const chunkSpan = Math.min(chunkLength + padding, rawEnd - chunkOffset);
+    reader.customField(`Chunk: ${typeName}`, chunkType, chunkDesc, chunkOffset, chunkSpan, {
       description: `SCTP chunk (Type ${chunkType}, Length ${chunkLength})`,
       children: chunkChildren,
+      tags: chunkTruncated ? ['Truncated'] : undefined,
     });
   }
 

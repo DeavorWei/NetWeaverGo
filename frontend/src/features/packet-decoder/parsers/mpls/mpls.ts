@@ -45,19 +45,25 @@ export interface MplsLabelEntry {
 function parseAch(reader: PacketReader, triggeredBy: string): NextProto {
   const achOffset = reader.absoluteOffset;
   const raw = reader.readUint32();
+  // Actual captured bytes (1..4): a truncated ACH must never emit fields
+  // whose offset+length reaches past the packet.
+  const actual = reader.absoluteOffset - achOffset;
   const nibble = (raw >>> 28) & 0x0f;
   const version = (raw >>> 25) & 0x07;
   const reserved = (raw >>> 16) & 0x01ff;
   const channelType = raw & 0xffff;
 
-  reader.customField('Associated Channel Header (ACH)', channelType, `Nibble: ${nibble}, Ver: ${version}, Channel Type: ${hx(channelType, 4)} (${GACH_CHANNEL_TYPES[channelType] || 'Unknown'})`, achOffset, 4, {
+  const achChildren: ParsedField[] = [
+    { name: 'ACH Nibble', value: nibble, displayValue: `${nibble} (fixed 0001)`, offset: achOffset, length: actual, bitOffset: 0, bitLength: 4 },
+    { name: 'ACH Version', value: version, displayValue: `${version}`, offset: achOffset, length: actual, bitOffset: 4, bitLength: 3 },
+    { name: 'Reserved', value: reserved, displayValue: `${reserved}`, offset: achOffset, length: actual, bitOffset: 7, bitLength: 9 },
+  ];
+  if (actual >= 4) {
+    achChildren.push({ name: 'Channel Type', value: channelType, displayValue: `${hx(channelType, 4)} (${GACH_CHANNEL_TYPES[channelType] || 'Unknown'})`, offset: achOffset + 2, length: 2 });
+  }
+  reader.customField('Associated Channel Header (ACH)', channelType, `Nibble: ${nibble}, Ver: ${version}, Channel Type: ${hx(channelType, 4)} (${GACH_CHANNEL_TYPES[channelType] || 'Unknown'})`, achOffset, actual, {
     description: `RFC 5586 ACH header (via ${triggeredBy})`,
-    children: [
-      { name: 'ACH Nibble', value: nibble, displayValue: `${nibble} (fixed 0001)`, offset: achOffset, length: 4, bitOffset: 0, bitLength: 4 },
-      { name: 'ACH Version', value: version, displayValue: `${version}`, offset: achOffset, length: 4, bitOffset: 4, bitLength: 3 },
-      { name: 'Reserved', value: reserved, displayValue: `${reserved}`, offset: achOffset, length: 4, bitOffset: 7, bitLength: 9 },
-      { name: 'Channel Type', value: channelType, displayValue: `${hx(channelType, 4)} (${GACH_CHANNEL_TYPES[channelType] || 'Unknown'})`, offset: achOffset + 2, length: 2 },
-    ],
+    children: achChildren,
   });
 
   if (channelType === 0x0007 || channelType === 0x0022) return 'bfd';
@@ -70,22 +76,80 @@ function parseAch(reader: PacketReader, triggeredBy: string): NextProto {
 function parsePwControlWord(reader: PacketReader): void {
   const cwOffset = reader.absoluteOffset;
   const raw = reader.readUint32();
+  // Actual captured bytes (1..4): every field range below stays inside them
+  // so a truncated PW payload never yields out-of-bounds offsets.
+  const actual = reader.absoluteOffset - cwOffset;
   const nibble = (raw >>> 28) & 0x0f;
   const bBit = (raw >>> 27) & 0x01;
   const fBit = (raw >>> 26) & 0x01;
   const reserved = (raw >>> 16) & 0x03ff;
   const sequence = raw & 0xffff;
 
-  reader.customField('PW Ethernet Control Word', sequence, `Nibble: ${nibble}, B: ${bBit}, F: ${fBit}, Seq: ${sequence}`, cwOffset, 4, {
+  const cwChildren: ParsedField[] = [
+    { name: 'CW Nibble', value: nibble, displayValue: `${nibble} (fixed 0000)`, offset: cwOffset, length: actual, bitOffset: 0, bitLength: 4 },
+    { name: 'B (Bump-in-the-wind) Bit', value: bBit, displayValue: `${bBit}`, offset: cwOffset, length: actual, bitOffset: 4, bitLength: 1 },
+    { name: 'F (Fragmentation) Bit', value: fBit, displayValue: `${fBit}`, offset: cwOffset, length: actual, bitOffset: 5, bitLength: 1 },
+    { name: 'Reserved', value: reserved, displayValue: `${reserved}`, offset: cwOffset, length: actual, bitOffset: 6, bitLength: 10 },
+  ];
+  if (actual >= 4) {
+    cwChildren.push({ name: 'Sequence Number', value: sequence, displayValue: `${sequence}`, offset: cwOffset + 2, length: 2 });
+  }
+  reader.customField('PW Ethernet Control Word', sequence, `Nibble: ${nibble}, B: ${bBit}, F: ${fBit}, Seq: ${sequence}`, cwOffset, actual, {
     description: 'RFC 4448 PW Ethernet control word',
-    children: [
-      { name: 'CW Nibble', value: nibble, displayValue: `${nibble} (fixed 0000)`, offset: cwOffset, length: 4, bitOffset: 0, bitLength: 4 },
-      { name: 'B (Bump-in-the-wind) Bit', value: bBit, displayValue: `${bBit}`, offset: cwOffset, length: 4, bitOffset: 4, bitLength: 1 },
-      { name: 'F (Fragmentation) Bit', value: fBit, displayValue: `${fBit}`, offset: cwOffset, length: 4, bitOffset: 5, bitLength: 1 },
-      { name: 'Reserved', value: reserved, displayValue: `${reserved}`, offset: cwOffset, length: 4, bitOffset: 6, bitLength: 10 },
-      { name: 'Sequence Number', value: sequence, displayValue: `${sequence}`, offset: cwOffset + 2, length: 2 },
-    ],
+    children: cwChildren,
   });
+}
+
+/** AAL5 CPCS-PDU trailer sanity check (CPCS-SDU length fits in the PDU). */
+function aal5TrailerLooksValid(frame: Uint8Array): boolean {
+  if (frame.length < 8) return false;
+  const len = ((frame[frame.length - 6] ?? 0) << 8) | (frame[frame.length - 5] ?? 0);
+  return len <= frame.length - 8;
+}
+
+/**
+ * Structural heuristic for an ATM PWE3 payload (RFC 4717) that starts with a
+ * 4-byte PW control word (nibble 0000). `bytes` is the complete PW payload,
+ * control word included. The control word is NOT consumed here: the atm-pwe3
+ * parser owns it and reads CW + cell / AAL5 data itself.
+ */
+function looksLikeAtmPwPayload(bytes: Uint8Array): boolean {
+  if (bytes.length < 5) return false;
+  const afterCw = bytes.subarray(4);
+  const n = afterCw.length;
+  // N:1 cell mode: one or more 52-byte ATM cells (4B cell header + 48B payload).
+  if (n >= 52 && n % 52 === 0) return true;
+  // RFC 4717 generic control word (1:1 cell / AAL5 PDU): the M/V/... ATM
+  // specific bits are the 4th control-word byte (bytes[3]); there is NO extra
+  // 5th header octet. afterCw starts right after the 4-byte control word.
+  const atm = bytes[3] ?? 0;
+  const m = (atm >> 7) & 0x01;
+  const v = (atm >> 6) & 0x01;
+  const trailer = aal5TrailerLooksValid(afterCw);
+  const aal5Like =
+    (n >= 3 && afterCw[0] === 0xaa && afterCw[1] === 0xaa && afterCw[2] === 0x03) ||
+    (n >= 4 && afterCw[0] === 0xfe && afterCw[1] === 0xfe && afterCw[2] === 0x03 && afterCw[3] === 0xcf) ||
+    (n >= 4 && afterCw[0] === 0xff && afterCw[1] === 0x03 && (afterCw[2] === 0x00 || afterCw[2] === 0xc0 || afterCw[2] === 0x80));
+  // AAL5 PDU mode: M=1 announces an AAL5 payload; the CPCS-PDU is a 48-byte
+  // multiple ending in an 8-byte trailer.
+  if (m === 1 && n >= 48 && (n % 48 === 0 || trailer)) return true;
+  // AAL5 PDU carrying LLC/SNAP or PPPoA with a valid trailer (legacy M=0 senders).
+  if (aal5Like && n >= 48 && n % 48 === 0 && trailer) return true;
+  // 1:1 cell mode: V=0 -> 48B cell payloads; V=1 -> 2B VCI + 48B cell payload.
+  // Concatenated cells either repeat the ATM-specific byte (RFC 4717: +49B /
+  // +51B per extra cell) or use compact 48B payload concatenation.
+  if (v === 0) {
+    if (n >= 48 && (n === 48 || n % 48 === 0)) return true;
+    if (n >= 97 && (n - 48) % 49 === 0) return true;
+  } else {
+    if (n >= 50 && (n === 50 || (n - 2) % 48 === 0)) return true;
+    if (n >= 101 && (n - 50) % 51 === 0) return true;
+  }
+  // AAL5 SDU mode: LLC/SNAP (AA AA 03) or PPPoA LLC (FE FE 03 CF) header.
+  if (aal5Like) return true;
+  // Plain 48-byte zero-filled cell payload with no 4-byte ATM cell header.
+  if (n === 48 && afterCw.every((b) => b === 0)) return true;
+  return false;
 }
 
 /**
@@ -195,21 +259,33 @@ export function parseMPLS(reader: PacketReader, context: ParseContext): ParsedLa
       // RFC 5586: nibble 0001 indicates an ACH in the payload.
       nextProtocol = parseAch(reader, 'payload nibble 0001');
     } else if (payloadNibble === 0) {
-      // Pseudo Wire: RFC 4448 Control Word (4B) vs Raw-mode PW Ethernet whose Dst MAC starts with 0x0_.
+      // Pseudo Wire: ATM PWE3 (RFC 4717) vs Ethernet PW (RFC 4448). Both start
+      // with a 4-byte control word whose leading nibble is 0000, except
+      // raw-mode Ethernet PW whose Dst MAC starts with 0x0_.
       const hintValue = context.metadata['pwe3Type'] ?? context.metadata['pwe3'];
       const hint = typeof hintValue === 'string' ? hintValue.toLowerCase() : '';
-      const isAtmPwe3 = hint.includes('atm');
       const commonEthTypes = new Set([0x0800, 0x0806, 0x8100, 0x86dd, 0x88a8, 0x8847]);
       const ethTypeAt0 = reader.remaining >= 14 ? (reader.peekUint8(12) << 8) | reader.peekUint8(13) : -1;
       const ethTypeAt4 = reader.remaining >= 18 ? (reader.peekUint8(16) << 8) | reader.peekUint8(17) : -1;
       const looksRawEthWithoutCw =
-        !isAtmPwe3 &&
         commonEthTypes.has(ethTypeAt0) &&
         !commonEthTypes.has(ethTypeAt4);
-      if (!looksRawEthWithoutCw) {
-        parsePwControlWord(reader);
+      // Explicit hint wins; otherwise infer ATM structure only when there is
+      // no hint at all and the payload is not a raw Ethernet PW frame.
+      const pwBytes = reader.peekBytes(reader.remaining);
+      const isAtmPwe3 =
+        hint.includes('atm') ||
+        (hint === '' && !looksRawEthWithoutCw && looksLikeAtmPwPayload(pwBytes));
+      if (isAtmPwe3) {
+        // Hand the WHOLE PW payload (control word first) to atm-pwe3: that
+        // parser decodes the PW control word itself, so do not consume it here.
+        nextProtocol = 'atm-pwe3';
+      } else {
+        if (!looksRawEthWithoutCw) {
+          parsePwControlWord(reader);
+        }
+        nextProtocol = 'ethernet';
       }
-      nextProtocol = isAtmPwe3 ? 'atm-pwe3' : 'ethernet';
     }
   }
 

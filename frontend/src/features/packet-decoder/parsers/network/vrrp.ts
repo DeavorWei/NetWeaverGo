@@ -6,7 +6,6 @@ import {
   bytesToHex,
   bytesToString,
   calculateChecksum16,
-  calculateIPv4PseudoChecksum,
   calculateIPv6PseudoChecksum,
   toHex,
 } from '../../engine/utils';
@@ -93,23 +92,25 @@ export function parseVRRP(reader: PacketReader, context: ParseContext): ParsedLa
     adverIntDisplay = `${maxAdverInt / 100}s`;
   }
 
-  // 校验和: v2 覆盖整个 VRRP 报文; v3 覆盖 IPv4/IPv6 伪首部 + 报文
+  // 校验和 (RFC 5798 §5.2.8): v2 与 v3 over IPv4 仅覆盖 VRRP 报文本身；
+  // 只有 v3 over IPv6 才包含 IPv6 伪首部。
   const checksumOffset = reader.absoluteOffset;
   const checksum = reader.readUint16();
+  // VRRPv3 has no length/auth fields; remaining bytes are the address list:
+  // 16B per address for IPv6 vs 4B per address for IPv4.
+  const standaloneV6 = version === 3 && countAddrs > 0 && reader.remaining === countAddrs * 16;
+  const isIPv6Context = context.ipVersion === 6;
   let checksumDisplay = toHex(checksum, 4);
   let checksumError = false;
   let checksumVerified = false;
-  if (version === 2) {
+  if (version === 2 || (version === 3 && !isIPv6Context && !standaloneV6)) {
     const calc = calculateChecksum16(rawBytes);
     const isValid = calc === 0;
     checksumDisplay = `${toHex(checksum, 4)} [${isValid ? 'Correct' : 'Validation: ' + toHex(calc, 4)}]`;
     checksumError = !isValid;
     checksumVerified = true;
-  } else if (context.srcIpBytes && context.dstIpBytes) {
-    const isIPv6Context = context.ipVersion === 6;
-    const calc = isIPv6Context
-      ? calculateIPv6PseudoChecksum(context.srcIpBytes, context.dstIpBytes, 112, rawBytes)
-      : calculateIPv4PseudoChecksum(context.srcIpBytes, context.dstIpBytes, 112, rawBytes);
+  } else if (isIPv6Context && context.srcIpBytes && context.dstIpBytes) {
+    const calc = calculateIPv6PseudoChecksum(context.srcIpBytes, context.dstIpBytes, 112, rawBytes);
     const isValid = calc === 0;
     checksumDisplay = `${toHex(checksum, 4)} [${isValid ? 'Correct' : 'Validation: ' + toHex(calc, 4)}] (pseudo-header)`;
     checksumError = !isValid;
@@ -123,8 +124,7 @@ export function parseVRRP(reader: PacketReader, context: ParseContext): ParsedLa
   });
 
   // IPv6 独立判定: 优先上下文, 否则按剩余长度与地址数量匹配 (VRRPv3 无长度字段)
-  const standaloneV6 = version === 3 && countAddrs > 0 && reader.remaining === countAddrs * 16;
-  const isIPv6 = context.ipVersion === 6 || standaloneV6;
+  const isIPv6 = isIPv6Context || standaloneV6;
 
   const ipList: ParsedField[] = [];
   for (let i = 0; i < countAddrs && reader.remaining >= (isIPv6 ? 16 : 4); i++) {

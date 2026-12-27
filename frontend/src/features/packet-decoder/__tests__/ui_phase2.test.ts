@@ -45,6 +45,8 @@ describe('Phase 2 HTML sanitizer', () => {
       '<img src="data:image/svg+xml,<svg/>" onerror="alert(2)">',
       '<img src="packet-figure://figure/arch.png" usemap="#archmap" alt="Architecture">',
       '<map name="archmap"><area shape="rect" coords="0,0,10,10" href="doc://cd_feature_ip_message_format"></map>',
+      '<template><img src="x" onerror="alert(3)"><script>alert(3)</script></template>',
+      '<noscript><img src="x" onerror="alert(4)"></noscript>',
       '</div>',
     ].join('');
 
@@ -56,6 +58,8 @@ describe('Phase 2 HTML sanitizer', () => {
     expect(clean).not.toContain('style=');
     expect(clean).not.toContain('javascript:');
     expect(clean).not.toContain('data:image');
+    expect(clean).not.toContain('<template');
+    expect(clean).not.toContain('<noscript');
     expect(clean).toContain('href="https://example.com"');
     expect(clean).toContain('href="doc://cd_feature_eth_II#sec1"');
     expect(clean).toContain('src="packet-figure://figure/arch.png"');

@@ -430,6 +430,17 @@ describe('Phase 1 Network parsers', () => {
     expect(decIpIp.layers.filter((l) => l.protocol === 'IPv4').length).toBe(2);
   });
 
+  it('IPv4 with Total Length === Header Length (zero payload) is still decoded', () => {
+    const hdr = new Uint8Array([0x45, 0x00, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x40, 0x3b, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x01, 0x0a, 0x00, 0x00, 0x02]);
+    const ck = calculateChecksum16(hdr);
+    hdr[10] = (ck >> 8) & 0xff; hdr[11] = ck & 0xff;
+    const dec = decodePacket(bytesToHex(hdr), { startProtocol: 'ipv4' });
+    assertPacketInvariants(dec);
+    expect(dec.layers[0]?.protocol).toBe('IPv4');
+    expect(dec.layers[0]?.length).toBe(20);
+    expect(dec.layers[0]?.payload).toBeNull();
+  });
+
   it('GRE (v0 SRE + PPTP v1 + ERSPAN II/III unswapped), ICMP (Source Quench 4B unused), ICMPv6 (ND Opt 24/25)', () => {
     // GRE v1 PPTP (C=0,R=0,K=1,S=1,A=1,Ver=1 -> 0x3081, Proto 0x880b)
     const pppLcp = hexToBytes('c0210901000811223344');
@@ -488,6 +499,20 @@ describe('Phase 1 Network parsers', () => {
     assertPacketInvariants(decVrrp);
     expect(decVrrp.layers[1]?.docKey).toBe('cd_feature_vrrp_message_format');
     expect(findField(decVrrp.layers[1]!.fields, (f) => f.name === 'Authentication Data' && (f.displayValue?.includes('secret') ?? false))).toBeDefined();
+
+    // VRRPv3 over IPv4: checksum covers the VRRP message only (RFC 5798 §5.2.8)
+    const vrrp3 = concatBytes(
+      new Uint8Array([0x31, 1, 100, 1, 0, 100, 0, 0]),
+      new Uint8Array([192, 168, 1, 1]),
+    );
+    const vrrp3Ck = calculateChecksum16(vrrp3);
+    vrrp3[6] = (vrrp3Ck >> 8) & 0xff; vrrp3[7] = vrrp3Ck & 0xff;
+    const decVrrp3 = decodePacket(bytesToHex(buildIPv4(112, vrrp3)));
+    assertPacketInvariants(decVrrp3);
+    expect(decVrrp3.layers[1]?.docKey).toBe('cd_feature_vrrp_message_format');
+    const ck3 = findField(decVrrp3.layers[1]!.fields, (f) => f.name === 'Checksum');
+    expect(ck3?.isError).toBeFalsy();
+    expect(ck3?.tags ?? []).toContain('Checksum OK');
 
     // SPFC (32 bytes): bytes 24-27 = Subscriber (0x11223344), bytes 28-31 = Delaysum (0x55667788)
     const spfc = new Uint8Array(32);

@@ -105,11 +105,17 @@ function applyDoc(doc: ProtocolDoc, anchor?: string): void {
   activeKey.value = doc.key;
   activeDoc.value = doc;
   const anchored = anchor === undefined ? undefined : doc.anchorSectionMap[anchor];
-  if (anchored !== undefined) {
+  // 'intro' is not a section id: intro HTML is always rendered above the tabs,
+  // so an anchor mapped to 'intro' must not blank out the active section.
+  if (anchored !== undefined && anchored !== 'intro' && hasSection(doc, anchored)) {
     activeSectionId.value = anchored;
   } else {
     activeSectionId.value = doc.sections[0]?.id ?? '';
   }
+}
+
+function hasSection(doc: ProtocolDoc, sectionId: string): boolean {
+  return doc.sections.some((section) => section.id === sectionId);
 }
 
 watch(() => props.requestDocKey, (key) => {
@@ -235,7 +241,9 @@ async function onContentClick(event: MouseEvent): Promise<void> {
       const anchor = href.slice(1);
       const doc = activeDoc.value;
       const sectionId = doc === null ? undefined : doc.anchorSectionMap[anchor];
-      if (sectionId !== undefined) activeSectionId.value = sectionId;
+      if (doc !== null && sectionId !== undefined && sectionId !== 'intro' && hasSection(doc, sectionId)) {
+        activeSectionId.value = sectionId;
+      }
       await scrollToAnchor(anchor);
       return;
     }
@@ -267,19 +275,35 @@ const searchQuery = ref('');
 const searchResults = ref<DocSearchResult[]>([]);
 const searchOpen = ref(false);
 const searchBusy = ref(false);
+const searchBox = ref<HTMLElement | null>(null);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let searchSeq = 0;
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!searchOpen.value) return;
+  const target = event.target;
+  if (target instanceof Node && searchBox.value?.contains(target) === true) return;
+  searchOpen.value = false;
+}
 
 onUnmounted(() => {
   if (searchTimer !== null) {
     clearTimeout(searchTimer);
     searchTimer = null;
   }
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true);
+});
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown, true);
 });
 
 watch(searchQuery, (value) => {
   if (searchTimer !== null) clearTimeout(searchTimer);
   const q = value.trim();
   if (q === '') {
+    searchSeq++;
+    searchBusy.value = false;
     searchResults.value = [];
     searchOpen.value = false;
     return;
@@ -290,14 +314,18 @@ watch(searchQuery, (value) => {
 });
 
 async function runSearch(q: string): Promise<void> {
+  const seq = ++searchSeq;
   searchBusy.value = true;
   try {
-    searchResults.value = await searchProtocolDocs(q, 30);
+    const results = await searchProtocolDocs(q, 30);
+    if (seq !== searchSeq || searchQuery.value.trim() !== q) return;
+    searchResults.value = results;
     searchOpen.value = true;
   } catch {
+    if (seq !== searchSeq) return;
     searchResults.value = [];
   } finally {
-    searchBusy.value = false;
+    if (seq === searchSeq) searchBusy.value = false;
   }
 }
 
@@ -352,7 +380,7 @@ defineExpose({
   <section class="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card">
     <!-- top bar -->
     <header class="relative flex shrink-0 flex-wrap items-center gap-2 border-b border-border/80 px-3 py-2">
-      <div class="relative min-w-0 flex-1 sm:max-w-sm">
+      <div ref="searchBox" class="relative min-w-0 flex-1 sm:max-w-sm" @keydown.esc="searchOpen = false">
         <Input v-model="searchQuery" size="sm" clearable placeholder="搜索协议文档…" aria-label="搜索协议文档">
           <template #prefix><LoaderCircle v-if="searchBusy" class="size-3.5 animate-spin" aria-hidden="true" /><Search v-else class="size-3.5" aria-hidden="true" /></template>
         </Input>

@@ -44,23 +44,23 @@ func testStoreFS(t *testing.T) fstest.MapFS {
 		Docs: map[string]*ProtocolDoc{
 			"cd_feature_eth_II": {
 				Key: "cd_feature_eth_II", Title: "Ethernet II以太帧", Abstract: "最常见的以太帧。",
-				IntroHTML: "<p>Ethernet V2帧。</p>",
-				Sections: []DocSection{{ID: "sec-1", Title: "帧格式", HTML: "<table><tr><td>目的MAC</td></tr></table>"}},
+				IntroHTML:        "<p>Ethernet V2帧。</p>",
+				Sections:         []DocSection{{ID: "sec-1", Title: "帧格式", HTML: "<table><tr><td>目的MAC</td></tr></table>"}},
 				AnchorSectionMap: map[string]string{"tbl": "sec-1"},
 			},
 			"cd_feature_1588v2_format-Delay_Resp": {
 				Key: "cd_feature_1588v2_format-Delay_Resp", Title: "Delay_Resp 报文", Abstract: "PTP 延迟响应。",
-				Sections: []DocSection{{ID: "sec-1", Title: "报文格式", HTML: "<p>Delay_Resp 字段。</p>"}},
+				Sections:         []DocSection{{ID: "sec-1", Title: "报文格式", HTML: "<p>Delay_Resp 字段。</p>"}},
 				AnchorSectionMap: map[string]string{},
 			},
 		},
 	}
 	return fstest.MapFS{
-		"assets/protocol_docs.json.gz": &fstest.MapFile{Data: gzippedBundle(t, bundle)},
+		"assets/protocol_docs.json.gz":      &fstest.MapFile{Data: gzippedBundle(t, bundle)},
 		"assets/figures/figure/diagram.png": &fstest.MapFile{Data: []byte("\x89PNG-TEST")},
-		"assets/figures/image/photo.jpg": &fstest.MapFile{Data: []byte("\xff\xd8JPG")},
-		"assets/figures/figure/anim.gif": &fstest.MapFile{Data: []byte("GIF89")},
-		"assets/figures/figure/pic.webp": &fstest.MapFile{Data: []byte("RIFF")},
+		"assets/figures/image/photo.jpg":    &fstest.MapFile{Data: []byte("\xff\xd8JPG")},
+		"assets/figures/figure/anim.gif":    &fstest.MapFile{Data: []byte("GIF89")},
+		"assets/figures/figure/pic.webp":    &fstest.MapFile{Data: []byte("RIFF")},
 	}
 }
 
@@ -352,6 +352,41 @@ func TestPacketPcapBigEndian(t *testing.T) {
 	}
 	if res.Frames[0].Nsec != 1000000 {
 		t.Fatalf("大端微秒换算错误: %+v", res.Frames[0])
+	}
+}
+
+func TestPacketPcapClassicTimestampNormalization(t *testing.T) {
+	data := buildClassicPcap(t, true, false, 1, []frameSpec{
+		{sec: 100, frac: 1000001, data: []byte("x")},
+	})
+	res, err := ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("ParsePcap: %v", err)
+	}
+	if res.Frames[0].Sec != 101 || res.Frames[0].Nsec != 1000 {
+		t.Fatalf("经典 pcap 微秒归一化错误: sec=%d nsec=%d", res.Frames[0].Sec, res.Frames[0].Nsec)
+	}
+}
+
+func TestPacketPcapngSplitTimestampExact(t *testing.T) {
+	cases := []struct {
+		ts       uint64
+		resol    uint8
+		wantSec  int64
+		wantNsec int64
+	}{
+		{65, 6, 0, 65000},
+		{129, 6, 0, 129000},
+		{65000, 9, 0, 65000},
+		{500000, 6, 0, 500000000},
+		{1000001, 6, 1, 1000},
+		{123456789, 9, 0, 123456789},
+	}
+	for _, c := range cases {
+		sec, nsec := splitTimestamp(c.ts, c.resol)
+		if sec != c.wantSec || nsec != c.wantNsec {
+			t.Fatalf("splitTimestamp(%d, %d) = (%d, %d), want (%d, %d)", c.ts, c.resol, sec, nsec, c.wantSec, c.wantNsec)
+		}
 	}
 }
 

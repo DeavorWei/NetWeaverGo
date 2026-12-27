@@ -49,6 +49,9 @@ const selectedRange = shallowRef<FieldRange | null>(null);
 const selectedFieldKey = ref<string | null>(null);
 const docPanel = ref<{ openDoc: (key: string) => void } | null>(null);
 let activeLinkType: number | undefined;
+// True while startProtocol was set implicitly by loading a sample (not chosen
+// by the user in the Decode-As dropdown); editing the hex clears it.
+let implicitStartProtocol = false;
 
 const byteLength = computed(() => Math.floor(sanitizeHexString(rawHexInput.value).length / 2));
 const detectedProtocol = computed(() => decoded.value?.detection.initialProtocol ?? '');
@@ -57,11 +60,35 @@ const manualDetection = computed(() => decoded.value?.detection.manual ?? false)
 const warningCount = computed(() => decoded.value?.warnings.length ?? 0);
 const hasInput = computed(() => byteLength.value > 0);
 
+function resetSelection(): void {
+  selectedFieldKey.value = null;
+  selectedRange.value = null;
+  hoverRange.value = null;
+}
+
+/** User-edited hex (textarea): drop stale PCAP link type and sample-induced startProtocol. */
+function onHexInput(value: string): void {
+  rawHexInput.value = value;
+  if (implicitStartProtocol) {
+    startProtocol.value = '';
+    implicitStartProtocol = false;
+  }
+  if (activeLinkType !== undefined) {
+    activeLinkType = undefined;
+    activeFrameIndex.value = null;
+  }
+}
+
+/** Decode-As dropdown selection is an explicit user override. */
+function onManualStartProtocol(value: string): void {
+  startProtocol.value = value;
+  implicitStartProtocol = false;
+}
+
 function decodeNow(): void {
+  resetSelection();
   if (rawHexInput.value.trim() === '') {
     decoded.value = null;
-    selectedRange.value = null;
-    hoverRange.value = null;
     return;
   }
   const options: DecodeOptions = {};
@@ -126,10 +153,11 @@ function onFormatHex(): void {
 function onClear(): void {
   rawHexInput.value = '';
   decoded.value = null;
-  selectedRange.value = null;
-  hoverRange.value = null;
   activeFrameIndex.value = null;
   activeLinkType = undefined;
+  startProtocol.value = '';
+  implicitStartProtocol = false;
+  resetSelection();
 }
 
 async function onCopyJson(): Promise<void> {
@@ -198,9 +226,14 @@ async function onImportPcap(): Promise<void> {
     const result = await importPcapFile(path, 500);
     pcapResult.value = result;
     activeFrameIndex.value = null;
+    activeLinkType = undefined;
     toast.success('已导入 ' + result.fileName + '：' + result.totalFrames + ' 帧');
     const firstFrame = result.frames[0];
-    if (firstFrame !== undefined) selectFrame(firstFrame);
+    if (firstFrame !== undefined) {
+      selectFrame(firstFrame);
+    } else {
+      resetSelection();
+    }
   } catch (error) {
     toast.error('PCAP 导入失败：' + (error instanceof Error ? error.message : String(error)));
   } finally {
@@ -211,12 +244,14 @@ async function onImportPcap(): Promise<void> {
 function onClosePcap(): void {
   pcapResult.value = null;
   activeFrameIndex.value = null;
+  activeLinkType = undefined;
 }
 
 function selectFrame(frame: PcapFrame): void {
   activeFrameIndex.value = frame.index;
   rawHexInput.value = frame.hex.toUpperCase();
   startProtocol.value = '';
+  implicitStartProtocol = false;
   activeLinkType = frame.linkType;
   decodeNow();
 }
@@ -224,15 +259,19 @@ function selectFrame(frame: PcapFrame): void {
 // ---------- samples ----------
 function loadSample(sample: PacketSample): void {
   samplesOpen.value = false;
+  activeFrameIndex.value = null;
   activeLinkType = undefined;
   rawHexInput.value = sample.hex.toUpperCase();
   startProtocol.value = sample.startProtocol ?? '';
+  implicitStartProtocol = startProtocol.value !== '';
   toast.success('已载入样例：' + sample.chineseName);
 }
 
 function onDocLoadSample(hex: string): void {
+  activeFrameIndex.value = null;
   rawHexInput.value = hex.toUpperCase();
   startProtocol.value = '';
+  implicitStartProtocol = false;
   activeLinkType = undefined;
   decodeNow();
   toast.success('已从文档载入示例报文');
@@ -306,8 +345,8 @@ const sampleCount = computed(() => SAMPLE_PACKETS.length);
     </PageHeader>
 
     <PacketInputBar
-      v-model="rawHexInput"
-      v-model:start-protocol="startProtocol"
+      :model-value="rawHexInput"
+      :start-protocol="startProtocol"
       :byte-length="byteLength"
       :detected-protocol="detectedProtocol"
       :confidence="confidence"
@@ -317,6 +356,8 @@ const sampleCount = computed(() => SAMPLE_PACKETS.length);
       :show-hex-panel="showHexPanel"
       :pcap-busy="pcapBusy"
       @format-hex="onFormatHex"
+      @update:model-value="onHexInput"
+      @update:start-protocol="onManualStartProtocol"
       @clear="onClear"
       @open-samples="samplesOpen = true"
       @import-pcap="onImportPcap"

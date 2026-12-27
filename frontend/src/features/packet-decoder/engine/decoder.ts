@@ -55,6 +55,7 @@ export const START_PROTOCOL_OPTIONS: StartProtocolOption[] = [
   { value: 'stp', label: 'STP / RSTP / MSTP BPDU', category: 'Link' },
   { value: 'lacp', label: 'LACP / Slow Protocols', category: 'Link' },
   { value: 'lldp', label: 'LLDP', category: 'Link' },
+  { value: 'rpr', label: 'RPR (IEEE 802.17)', category: 'Link' },
   { value: 'dhcp', label: 'DHCPv4', category: 'Application' },
   { value: 'dhcpv6', label: 'DHCPv6', category: 'Application' },
   { value: 'dns', label: 'DNS', category: 'Application' },
@@ -65,6 +66,10 @@ export const START_PROTOCOL_OPTIONS: StartProtocolOption[] = [
   { value: 'diameter', label: 'Diameter', category: 'Application' },
   { value: 'netstream', label: 'NetStream / NetFlow / IPFIX', category: 'Application' },
   { value: 'sflow', label: 'sFlow', category: 'Application' },
+  { value: 'ifit', label: 'IFIT / IP FPM', category: 'Application' },
+  { value: 'srv6', label: 'SRv6 (SRH)', category: 'Routing' },
+  { value: 'bierv6', label: 'BIERv6 / BIER', category: 'Network' },
+  { value: 'spfc', label: 'SPFC (ICMPv6 Type 170)', category: 'Network' },
   { value: 'raw-ip', label: 'Raw IP (auto-detect v4 / v6)', category: 'Network' },
 ];
 

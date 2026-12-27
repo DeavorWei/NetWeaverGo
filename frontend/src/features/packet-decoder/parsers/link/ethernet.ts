@@ -48,6 +48,7 @@ export const ETHER_TYPE_NAMES: Record<number, string> = {
   0x88f5: 'MVRP (Multiple VLAN Registration Protocol)',
   0x88f6: 'MMRP (Multiple Multicast Registration Protocol)',
   0x88f7: 'PTP (Precision Time Protocol / IEEE 1588)',
+  0x88fa: 'RRPP (Rapid Ring Protection Protocol)',
   0x8902: 'CFM / ITU-T Y.1731 (Ethernet OAM)',
   0x8906: 'FCoE (Fibre Channel over Ethernet)',
   0x8914: 'FCoE Initialization Protocol (FIP)',
@@ -57,6 +58,7 @@ export const ETHER_TYPE_NAMES: Record<number, string> = {
   0x9000: 'Ethernet Configuration Testing Protocol (Loopback)',
   0x9100: 'QinQ (VLAN Double Tagging)',
   0x9200: 'QinQ (VLAN Double Tagging Alt)',
+  0xab37: 'BIERv6 (Bit Index Explicit Replication over IPv6)',
 };
 
 const VLAN_TPIDS: ReadonlySet<number> = new Set([0x8100, 0x88a8, 0x9100, 0x9200, 0x9300]);

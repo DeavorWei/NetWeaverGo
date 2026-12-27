@@ -34,6 +34,8 @@ const DROP_TAGS: ReadonlySet<string> = new Set([
   'frame',
   'frameset',
   'applet',
+  'template',
+  'noscript',
 ]);
 
 /** Elements unwrapped: children are preserved, the wrapper is discarded. */

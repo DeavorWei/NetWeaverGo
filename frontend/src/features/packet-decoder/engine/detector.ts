@@ -17,6 +17,7 @@ const KNOWN_ETHERTYPES: ReadonlySet<number> = new Set([
   0x8808, 0x8809, 0x88cc, 0x88f5, 0x88f6, 0x88f7, 0x8902, 0x88e3,
   0x88e5, 0x88e7, 0x888e, 0x22f3, 0x22f4, 0x6558, 0x8906, 0x8914,
   0x8915, 0x9000, 0xab37, 0x809b, 0x8137,
+  0x88fa, // RRPP over Ethernet (Huawei/H3C Rapid Ring Protection Protocol)
 ]);
 
 const VLAN_ETHERTYPES: ReadonlySet<number> = new Set([0x8100, 0x88a8, 0x9100, 0x9200, 0x9300]);
@@ -59,6 +60,39 @@ const RADIUS_CODES: ReadonlySet<number> = new Set([
 const ISIS_PDU_TYPES: ReadonlySet<number> = new Set([
   15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
 ]);
+
+/** CFM (802.1ag / Y.1731) opcodes accepted by the raw OAM probe. */
+const CFM_OPCODES: ReadonlySet<number> = new Set([
+  1, 2, 3, 4, 5, 33, 35, 37, 39, 40, 41, 42, 43, 45, 46, 47, 51, 52, 54, 55,
+]);
+
+/**
+ * Fixed PDU body length (bytes after the 4-byte CFM common header) for the
+ * opcodes whose layout is pinned by 802.1ag / Y.1731. The First TLV Offset
+ * must equal this value. Other opcodes only require an in-bounds offset plus
+ * a structurally valid TLV chain.
+ */
+const CFM_FIXED_BODY_LEN: Readonly<Record<number, number>> = {
+  1: 70, // CCM: Seq(4) + MEP ID(2) + MAID(48) + Y.1731 counters(16)
+  2: 4, // LBR: Transaction ID
+  3: 4, // LBM: Transaction ID
+  4: 6, // LTR: Transaction ID + TTL + Relay Action
+  5: 17, // LTM: Transaction ID + TTL + Original MAC + Target MAC
+  33: 0, // AIS: no fixed body
+  35: 0, // LCK: no fixed body
+  37: 4, // TST: Sequence Number
+  45: 16, // 1DM: TxTimeStampf + reserved
+  46: 32, // DMR: four timestamps + reserved
+  47: 32, // DMM: TxTimeStampf + reserved
+};
+
+/** SCTP chunk types that may legitimately appear in a raw SCTP packet. */
+const SCTP_CHUNK_TYPES: ReadonlySet<number> = new Set([
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 64, 128, 192, 193,
+]);
+
+/** IPv6 Next Header values a standalone SRH may carry (59 = No Next Header). */
+const SRH_NEXT_HEADERS: ReadonlySet<number> = new Set([0x3b, 0x2b, 0x29, 0x3a, 0x04, 0x06, 0x11, 0x3c, 0x00]);
 
 function u8(b: Uint8Array, o: number): number {
   return b[o] ?? 0;
@@ -118,6 +152,66 @@ function asciiHead(b: Uint8Array): string {
     out += ch >= 0x20 && ch <= 0x7e ? String.fromCharCode(ch) : '.';
   }
   return out;
+}
+
+/**
+ * True when bytes 0.. are a structurally valid raw IPv4/IPv6 packet that
+ * would produce a raw-L3 detection candidate. Used to stop bare L4 probes
+ * (and the raw RPR probe) from overriding an already-validated L3 packet.
+ */
+function hasValidatedRawIp(b: Uint8Array): boolean {
+  if (b.length >= 20 && isValidRawIPv4At(b, 0)) {
+    const ihl = u8(b, 0) & 0x0f;
+    if (checksumRange(b, 0, ihl * 4) === 0xffff || VALID_IP_PROTOS.has(u8(b, 9))) return true;
+  }
+  if (b.length >= 40 && u8(b, 0) >> 4 === 6) {
+    const payloadLen = u16(b, 4);
+    if (payloadLen + 40 === b.length) return true;
+    if (VALID_IPV6_NEXT_HEADERS.has(u8(b, 6)) && payloadLen + 40 <= b.length + 4) return true;
+  }
+  return false;
+}
+
+/**
+ * True when the buffer is a structurally validated Ethernet II / 802.3 frame
+ * (known EtherType with a validated inner IPv4/IPv6/ARP header, a known
+ * non-IP EtherType, or a matching 802.3 length field). Weak "suspicious
+ * EtherType" frames (0.85) deliberately do NOT count: a bare SCTP/TCP/UDP
+ * probe may still win there when its own structure is genuinely valid.
+ */
+function hasValidatedEthernet(b: Uint8Array): boolean {
+  if (b.length < 14) return false;
+  let offset = 12;
+  let etherType = u16(b, 12);
+  let vlanCount = 0;
+  while (VLAN_ETHERTYPES.has(etherType) && offset + 4 <= b.length && vlanCount < 8) {
+    vlanCount++;
+    offset += 4;
+    etherType = u16(b, offset);
+  }
+  const inner = offset + 2;
+  if (KNOWN_ETHERTYPES.has(etherType)) {
+    if (etherType === 0x0800) return isValidRawIPv4At(b, inner);
+    if (etherType === 0x86dd) return inner + 40 <= b.length && u8(b, inner) >> 4 === 6;
+    if (etherType === 0x0806 || etherType === 0x8035) return inner + 8 <= b.length && u16(b, inner) === 1;
+    return true;
+  }
+  if (etherType <= 1500 && etherType >= 32) return inner + etherType <= b.length + 4;
+  return false;
+}
+
+/**
+ * True when a validated L2/L3 frame is present; bare L4 heuristics must never
+ * outrank it. A weak Ethernet guess (0.85) or the 0.4 fallback is not enough.
+ */
+function hasValidatedLowerLayer(b: Uint8Array): boolean {
+  if (hasValidatedEthernet(b) || hasValidatedRawIp(b)) return true;
+  // Raw ARP (htype 1, ptype IPv4, hlen 6, plen 4, opcode 1..4).
+  if (b.length >= 28 && u16(b, 0) === 1 && u16(b, 2) === 0x0800 && b[4] === 6 && b[5] === 4) {
+    const opcode = u16(b, 6);
+    if (opcode >= 1 && opcode <= 4) return true;
+  }
+  return false;
 }
 
 class CandidateList {
@@ -235,7 +329,12 @@ function checkCiscoHdlcAndPpp(b: Uint8Array, c: CandidateList): void {
   }
   if (b.length >= 4) {
     const proto = u16(b, 0);
-    if (KNOWN_PPP_PROTOS.has(proto) && proto !== 0x0021 && proto !== 0x0057) {
+    // Bare PPP is a weak heuristic (only the first two octets are checked), so
+    // never let it hijack an Ethernet frame whose EtherType at bytes 12-13 is
+    // a known value (e.g. a RARP frame whose dst MAC happens to start 0x8057).
+    const etherTypeAt12 = b.length >= 14 ? u16(b, 12) : 0;
+    const ethernetHint = KNOWN_ETHERTYPES.has(etherTypeAt12) || VLAN_ETHERTYPES.has(etherTypeAt12);
+    if (KNOWN_PPP_PROTOS.has(proto) && proto !== 0x0021 && proto !== 0x0057 && !ethernetHint) {
       c.add(1, 'ppp', 0.92, `Detected bare PPP control frame (Protocol ${toHexWord(proto)})`);
     }
   }
@@ -245,7 +344,19 @@ function checkFrameRelay(b: Uint8Array, c: CandidateList): void {
   if (b.length < 4) return;
   if ((u8(b, 0) & 0x01) !== 0 || (u8(b, 1) & 0x01) !== 1) return;
   if (u8(b, 2) === 0x03 && FR_NLPIDS.has(u8(b, 3))) {
-    c.add(1, 'fr', 0.92, `Detected Frame Relay Q.922 frame (NLPID ${toHexWord(u8(b, 3), 2)})`);
+    const nlpid = u8(b, 3);
+    // A Q.922 address + UI(0x03) + NLPID header followed by a validated IP
+    // packet is a strong L2 signature: score it above the loose raw MPLS
+    // heuristic (0.94), which reads the same 4 octets (18 41 03 cc) as a
+    // label stack with S=1 and TTL=0xcc followed by an inner IPv4 header.
+    const innerIpValid =
+      (nlpid === 0xcc && isValidRawIPv4At(b, 4)) || (nlpid === 0x8e && isValidRawIPv6At(b, 4));
+    c.add(
+      1,
+      'fr',
+      innerIpValid ? 0.95 : 0.92,
+      `Detected Frame Relay Q.922 frame (NLPID ${toHexWord(nlpid, 2)}${innerIpValid ? ', inner IP validated' : ''})`,
+    );
   } else if (u16(b, 2) === 0x0800 || u16(b, 2) === 0x86dd) {
     // Cisco encapsulation; ARP/GRE collisions are outranked by higher scores.
     c.add(1, 'fr', 0.88, 'Detected Frame Relay Cisco encapsulation');
@@ -253,8 +364,37 @@ function checkFrameRelay(b: Uint8Array, c: CandidateList): void {
 }
 
 // =====================================================================
-// Priority 2 - validated raw L3
+// Priority 2 - validated raw L3 (plus structural RPR data frames, scored
+// here so a real raw IPv4/IPv6 packet always wins a confidence tie)
 // =====================================================================
+
+/**
+ * Raw RPR (IEEE 802.17) data frame: TTL(1) + Base Control(1, FT=3) +
+ * DMAC(6) + SMAC(6) + TTL Base(1) + Extended Control(1) + HEC(2) +
+ * Protocol Type(2) + service data unit. Only data frames with a validated
+ * inner payload are accepted. This keeps the probe clear of the weak
+ * CFM/fallback heuristics that used to hijack raw RPR frames (e.g. the raw
+ * sample 20 01 ... used to be read as a CFM CCM header with opcode 1).
+ */
+function checkRawRpr(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 22) return;
+  if (hasValidatedRawIp(b)) return; // never steal a genuine raw IPv4/IPv6 packet
+  const frameType = (u8(b, 1) >> 4) & 0x03;
+  if (frameType !== 3) return; // data frames only (0=Idle, 1=Control, 2=Fairness)
+  if (u8(b, 0) === 0) return; // TTL 0 means the frame is already expired
+  const proto = u16(b, 18);
+  const inner = 20;
+  if (proto === 0x0800) {
+    if (!isValidRawIPv4At(b, inner)) return;
+    c.add(2, 'rpr', 0.94, 'Detected Raw RPR data frame (Base Control FT=3, Protocol Type 0x0800, inner IPv4 validated)');
+  } else if (proto === 0x86dd) {
+    if (!(inner + 40 <= b.length && u8(b, inner) >> 4 === 6)) return;
+    c.add(2, 'rpr', 0.94, 'Detected Raw RPR data frame (Base Control FT=3, Protocol Type 0x86dd, inner IPv6 validated)');
+  } else if (proto === 0x0806 || proto === 0x8035) {
+    if (!(inner + 8 <= b.length && u16(b, inner) === 1)) return;
+    c.add(2, 'rpr', 0.93, 'Detected Raw RPR data frame (Base Control FT=3, inner ARP validated)');
+  }
+}
 
 function checkRawIPv4(b: Uint8Array, c: CandidateList): void {
   if (b.length < 20) return;
@@ -316,8 +456,25 @@ function checkRawMpls(b: Uint8Array, c: CandidateList): void {
     labelCount++;
     if ((u8(b, offset + 2) & 0x01) === 1) {
       const inner = offset + 4;
-      if (isValidRawIPv4At(b, inner) || isValidRawIPv6At(b, inner)) {
-        c.add(2, 'mpls', 0.94, `Detected Raw MPLS label stack (${labelCount} label(s), inner IP validated)`);
+      const restLen = b.length - inner;
+      // The inner header must account for the remaining bytes: either the
+      // declared IP length is exact, or (when the header checksum closes) it
+      // fits without swallowing a large unrelated tail. Without this, any
+      // 4-octet prefix that happens to set S=1 + a non-zero TTL + a valid-
+      // looking IP header was accepted (e.g. NetStream exports).
+      if (isValidRawIPv4At(b, inner)) {
+        const ihl = u8(b, inner) & 0x0f;
+        const totalLen = u16(b, inner + 2);
+        const lenExact = totalLen === restLen;
+        const checksumOk = ihl >= 5 && checksumRange(b, inner, inner + ihl * 4) === 0xffff;
+        if (lenExact || (checksumOk && totalLen <= restLen)) {
+          c.add(2, 'mpls', 0.94, `Detected Raw MPLS label stack (${labelCount} label(s), inner IPv4 validated)`);
+        }
+      } else if (isValidRawIPv6At(b, inner)) {
+        const ipv6Total = u16(b, inner + 4) + 40;
+        if (ipv6Total === restLen || (ipv6Total < restLen && restLen - ipv6Total <= 4)) {
+          c.add(2, 'mpls', 0.94, `Detected Raw MPLS label stack (${labelCount} label(s), inner IPv6 validated)`);
+        }
       }
       return;
     }
@@ -333,6 +490,96 @@ function checkRawIsis(b: Uint8Array, c: CandidateList): void {
   if (u8(b, 2) !== 1 || u8(b, 5) !== 1) return; // version / version2
   if (!ISIS_PDU_TYPES.has(pduType)) return;
   c.add(2, 'isis', 0.92, `Detected Raw IS-IS PDU (Type ${pduType})`);
+}
+
+/**
+ * Standalone SRv6 Segment Routing Header (RFC 8754): Next Header at byte 0,
+ * Hdr Ext Len at byte 1 (8-octet units, excluding the first 8 octets),
+ * Routing Type = 4 at byte 2, Segments Left <= Last Entry, and Last Entry + 1
+ * segments fitting in the declared SRH length. The raw sample starts with
+ * 3B 04 04 (Next Header 59 / Hdr Ext Len 4 / Routing Type 4).
+ */
+function checkRawSrv6Srh(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 24) return;
+  if (!SRH_NEXT_HEADERS.has(u8(b, 0))) return;
+  const hdrExtLen = u8(b, 1);
+  if (u8(b, 2) !== 4) return; // Routing Type 4 = Segment Routing Header
+  const segmentsLeft = u8(b, 3);
+  const lastEntry = u8(b, 4);
+  if (hdrExtLen < 2 || hdrExtLen > 8) return;
+  const totalLen = (hdrExtLen + 1) * 8;
+  if (totalLen > b.length) return;
+  if (segmentsLeft > lastEntry) return;
+  if (lastEntry + 1 > (totalLen - 8) / 16) return;
+  c.add(2, 'srv6', 0.95, `Detected Raw SRv6 SRH (Routing Type 4, ${lastEntry + 1} segment(s), ${totalLen} bytes)`);
+}
+
+/**
+ * Bare RFC 8296 BIER header: Nibble 0101 at byte 4, Version 0, BSL 1..3
+ * (64/128/256-bit BitString), a valid Next Protocol (1..6), zero reserved
+ * bits and a BitString that fits. A non-empty payload must validate as the
+ * announced IPv4/IPv6 payload; the raw 20-byte sample is the fixed header +
+ * 64-bit BitString only.
+ */
+function checkRawBier(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 20) return;
+  if ((u8(b, 4) >> 4) !== 5) return; // Nibble 0101 = BIER
+  if ((u8(b, 4) & 0x0f) !== 0) return; // Version must be 0
+  const bsl = (u8(b, 5) >> 4) & 0x0f;
+  if (bsl < 1 || bsl > 3) return; // 64 / 128 / 256-bit BitString
+  const bitStringLen = 4 << bsl;
+  const headerLen = 12 + bitStringLen;
+  if (b.length < headerLen) return;
+  const word3 = u32(b, 8);
+  if (((word3 >>> 28) & 0x03) !== 0) return; // reserved bits must be zero
+  const proto = (word3 >>> 16) & 0x3f;
+  if (proto < 1 || proto > 6) return;
+  const payloadLen = b.length - headerLen;
+  let payloadOk = payloadLen === 0;
+  if (!payloadOk) {
+    if (proto === 4) payloadOk = isValidRawIPv4At(b, headerLen);
+    else if (proto === 6) payloadOk = headerLen + 40 <= b.length && u8(b, headerLen) >> 4 === 6;
+  }
+  if (!payloadOk) return;
+  c.add(2, 'bierv6', 0.92, `Detected Raw BIER header (RFC 8296, BSL ${bitStringLen * 8}-bit, Next Protocol ${proto}, BFIR-ID ${word3 & 0xffff})`);
+}
+
+/**
+ * Bare SPFC (Subscriber Priority-based Flow Control) message: ICMPv6-style
+ * header with Type 170 (0xAA), Code 0 and the fixed 32-byte layout (Flag,
+ * Priority, Reserved, 8 Pausetimes, Subscriber/Slice ID, Delaysum).
+ */
+function checkRawSpfc(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 32) return;
+  if (u8(b, 0) !== 170 || u8(b, 1) !== 0) return;
+  // Flag 0 = Slice ID format (the only defined value); Reserved must be zero.
+  // These fixed fields keep short random buffers that merely start AA 00 ...
+  // (e.g. an SCTP packet with source port 0xAA00) from being read as SPFC.
+  if (u8(b, 4) !== 0 || u16(b, 6) !== 0) return;
+  c.add(2, 'spfc', 0.94, `Detected Raw SPFC flow-control message (Type 170, Priority ${toHexWord(u8(b, 5), 2)})`);
+}
+
+/**
+ * Raw MPLS IFIT telemetry packet: FII indication label 12 (S=1, TTL > 0),
+ * then a Flow Instruction Header (FIH) and, when the Header Type Indication
+ * is 2, a Flow Instruction Extension Header (FIEH), followed by the inner
+ * IPv4/IPv6 payload. Without this probe a raw IFIT header (00 00 c1 40 ...)
+ * is misread as an ICMPv4 Echo Reply by the 00 00 ... heuristics.
+ */
+function checkRawIfit(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 28) return;
+  if (u32(b, 0) >>> 12 !== 12) return; // FII label 12
+  if ((u8(b, 2) & 0x01) !== 1) return; // S bit (bottom of stack)
+  if (u8(b, 3) === 0) return; // TTL
+  if (isValidRawIPv4At(b, 4) || isValidRawIPv6At(b, 4)) return; // plain MPLS label 12, not IFIT
+  const headerTypeInd = (u32(b, 4) >>> 4) & 0x0f;
+  if (headerTypeInd > 2) return; // only FIH / FIH+FIEH layouts are validated here
+  const inner = headerTypeInd === 2 ? 12 : 8;
+  if (isValidRawIPv4At(b, inner)) {
+    c.add(2, 'ifit', 0.94, `Detected Raw MPLS IFIT telemetry packet (FII label 12, FIH${headerTypeInd === 2 ? ' + FIEH' : ''}, inner IPv4 validated)`);
+  } else if (isValidRawIPv6At(b, inner)) {
+    c.add(2, 'ifit', 0.94, `Detected Raw MPLS IFIT telemetry packet (FII label 12, FIH${headerTypeInd === 2 ? ' + FIEH' : ''}, inner IPv6 validated)`);
+  }
 }
 
 // =====================================================================
@@ -368,8 +615,25 @@ function checkBgp(b: Uint8Array, c: CandidateList): void {
 function checkDhcpv4(b: Uint8Array, c: CandidateList): void {
   if (b.length < 240) return;
   if ((u8(b, 0) !== 1 && u8(b, 0) !== 2) || u8(b, 1) !== 1 || u8(b, 2) !== 6) return;
-  if (u32(b, 236) !== 0x63825363) return; // magic cookie at fixed offset
-  c.add(3, 'dhcp', 0.97, `Detected DHCP/BOOTP packet (op ${u8(b, 0) === 1 ? 'REQUEST' : 'REPLY'}, magic cookie valid)`);
+  if (u32(b, 236) === 0x63825363) {
+    // magic cookie at the fixed offset
+    c.add(3, 'dhcp', 0.97, `Detected DHCP/BOOTP packet (op ${u8(b, 0) === 1 ? 'REQUEST' : 'REPLY'}, magic cookie valid)`);
+    return;
+  }
+  // Plain BOOTP (RFC 951) without the DHCP magic cookie: fixed 236-byte
+  // header + 64-byte vendor area, which is empty in a classic BOOTP request.
+  if (b.length >= 300 && u8(b, 3) <= 16) {
+    let vendorEmpty = true;
+    for (let i = 236; i < 300; i++) {
+      if (u8(b, i) !== 0) {
+        vendorEmpty = false;
+        break;
+      }
+    }
+    if (vendorEmpty) {
+      c.add(3, 'dhcp', 0.93, `Detected BOOTP packet (op ${u8(b, 0) === 1 ? 'REQUEST' : 'REPLY'}, no magic cookie, empty vendor area)`);
+    }
+  }
 }
 
 function walkDhcpv6Options(b: Uint8Array, from: number): number {
@@ -618,13 +882,47 @@ function checkLacpAndLldp(b: Uint8Array, c: CandidateList): void {
   }
 }
 
+/**
+ * Walk a CFM TLV chain (Type 1B; End TLV = lone 0x00; otherwise Length 2B +
+ * value). Every CFM PDU must terminate with an End TLV; trailing zero bytes
+ * after it are Ethernet minimum-frame padding and are accepted.
+ */
+function validCfmTlvChain(b: Uint8Array, from: number): boolean {
+  if (from > b.length) return false;
+  let pos = from;
+  while (pos < b.length) {
+    const tlvType = u8(b, pos);
+    if (tlvType === 0) {
+      for (let i = pos + 1; i < b.length; i++) {
+        if (u8(b, i) !== 0) return false;
+      }
+      return true;
+    }
+    if (pos + 3 > b.length) return false;
+    const tlvLen = u16(b, pos + 1);
+    if (pos + 3 + tlvLen > b.length) return false;
+    pos += 3 + tlvLen;
+  }
+  return false;
+}
+
 function checkEthernetOam(b: Uint8Array, c: CandidateList): void {
   if (b.length >= 8) {
     const mdLevel = u8(b, 0) >> 5;
     const version = u8(b, 0) & 0x1f;
     const opcode = u8(b, 1);
-    const validCfmOpcodes = new Set([1, 2, 3, 4, 5, 33, 35, 37, 39, 40, 41, 42, 43, 45, 46, 47, 51, 52, 54, 55]);
-    if (version === 0 && validCfmOpcodes.has(opcode) && u8(b, 3) >= 4 && u8(b, 3) <= b.length) {
+    const firstTlvOffset = u8(b, 3);
+    let cfmValid = false;
+    if (version === 0 && CFM_OPCODES.has(opcode)) {
+      const fixedBody = CFM_FIXED_BODY_LEN[opcode];
+      if (fixedBody !== undefined) {
+        cfmValid = firstTlvOffset === fixedBody && b.length >= 4 + fixedBody;
+      } else {
+        cfmValid = firstTlvOffset >= 4 && b.length >= 4 + firstTlvOffset;
+      }
+      if (cfmValid) cfmValid = validCfmTlvChain(b, 4 + firstTlvOffset);
+    }
+    if (cfmValid) {
       c.add(3, 'cfm', 0.93, `Detected CFM OAM PDU (MD Level ${mdLevel}, Opcode ${opcode})`);
     }
   }
@@ -768,19 +1066,94 @@ function checkRawTcp(b: Uint8Array, c: CandidateList): void {
   if ((reserved & 0x0e) !== 0) return;
   if (flags === 0 || (!VALID_TCP_FLAGS.has(flags) && flags > 0x3f)) return;
   if (srcPort === 0 && dstPort === 0) return;
+  // Bytes 12-13 of a bare TCP segment are Data Offset/Reserved/Flags. When
+  // they read as a known EtherType (e.g. 0x8035 = dataOffset 8 + flags
+  // 0x35, 0x0806 = dataOffset 8 + flags 0x06) the buffer is an Ethernet
+  // frame whose inner payload failed validation, not a TCP segment.
+  if (KNOWN_ETHERTYPES.has(u16(b, 12)) || VLAN_ETHERTYPES.has(u16(b, 12))) return;
   c.add(4, 'tcp', 0.94, `Detected Raw TCP segment (${srcPort} -> ${dstPort}, Flags ${toHexWord(flags, 2)})`);
 }
 
+/** Per-chunk-type length rules for SCTP (RFC 4960 / RFC 8260). */
+function sctpChunkLengthOk(b: Uint8Array, off: number, type: number, len: number): boolean {
+  switch (type) {
+    case 0: // DATA: 12-byte fixed body
+      return len >= 16;
+    case 1: // INIT
+    case 2: // INIT_ACK: 16-byte fixed body
+      return len >= 20;
+    case 3: { // SACK: 12-byte fixed body + 4 bytes per gap block / duplicate TSN
+      if (len < 16 || off + 16 > b.length) return false;
+      const gapBlocks = u16(b, off + 12);
+      const dupTsns = u16(b, off + 14);
+      return len === 16 + 4 * (gapBlocks + dupTsns);
+    }
+    case 4: // HEARTBEAT
+    case 5: // HEARTBEAT_ACK: at least one heartbeat-info TLV (4-byte header)
+      return len >= 8;
+    case 6: // ABORT
+    case 9: // ERROR
+      return len >= 4;
+    case 7: // SHUTDOWN: cumulative TSN ack
+      return len === 8;
+    case 8: // SHUTDOWN_ACK
+    case 11: // COOKIE_ACK
+    case 12: // ECNE
+    case 13: // CWR
+    case 14: // SHUTDOWN_COMPLETE
+      return len === 4;
+    case 10: // COOKIE_ECHO
+      return len >= 4;
+    case 15: // AUTH: shared key id + HMAC id + HMAC
+      return len >= 8;
+    case 64: // IDATA (RFC 8260)
+      return len >= 16;
+    case 128: // ASCONF_ACK
+    case 192: // FORWARD_TSN
+    case 193: // ASCONF
+      return len >= 8;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Bare SCTP packet: 12-byte common header followed by a chain of chunks that
+ * tiles the buffer exactly. Every chunk must have a known type, a type-valid
+ * length and 4-byte padding; the chain must end exactly on the buffer end.
+ * This rejects Ethernet frames whose EtherType at offset 12 merely looks like
+ * a chunk header (e.g. 08 00 00 44 ... for 0x0800 + an IPv4 header).
+ */
 function checkRawSctp(b: Uint8Array, c: CandidateList): void {
   if (b.length < 16) return;
   const srcPort = u16(b, 0);
   const dstPort = u16(b, 2);
-  const chunkType = u8(b, 12);
-  const chunkLen = u16(b, 14);
-  if (srcPort === 0 && dstPort === 0) return;
-  if (chunkType > 15) return;
-  if (chunkLen < 4 || chunkLen > b.length) return;
-  c.add(4, 'sctp', 0.93, `Detected Raw SCTP packet (${srcPort} -> ${dstPort}, ChunkType ${chunkType})`);
+  if (srcPort === 0 || dstPort === 0) return;
+  let off = 12;
+  let chunks = 0;
+  let firstChunkType = -1;
+  while (off < b.length) {
+    if (off + 4 > b.length) return;
+    const chunkType = u8(b, off);
+    const chunkLen = u16(b, off + 2);
+    if (!SCTP_CHUNK_TYPES.has(chunkType)) return;
+    if (chunkLen < 4 || off + chunkLen > b.length) return;
+    if (!sctpChunkLengthOk(b, off, chunkType, chunkLen)) return;
+    if (firstChunkType < 0) firstChunkType = chunkType;
+    chunks++;
+    if (chunks > 64) return;
+    // The last chunk may omit trailing padding; otherwise advance to the next
+    // 4-byte aligned chunk boundary.
+    if (off + chunkLen === b.length) {
+      off = b.length;
+      break;
+    }
+    const next = off + ((chunkLen + 3) & ~3);
+    if (next > b.length) return;
+    off = next;
+  }
+  if (chunks === 0 || off !== b.length) return;
+  c.add(4, 'sctp', 0.93, `Detected Raw SCTP packet (${srcPort} -> ${dstPort}, ${chunks} chunk(s), first ChunkType ${firstChunkType})`);
 }
 
 function checkRawUdp(b: Uint8Array, c: CandidateList): void {
@@ -788,6 +1161,9 @@ function checkRawUdp(b: Uint8Array, c: CandidateList): void {
   const udpLen = u16(b, 4);
   if (udpLen < 8 || udpLen !== b.length) return;
   if (u16(b, 0) === 0 && u16(b, 2) === 0) return;
+  // Payload bytes 12-13 matching a known EtherType mark an Ethernet frame
+  // with an unvalidated inner payload rather than a bare UDP datagram.
+  if (b.length >= 14 && (KNOWN_ETHERTYPES.has(u16(b, 12)) || VLAN_ETHERTYPES.has(u16(b, 12)))) return;
   c.add(4, 'udp', 0.9, `Detected Raw UDP datagram (exact length ${udpLen})`);
 }
 
@@ -812,12 +1188,17 @@ export function detectInitialProtocol(bytes: Uint8Array): DetectionResult {
   checkFrameRelay(bytes, candidates);
 
   // Priority 2: validated raw L3
+  checkRawRpr(bytes, candidates);
   checkRawIPv4(bytes, candidates);
   checkRawIPv6(bytes, candidates);
   checkRawArp(bytes, candidates);
   checkRawGre(bytes, candidates);
   checkRawMpls(bytes, candidates);
   checkRawIsis(bytes, candidates);
+  checkRawSrv6Srh(bytes, candidates);
+  checkRawBier(bytes, candidates);
+  checkRawSpfc(bytes, candidates);
+  checkRawIfit(bytes, candidates);
 
   // Priority 3: bare application / routing / control protocols
   checkTextProtocols(bytes, candidates);
@@ -846,9 +1227,13 @@ export function detectInitialProtocol(bytes: Uint8Array): DetectionResult {
   checkAtm(bytes, candidates);
 
   // Priority 4: bare L4
-  checkRawTcp(bytes, candidates);
-  checkRawSctp(bytes, candidates);
-  checkRawUdp(bytes, candidates);
+  // Never let heuristic bare-L4 probes outrank an already validated
+  // Ethernet / raw IP / ARP frame.
+  if (!hasValidatedLowerLayer(bytes)) {
+    checkRawTcp(bytes, candidates);
+    checkRawSctp(bytes, candidates);
+    checkRawUdp(bytes, candidates);
+  }
 
   // Priority 5: fallback (low confidence so any validated hypothesis wins)
   if (bytes.length >= 14) {
