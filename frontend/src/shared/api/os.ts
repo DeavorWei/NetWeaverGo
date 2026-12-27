@@ -20,3 +20,7 @@ export function selectDirectory(title: string): Promise<string> {
 export function saveFile(title: string, defaultFilename: string): Promise<string> {
   return invoke(() => OSBridge.SaveFile(title, defaultFilename))
 }
+
+export function openExternalURL(url: string): Promise<void> {
+  return invoke(() => OSBridge.OpenURL(url))
+}

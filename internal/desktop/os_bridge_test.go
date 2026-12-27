@@ -219,3 +219,78 @@ func TestBuildExplorerSelectCmdLine(t *testing.T) {
 		t.Fatal("expected error for path containing quote character")
 	}
 }
+
+func TestOSBridgeOpenURLAllowsHTTPAndHTTPS(t *testing.T) {
+	var opened []string
+	bridge := &OSBridge{
+		openURLFn: func(rawURL string) error {
+			opened = append(opened, rawURL)
+			return nil
+		},
+	}
+	valid := map[string]string{
+		"https://www.huawei.com":       "https://www.huawei.com",
+		"http://example.com/a?b=1":     "http://example.com/a?b=1",
+		"  https://Example.com/Path  ": "https://Example.com/Path",
+		"HTTP://EXAMPLE.COM":           "http://EXAMPLE.COM",
+	}
+	for raw := range valid {
+		if err := bridge.OpenURL(raw); err != nil {
+			t.Errorf("OpenURL(%q) unexpected error: %v", raw, err)
+			continue
+		}
+	}
+	if len(opened) != len(valid) {
+		t.Fatalf("expected %d opens, got %d", len(valid), len(opened))
+	}
+	seen := map[string]bool{}
+	for _, u := range opened {
+		seen[u] = true
+	}
+	for _, want := range valid {
+		if !seen[want] {
+			t.Errorf("expected normalized URL %q to be opened, opened=%v", want, opened)
+		}
+	}
+}
+
+func TestOSBridgeOpenURLRejectsUnsafeInputs(t *testing.T) {
+	called := false
+	bridge := &OSBridge{
+		openURLFn: func(rawURL string) error {
+			called = true
+			return nil
+		},
+	}
+	invalid := []string{
+		"",
+		"   ",
+		"javascript:alert(1)",
+		"JAVASCRIPT:alert(1)",
+		"file:///C:/Windows/System32/config",
+		"ftp://example.com/file",
+		"data:text/html,<script>alert(1)</script>",
+		"vbscript:msgbox",
+		"https://",
+		"http:",
+		"https://example.com\u0000evil",
+		"https://example.com\r\nHeader: injected",
+		"https://example.com\tevil",
+	}
+	for _, raw := range invalid {
+		if err := bridge.OpenURL(raw); err == nil {
+			t.Errorf("OpenURL(%q): expected error, got nil", raw)
+		}
+	}
+	if called {
+		t.Fatal("platform opener must not be called for rejected URLs")
+	}
+}
+
+func TestOSBridgeOpenURLWithoutAppReturnsError(t *testing.T) {
+	// openURLFn 未注入且 application.Get() 为 nil（测试环境）时必须报错而不是 panic。
+	bridge := &OSBridge{}
+	if err := bridge.OpenURL("https://example.com"); err == nil {
+		t.Fatal("expected error when desktop application is not initialized")
+	}
+}

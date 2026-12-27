@@ -164,6 +164,7 @@ func runGUI(dbs *bootstrap.Databases) error {
 	riskCommandService := ui.NewRiskCommandService(dbs.Main) // 高危命令管理服务
 	alarmService := ui.NewAlarmService(dbs.Main)             // 告警规则与归并服务
 	opticalService := ui.NewOpticalService(dbs.Main)         // 弱光检测与阈值分析服务
+	packetDecoderService := ui.NewPacketDecoderService()     // 报文解码器：内置协议文档 + 抓包导入服务
 	smartPingService := ui.NewSmartPingService()             // 智能 Ping 诊断分析服务
 	// 创建统一任务执行UI服务（Wails暴露层）
 	taskExecutionUIService := ui.NewTaskExecutionUIService(taskExecutionService)
@@ -228,6 +229,7 @@ func runGUI(dbs *bootstrap.Databases) error {
 			application.NewService(snmpQueryService),         // SNMP 即时查询服务
 			application.NewService(hardwareInventoryService), // 硬件清单与批次预警服务（P3）
 			application.NewService(inspectionService),        // 设备巡检管理与报告服务（P4）
+			application.NewService(packetDecoderService),     // 报文解码器：协议文档与抓包导入服务
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assetsFS),

@@ -3,6 +3,7 @@ package desktop
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,6 +59,7 @@ var forbiddenExecutableExts = map[string]struct{}{
 type OSBridge struct {
 	openLocationFn func(abs string, isDir bool) error
 	openDefaultFn  func(abs string) error
+	openURLFn      func(rawURL string) error
 }
 
 func NewOSBridge() *OSBridge {
@@ -180,6 +182,49 @@ func (b *OSBridge) OpenFileWithDefaultApp(path string) error {
 		fn = openDefaultPlatform
 	}
 	return fn(abs)
+}
+
+// OpenURL 使用系统默认浏览器打开外部 URL。
+// 仅允许 http/https 且带非空 host 的链接，拒绝 javascript:、file://、
+// 空链接与含控制字符的输入，防止注入与任意协议唤起。
+func (b *OSBridge) OpenURL(rawURL string) error {
+	cleaned, err := validateOpenURL(rawURL)
+	if err != nil {
+		return err
+	}
+	if fn := b.openURLFn; fn != nil {
+		return fn(cleaned)
+	}
+	app := application.Get()
+	if app == nil || app.Browser == nil {
+		return errors.New("desktop application is not initialized")
+	}
+	return app.Browser.OpenURL(cleaned)
+}
+
+// validateOpenURL 校验并规范化外部 URL；返回规范化后的 http/https URL。
+func validateOpenURL(rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", errors.New("URL 为空")
+	}
+	if strings.ContainsFunc(trimmed, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) {
+		return "", errors.New("URL 包含非法控制字符")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("URL 解析失败: %w", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("不支持的 URL 协议: %q", parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return "", errors.New("URL 缺少主机名")
+	}
+	return parsed.String(), nil
 }
 
 func startCommand(name string, args ...string) error {
