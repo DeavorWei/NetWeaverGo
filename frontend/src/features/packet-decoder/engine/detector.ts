@@ -1,0 +1,859 @@
+/**
+ * Core Packet Decoder Engine - L2-first scored & validated detector.
+ *
+ * Detection is scored (never first-match-wins): every hypothesis is
+ * validated structurally and the best confidence wins. L2 frames always
+ * outrank bare high-layer heuristics, so colliding MAC OUIs
+ * (00:05 Cisco, 1c:00 Huawei, 80:02 CFM, ...) can never hijack a valid
+ * Ethernet frame, and a valid 53-byte IPv4 packet is never mistaken for
+ * an ATM cell. No sample-byte hardcoding and no unregistered targets.
+ */
+
+import type { DetectionCandidate, DetectionResult } from './types';
+
+// Standard EtherTypes (validated L2 inner payload detection).
+const KNOWN_ETHERTYPES: ReadonlySet<number> = new Set([
+  0x0800, 0x0806, 0x8035, 0x86dd, 0x8847, 0x8848, 0x8863, 0x8864,
+  0x8808, 0x8809, 0x88cc, 0x88f5, 0x88f6, 0x88f7, 0x8902, 0x88e3,
+  0x88e5, 0x88e7, 0x888e, 0x22f3, 0x22f4, 0x6558, 0x8906, 0x8914,
+  0x8915, 0x9000, 0xab37, 0x809b, 0x8137,
+]);
+
+const VLAN_ETHERTYPES: ReadonlySet<number> = new Set([0x8100, 0x88a8, 0x9100, 0x9200, 0x9300]);
+
+const KNOWN_PPP_PROTOS: ReadonlySet<number> = new Set([
+  0x0021, 0x0057, 0xc021, 0x8021, 0x8057, 0xc023, 0xc025, 0xc223, 0x0281, 0x8035,
+]);
+
+const FR_NLPIDS: ReadonlySet<number> = new Set([0x08, 0x09, 0x80, 0x81, 0x82, 0x83, 0x8e, 0xcc, 0xcf]);
+
+const GRE_PROTOS: ReadonlySet<number> = new Set([
+  0x0800, 0x86dd, 0x8847, 0x8848, 0x6558, 0x880b, 0x88be, 0x22eb, 0x22f3, 0x8100,
+]);
+
+const KNOWN_SAPS: ReadonlySet<number> = new Set([
+  0x04, 0x06, 0x08, 0x0c, 0x20, 0x42, 0x7e, 0x80, 0xbc, 0xe0, 0xf0, 0xfe,
+]);
+
+const DHCPV6_OPTION_CODES: ReadonlySet<number> = new Set([
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+  21, 22, 23, 24, 25, 26, 27, 28, 31, 32, 37, 38, 39,
+]);
+
+const VALID_IP_PROTOS: ReadonlySet<number> = new Set([
+  0, 1, 2, 4, 6, 17, 41, 46, 47, 50, 51, 58, 88, 89, 103, 112, 115, 132, 136,
+]);
+
+const VALID_IPV6_NEXT_HEADERS: ReadonlySet<number> = new Set([
+  0, 4, 6, 17, 41, 43, 44, 46, 50, 51, 58, 59, 60, 89, 103, 112, 115, 132, 135,
+]);
+
+const VALID_TCP_FLAGS: ReadonlySet<number> = new Set([
+  0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x14, 0x18, 0x19, 0x20, 0x30, 0xc2,
+]);
+
+const RADIUS_CODES: ReadonlySet<number> = new Set([
+  1, 2, 3, 4, 5, 11, 12, 13, 40, 41, 42, 43, 44, 45,
+]);
+
+const ISIS_PDU_TYPES: ReadonlySet<number> = new Set([
+  15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+]);
+
+function u8(b: Uint8Array, o: number): number {
+  return b[o] ?? 0;
+}
+
+function u16(b: Uint8Array, o: number): number {
+  return o >= 0 && o + 2 <= b.length ? (((b[o] ?? 0) & 0xff) << 8) | ((b[o + 1] ?? 0) & 0xff) : 0;
+}
+
+function u32(b: Uint8Array, o: number): number {
+  return (
+    o >= 0 && o + 4 <= b.length
+      ? ((((b[o] ?? 0) & 0xff) << 24) | (((b[o + 1] ?? 0) & 0xff) << 16) | (((b[o + 2] ?? 0) & 0xff) << 8) | ((b[o + 3] ?? 0) & 0xff)) >>> 0
+      : 0
+  );
+}
+
+function toHexWord(v: number, digits = 4): string {
+  return `0x${v.toString(16).padStart(digits, '0')}`;
+}
+
+function isValidRawIPv4At(b: Uint8Array, off: number): boolean {
+  if (off < 0 || off + 20 > b.length) return false;
+  const ver = u8(b, off) >> 4;
+  const ihl = u8(b, off) & 0x0f;
+  if (ver !== 4 || ihl < 5 || off + ihl * 4 > b.length) return false;
+  const totalLen = u16(b, off + 2);
+  return totalLen >= ihl * 4 && totalLen <= b.length - off + 4;
+}
+
+function isValidRawIPv6At(b: Uint8Array, off: number): boolean {
+  if (off < 0 || off + 40 > b.length) return false;
+  const ver = u8(b, off) >> 4;
+  if (ver !== 6) return false;
+  const payloadLen = u16(b, off + 4);
+  return payloadLen + 40 <= b.length - off + 4;
+}
+
+/** Sum of 16-bit BE words over a byte range (odd length padded). */
+function checksumRange(b: Uint8Array, from: number, to: number): number {
+  let sum = 0;
+  for (let i = from; i < to; i += 2) {
+    const hi = (u8(b, i) & 0xff) << 8;
+    const lo = i + 1 < to ? u8(b, i + 1) & 0xff : 0;
+    sum += hi | lo;
+  }
+  while ((sum >>> 16) !== 0) {
+    sum = (sum & 0xffff) + (sum >>> 16);
+  }
+  return sum & 0xffff;
+}
+
+function asciiHead(b: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < Math.min(b.length, 64); i++) {
+    const ch = u8(b, i);
+    out += ch >= 0x20 && ch <= 0x7e ? String.fromCharCode(ch) : '.';
+  }
+  return out;
+}
+
+class CandidateList {
+  private items: (DetectionCandidate & { priority: number })[] = [];
+
+  add(priority: number, protocol: string, confidence: number, reason: string): void {
+    if (confidence <= 0) return;
+    this.items.push({ protocol, confidence, reason, priority });
+  }
+
+  best(): DetectionResult {
+    this.items.sort((a, b) =>
+      b.confidence - a.confidence || a.priority - b.priority || a.protocol.localeCompare(b.protocol),
+    );
+    if (this.items.length === 0) {
+      return { initialProtocol: 'raw', confidence: 0.1, reason: 'Unrecognized raw binary data', candidates: [] };
+    }
+    const top = this.items[0];
+    if (!top) {
+      return { initialProtocol: 'raw', confidence: 0.1, reason: 'Unrecognized raw binary data', candidates: [] };
+    }
+    return {
+      initialProtocol: top.protocol,
+      confidence: top.confidence,
+      reason: top.reason,
+      candidates: this.items.map(({ protocol, confidence, reason }) => ({ protocol, confidence, reason })),
+    };
+  }
+}
+
+// =====================================================================
+// Priority 1 - strong L2 frames (validated)
+// =====================================================================
+
+function checkEthernet(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 14) return;
+  let offset = 12;
+  let etherType = u16(b, 12);
+  let vlanCount = 0;
+  while (VLAN_ETHERTYPES.has(etherType) && offset + 4 <= b.length) {
+    vlanCount++;
+    offset += 4;
+    if (offset + 2 <= b.length) etherType = u16(b, offset);
+    else break;
+  }
+
+  if (KNOWN_ETHERTYPES.has(etherType)) {
+    let validated: boolean | null = true;
+    let detail = '';
+    const inner = offset + 2;
+    if (etherType === 0x0800) {
+      validated = isValidRawIPv4At(b, inner);
+      detail = validated ? ' (inner IPv4 validated)' : ' (inner IPv4 header suspicious)';
+    } else if (etherType === 0x86dd) {
+      validated = inner + 40 <= b.length && u8(b, inner) >> 4 === 6;
+      detail = validated ? ' (inner IPv6 validated)' : ' (inner IPv6 header suspicious)';
+    } else if (etherType === 0x0806 || etherType === 0x8035) {
+      validated = inner + 8 <= b.length && u16(b, inner) === 1; // ARP htype
+      detail = validated ? ' (inner ARP validated)' : ' (inner ARP header suspicious)';
+    }
+    if (validated === false) {
+      c.add(1, 'ethernet', 0.85, `Ethernet II with ${toHexWord(etherType)} but suspicious inner payload${detail}`);
+    } else {
+      const validatedInner = detail.length > 0;
+      const confidence = validatedInner ? 0.99 : 0.98;
+      const vlanNote = vlanCount > 0 ? ` with ${vlanCount} VLAN tag(s)` : '';
+      c.add(1, 'ethernet', confidence, `Detected Ethernet II frame${vlanNote} (EtherType ${toHexWord(etherType)})${detail}`);
+    }
+    return;
+  }
+
+  if (etherType > 1500) return;
+
+  // IEEE 802.3 length field, must match the buffer size (with FCS slack).
+  const headerEnd = offset + 2;
+  const lengthValid = headerEnd + etherType <= b.length + 4 && etherType >= 32;
+  if (!lengthValid) return;
+
+  if (b.length >= headerEnd + 2 && b[headerEnd] === 0xff && b[headerEnd + 1] === 0xff) {
+    c.add(1, 'ethernet', 0.93, 'Detected IEEE 802.3 Novell NetWare Raw frame (0xFFFF)');
+    return;
+  }
+  if (b.length >= headerEnd + 3 && b[headerEnd] === 0xaa && b[headerEnd + 1] === 0xaa && b[headerEnd + 2] === 0x03) {
+    c.add(1, 'ethernet', 0.95, 'Detected IEEE 802.3 SNAP frame (AA AA 03)');
+    return;
+  }
+  if (b.length >= headerEnd + 3) {
+    const dsap = u8(b, headerEnd);
+    const ssap = u8(b, headerEnd + 1);
+    const control = u8(b, headerEnd + 2);
+    if ((dsap & 0xfe) === (ssap & 0xfe) && (control === 0x03 || control === 0x00)) {
+      const known = KNOWN_SAPS.has(dsap & 0xfe);
+      c.add(
+        1,
+        'ethernet',
+        known ? 0.94 : 0.78,
+        `Detected IEEE 802.3 LLC frame (DSAP/SSAP ${toHexWord(dsap, 2)})`,
+      );
+    }
+  }
+}
+
+function checkCiscoHdlcAndPpp(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 4 && (b[0] === 0x0f || b[0] === 0x8f) && b[1] === 0x00) {
+    const proto = u16(b, 2);
+    if (KNOWN_ETHERTYPES.has(proto) || proto === 0x2000 || proto === 0x8035) {
+      c.add(1, 'hdlc', 0.96, `Detected Cisco HDLC frame (Protocol ${toHexWord(proto)})`);
+    }
+  }
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0x03) {
+    const proto = u16(b, 2);
+    if (KNOWN_PPP_PROTOS.has(proto)) {
+      c.add(1, 'hdlc-ppp', 0.96, `Detected PPP-in-HDLC frame (Protocol ${toHexWord(proto)})`);
+    }
+  }
+  if (b.length >= 4) {
+    const proto = u16(b, 0);
+    if (KNOWN_PPP_PROTOS.has(proto) && proto !== 0x0021 && proto !== 0x0057) {
+      c.add(1, 'ppp', 0.92, `Detected bare PPP control frame (Protocol ${toHexWord(proto)})`);
+    }
+  }
+}
+
+function checkFrameRelay(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 4) return;
+  if ((u8(b, 0) & 0x01) !== 0 || (u8(b, 1) & 0x01) !== 1) return;
+  if (u8(b, 2) === 0x03 && FR_NLPIDS.has(u8(b, 3))) {
+    c.add(1, 'fr', 0.92, `Detected Frame Relay Q.922 frame (NLPID ${toHexWord(u8(b, 3), 2)})`);
+  } else if (u16(b, 2) === 0x0800 || u16(b, 2) === 0x86dd) {
+    // Cisco encapsulation; ARP/GRE collisions are outranked by higher scores.
+    c.add(1, 'fr', 0.88, 'Detected Frame Relay Cisco encapsulation');
+  }
+}
+
+// =====================================================================
+// Priority 2 - validated raw L3
+// =====================================================================
+
+function checkRawIPv4(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 20) return;
+  const ihl = u8(b, 0) & 0x0f;
+  if (u8(b, 0) >> 4 !== 4 || ihl < 5 || ihl > 15 || b.length < ihl * 4) return;
+  const totalLen = u16(b, 2);
+  if (totalLen < ihl * 4 || totalLen > b.length + 4) return;
+  const proto = u8(b, 9);
+  const checksumOk = checksumRange(b, 0, ihl * 4) === 0xffff;
+  const protoOk = VALID_IP_PROTOS.has(proto);
+  if (!checksumOk && !protoOk) return;
+  const confidence = checksumOk ? 0.97 : 0.94;
+  c.add(2, 'ipv4', confidence, `Detected Raw IPv4 packet (Protocol ${proto}${checksumOk ? ', header checksum valid' : ''})`);
+}
+
+function checkRawIPv6(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 40 || u8(b, 0) >> 4 !== 6) return;
+  const payloadLen = u16(b, 4);
+  const nextHeader = u8(b, 6);
+  if (payloadLen + 40 === b.length) {
+    c.add(2, 'ipv6', 0.97, `Detected Raw IPv6 packet (NextHeader ${nextHeader}, exact length match)`);
+  } else if (VALID_IPV6_NEXT_HEADERS.has(nextHeader) && payloadLen + 40 <= b.length + 4) {
+    c.add(2, 'ipv6', 0.93, `Detected Raw IPv6 packet (NextHeader ${nextHeader})`);
+  }
+}
+
+function checkRawArp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 28) return;
+  const htype = u16(b, 0);
+  const ptype = u16(b, 2);
+  const opcode = u16(b, 6);
+  if (htype !== 1 || ptype !== 0x0800 || b[4] !== 6 || b[5] !== 4) return;
+  if (opcode < 1 || opcode > 4) return;
+  c.add(2, 'arp', 0.95, `Detected Raw ARP packet (Opcode ${opcode})`);
+}
+
+function checkRawGre(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 4) return;
+  const flagsAndVer = u16(b, 0);
+  const version = flagsAndVer & 0x07;
+  const proto = u16(b, 2);
+  if (version !== 0 && version !== 1) return;
+  if (version === 1 && proto !== 0x880b) return; // PPTP GRE v1 only carries PPP (0x880b)
+  if ((flagsAndVer & 0x0ff8) !== 0) return; // reserved / recursion / s-bit must be 0
+  if (!GRE_PROTOS.has(proto)) return;
+  const flagBits = (flagsAndVer >> 12) & 0x0f; // C R K S
+  const headerLen = 4 + (version === 1 ? 4 : 0) + ((flagBits & 0x0c) !== 0 ? 4 : 0) + ((flagBits & 0x02) !== 0 ? 4 : 0) + ((flagBits & 0x01) !== 0 ? 4 : 0);
+  if (b.length < headerLen) return;
+  c.add(2, 'gre', 0.93, `Detected Raw GRE packet (Proto ${toHexWord(proto)}, Flags ${toHexWord(flagsAndVer)})`);
+}
+
+function checkRawMpls(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 8) return;
+  let offset = 0;
+  let labelCount = 0;
+  while (offset + 4 <= b.length && labelCount < 8) {
+    const ttl = u8(b, offset + 3);
+    if (ttl === 0) return;
+    labelCount++;
+    if ((u8(b, offset + 2) & 0x01) === 1) {
+      const inner = offset + 4;
+      if (isValidRawIPv4At(b, inner) || isValidRawIPv6At(b, inner)) {
+        c.add(2, 'mpls', 0.94, `Detected Raw MPLS label stack (${labelCount} label(s), inner IP validated)`);
+      }
+      return;
+    }
+    offset += 4;
+  }
+}
+
+function checkRawIsis(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 8 || u8(b, 0) !== 0x83) return;
+  const lengthIndicator = u8(b, 1);
+  const pduType = u8(b, 4);
+  if (lengthIndicator < 8 || lengthIndicator > 33) return;
+  if (u8(b, 2) !== 1 || u8(b, 5) !== 1) return; // version / version2
+  if (!ISIS_PDU_TYPES.has(pduType)) return;
+  c.add(2, 'isis', 0.92, `Detected Raw IS-IS PDU (Type ${pduType})`);
+}
+
+// =====================================================================
+// Priority 3 - bare Application / Routing / Control protocols
+// =====================================================================
+
+function checkTextProtocols(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 8) return;
+  const head = asciiHead(b);
+  const httpMethods = ['GET ', 'POST ', 'PUT ', 'DELETE ', 'HEAD ', 'OPTIONS ', 'PATCH ', 'TRACE ', 'CONNECT ', 'HTTP/1.', 'HTTP/2'];
+  if (httpMethods.some((m) => head.startsWith(m))) {
+    c.add(3, 'http', 0.96, 'Detected HTTP signature');
+  }
+  if (head.startsWith('<?xml') || head.startsWith('<rpc') || head.startsWith('<hello')) {
+    c.add(3, 'netconf', 0.96, 'Detected NETCONF / XML signature');
+  }
+  if (/^<\d{1,3}>/.test(head)) {
+    c.add(3, 'syslog', 0.92, 'Detected Syslog message signature (<PRI>)');
+  }
+}
+
+function checkBgp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 19) return;
+  for (let i = 0; i < 16; i++) {
+    if (b[i] !== 0xff) return;
+  }
+  const msgLen = u16(b, 16);
+  const msgType = u8(b, 18);
+  if (msgLen < 19 || msgLen > b.length || msgType < 1 || msgType > 6) return;
+  c.add(3, 'bgp', 0.97, `Detected BGP-4 message (Type ${msgType}, Length ${msgLen})`);
+}
+
+function checkDhcpv4(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 240) return;
+  if ((u8(b, 0) !== 1 && u8(b, 0) !== 2) || u8(b, 1) !== 1 || u8(b, 2) !== 6) return;
+  if (u32(b, 236) !== 0x63825363) return; // magic cookie at fixed offset
+  c.add(3, 'dhcp', 0.97, `Detected DHCP/BOOTP packet (op ${u8(b, 0) === 1 ? 'REQUEST' : 'REPLY'}, magic cookie valid)`);
+}
+
+function walkDhcpv6Options(b: Uint8Array, from: number): number {
+  let off = from;
+  let valid = false;
+  while (off + 4 <= b.length) {
+    const code = u16(b, off);
+    const len = u16(b, off + 2);
+    if (off + 4 + len > b.length) return -1;
+    if (DHCPV6_OPTION_CODES.has(code)) valid = true;
+    off += 4 + len;
+  }
+  return off === b.length && valid ? off : -1;
+}
+
+function checkDhcpv6(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 8) return;
+  const msgType = u8(b, 0);
+  if ((msgType >= 1 && msgType <= 11) || (msgType >= 14 && msgType <= 24)) {
+    if (walkDhcpv6Options(b, 4) >= 0) {
+      c.add(3, 'dhcpv6', 0.96, `Detected DHCPv6 message (Type ${msgType}, exact TLV alignment)`);
+    }
+  } else if ((msgType === 12 || msgType === 13) && b.length >= 34 && u8(b, 1) <= 32) {
+    if (walkDhcpv6Options(b, 34) >= 0) {
+      c.add(3, 'dhcpv6', 0.96, `Detected DHCPv6 relay message (Type ${msgType})`);
+    }
+  }
+}
+
+function checkSnmp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 10 || u8(b, 0) !== 0x30) return;
+  let off = 1;
+  let seqLen = 0;
+  const lenByte = u8(b, off++) & 0xff;
+  if ((lenByte & 0x80) === 0) {
+    seqLen = lenByte;
+  } else {
+    const numOctets = lenByte & 0x7f;
+    if (numOctets === 0 || numOctets > 4 || off + numOctets > b.length) return;
+    for (let i = 0; i < numOctets; i++) {
+      seqLen = seqLen * 256 + (u8(b, off++) & 0xff);
+    }
+  }
+  if (off + seqLen !== b.length) return; // strict SEQUENCE length match
+  if (off + 3 > b.length) return;
+  if (u8(b, off) !== 0x02 || u8(b, off + 1) !== 0x01) return;
+  const version = u8(b, off + 2);
+  if (version > 3) return;
+  const nextTag = off + 3 < b.length ? u8(b, off + 3) : 0;
+  if (nextTag !== 0x04 && nextTag !== 0x30) return;
+  const versionName = version === 0 ? 'v1' : version === 1 ? 'v2c' : 'v3';
+  c.add(3, 'snmp', 0.96, `Detected SNMP ${versionName} message (ASN.1 SEQUENCE length exact)`);
+}
+
+function checkOspf(b: Uint8Array, c: CandidateList): void {
+  const ver = u8(b, 0);
+  if (b.length >= 24 && ver === 2) {
+    const type = u8(b, 1);
+    const pktLen = u16(b, 2);
+    const auType = u16(b, 14);
+    if (type >= 1 && type <= 5 && auType <= 2) {
+      if (pktLen === b.length) {
+        c.add(3, 'ospf', 0.97, `Detected OSPFv2 packet (Type ${type}, exact length ${pktLen})`);
+      } else if (pktLen >= 24 && pktLen < b.length) {
+        c.add(3, 'ospf', 0.93, `Detected OSPFv2 packet (Type ${type}, length ${pktLen} padded to ${b.length})`);
+      }
+    }
+  }
+  if (b.length >= 16 && ver === 3) {
+    const type = u8(b, 1);
+    const pktLen = u16(b, 2);
+    if (type >= 1 && type <= 5) {
+      if (pktLen === b.length) {
+        c.add(3, 'ospfv3', 0.97, `Detected OSPFv3 packet (Type ${type}, exact length ${pktLen})`);
+      } else if (pktLen >= 16 && pktLen < b.length) {
+        c.add(3, 'ospfv3', 0.93, `Detected OSPFv3 packet (Type ${type}, length ${pktLen} padded to ${b.length})`);
+      }
+    }
+  }
+}
+
+function checkPtp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 34) return;
+  const msgType = u8(b, 0) & 0x0f;
+  const version = u8(b, 1) & 0x0f;
+  const ptpLen = u16(b, 2);
+  if (version !== 2 || msgType > 13 || ptpLen !== b.length) return;
+  c.add(3, 'ptp', 0.96, `Detected PTP 1588v2 message (MsgType ${msgType}, exact length ${ptpLen})`);
+}
+
+function checkDiameterAndRadius(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 20 && u8(b, 0) === 0x01) {
+    const diamLen = (((u8(b, 1) & 0xff) << 16) | ((u8(b, 2) & 0xff) << 8) | (u8(b, 3) & 0xff)) >>> 0;
+    if (diamLen === b.length && (u8(b, 4) & 0x1f) === 0) {
+      c.add(3, 'diameter', 0.97, `Detected Diameter packet (exact length ${diamLen})`);
+    }
+  }
+  if (b.length >= 20 && RADIUS_CODES.has(u8(b, 0))) {
+    const radLen = u16(b, 2);
+    if (radLen === b.length) {
+      c.add(3, 'radius', 0.96, `Detected RADIUS packet (Code ${u8(b, 0)}, exact length ${radLen})`);
+    }
+  }
+}
+
+function checkDns(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 12) return;
+  const flags = u16(b, 2);
+  const qr = flags >> 15;
+  const opcode = (flags >> 11) & 0x0f;
+  const rcode = flags & 0x0f;
+  const qdCount = u16(b, 4);
+  const anCount = u16(b, 6);
+  const nsCount = u16(b, 8);
+  if (opcode > 5 || rcode > 10) return;
+
+  const qnameValid = (limit: number): boolean => {
+    let off = 12;
+    let labels = 0;
+    while (off < b.length && u8(b, off) > 0 && u8(b, off) <= 63) {
+      off += 1 + u8(b, off);
+      labels++;
+      if (labels > limit) return false;
+    }
+    return labels >= 1 && off < b.length && u8(b, off) === 0;
+  };
+
+  if (qr === 0 && qdCount >= 1 && qdCount <= 10 && anCount === 0 && b.length >= 17 && qnameValid(12)) {
+    c.add(3, 'dns', 0.94, `Detected DNS query (QD ${qdCount}, QName valid)`);
+  } else if (qr === 1 && (anCount >= 1 || nsCount >= 1) && anCount <= 50 && nsCount <= 50) {
+    if (qdCount >= 1 && b.length >= 17 && qnameValid(12)) {
+      c.add(3, 'dns', 0.94, `Detected DNS response (AN ${anCount}, QName valid)`);
+    } else if (qdCount === 0 && b.length >= 16 && ((u8(b, 12) > 0 && u8(b, 12) <= 63) || (u8(b, 12) & 0xc0) === 0xc0)) {
+      c.add(3, 'dns', 0.92, `Detected DNS response (AN ${anCount}, NS ${nsCount})`);
+    }
+  }
+}
+
+function checkBfd(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 24) return;
+  if (u8(b, 0) >> 5 === 1 && u8(b, 3) === b.length && u8(b, 3) >= 24 && (u8(b, 1) >> 6) <= 3) {
+    c.add(3, 'bfd', 0.95, `Detected BFD Control packet (Version 1, Length ${u8(b, 3)}, State ${u8(b, 1) >> 6})`);
+  }
+}
+
+function checkStp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 4) return;
+  if (u16(b, 0) !== 0) return;
+  if (u8(b, 2) !== 0 && u8(b, 2) !== 2 && u8(b, 2) !== 3) return;
+  if (u8(b, 3) !== 0x00 && u8(b, 3) !== 0x02 && u8(b, 3) !== 0x80) return;
+  if (b.length < 35 && u8(b, 3) !== 0x80) return;
+  c.add(3, 'stp', 0.95, `Detected STP/RSTP/MSTP BPDU (Version ${u8(b, 2)}, Type ${toHexWord(u8(b, 3), 2)})`);
+}
+
+function checkVrrp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 8) return;
+  const vrid = u8(b, 1);
+  const priority = u8(b, 2);
+  if (vrid < 1 || priority < 1) return;
+  if (u8(b, 0) === 0x21) {
+    const countIp = u8(b, 3);
+    if (countIp >= 1 && b.length === 8 + countIp * 4) {
+      c.add(3, 'vrrp', 0.96, `Detected VRRPv2 Advertisement (VRID ${vrid}, ${countIp} VIP(s))`);
+    }
+  } else if (u8(b, 0) === 0x31) {
+    const countIp = u8(b, 3);
+    const countV6 = u8(b, 4);
+    if (countIp >= 1 && b.length === 8 + (countIp + countV6) * 4) {
+      c.add(3, 'vrrp', 0.96, `Detected VRRPv3 Advertisement (VRID ${vrid})`);
+    }
+  }
+}
+
+function checkPim(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 4) return;
+  if (u8(b, 0) >> 4 !== 2 || (u8(b, 0) & 0x0f) > 9 || u8(b, 1) !== 0) return;
+  if (u16(b, 2) === 0) return; // checksum must be computed
+  c.add(3, 'pim', 0.94, `Detected PIMv2 packet (Type ${u8(b, 0) & 0x0f})`);
+}
+
+function checkIgmp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 8) return;
+  const type = u8(b, 0);
+  const groupMulticast = u8(b, 4) >= 224 && u8(b, 4) <= 239;
+  if (type === 0x11 && (u8(b, 4) === 0 || groupMulticast)) {
+    const isV1V2Len = b.length === 8;
+    const isV3Len = b.length >= 12 && b.length === 12 + u16(b, 10) * 4;
+    if (isV1V2Len || isV3Len) {
+      c.add(3, 'igmp', 0.95, 'Detected IGMP Membership Query');
+    }
+  } else if (type === 0x12 && b.length === 8 && u8(b, 1) === 0 && groupMulticast) {
+    c.add(3, 'igmp', 0.95, 'Detected IGMPv1 Membership Report');
+  } else if ((type === 0x16 || type === 0x17) && b.length === 8 && groupMulticast) {
+    c.add(3, 'igmp', 0.95, `Detected IGMPv2 message (${toHexWord(type, 2)})`);
+  } else if (type === 0x22 && b.length >= 8 && u8(b, 1) === 0 && u8(b, 4) === 0 && u8(b, 5) === 0) {
+    c.add(3, 'igmp', 0.96, 'Detected IGMPv3 Membership Report');
+  }
+}
+
+function checkIcmp(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 8) {
+    const type = u8(b, 0);
+    const code = u8(b, 1);
+    const cksum = u16(b, 2);
+    if (type === 8 && code === 0 && cksum !== 0) {
+      c.add(3, 'icmp', 0.92, 'Detected ICMPv4 Echo Request');
+    } else if (type === 0 && code === 0 && cksum !== 0 && (u8(b, 4) > 0 || u8(b, 5) > 0) && (u8(b, 6) > 0 || u8(b, 7) > 0)) {
+      c.add(3, 'icmp', 0.92, 'Detected ICMPv4 Echo Reply');
+    } else if ((type === 3 || type === 5 || type === 11) && code <= 15 && b.length >= 28 && (u8(b, 8) >> 4 === 4 || u8(b, 8) >> 4 === 6)) {
+      c.add(3, 'icmp', 0.95, `Detected ICMPv4 error message (Type ${type}, Code ${code})`);
+    }
+  }
+  if (b.length >= 8) {
+    const type6 = u8(b, 0);
+    if ((type6 === 128 || type6 === 129) && u8(b, 1) === 0 && u16(b, 2) !== 0) {
+      c.add(3, 'icmpv6', 0.92, `Detected ICMPv6 Echo (Type ${type6})`);
+    } else if (b.length >= 8 && ((type6 >= 130 && type6 <= 137) || type6 === 143) && u8(b, 1) === 0 && u16(b, 2) !== 0) {
+      c.add(3, 'icmpv6', 0.95, `Detected ICMPv6 NDP/MLD message (Type ${type6})`);
+    }
+  }
+}
+
+function checkLacpAndLldp(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 20 && (b[0] === 0x01 || b[0] === 0x02) && b[1] === 0x01 && (b.length === 20 || b.length === 124)) {
+    c.add(3, 'lacp', 0.9, `Detected Slow Protocols PDU (Subtype ${b[0]}, Length ${b.length})`);
+  }
+  if (b.length >= 4) {
+    // LLDP: first TLV must be Chassis (type 1); walk to the exact End TLV.
+    const firstTlv = u16(b, 0);
+    if (firstTlv >> 9 !== 1) return;
+    let pos = 0;
+    let tlvs = 0;
+    while (pos + 2 <= b.length) {
+      const tlv = u16(b, pos);
+      const type = tlv >> 9;
+      const len = tlv & 0x1ff;
+      if (pos + 2 + len > b.length) return;
+      if (type === 0) {
+        if (len !== 0 || pos + 2 !== b.length || tlvs < 2) return;
+        c.add(3, 'lldp', 0.94, `Detected LLDP frame (${tlvs} TLVs, exact End-of-LLDPDU)`);
+        return;
+      }
+      pos += 2 + len;
+      tlvs++;
+    }
+  }
+}
+
+function checkEthernetOam(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 8) {
+    const mdLevel = u8(b, 0) >> 5;
+    const version = u8(b, 0) & 0x1f;
+    const opcode = u8(b, 1);
+    const validCfmOpcodes = new Set([1, 2, 3, 4, 5, 33, 35, 37, 39, 40, 41, 42, 43, 45, 46, 47, 51, 52, 54, 55]);
+    if (version === 0 && validCfmOpcodes.has(opcode) && u8(b, 3) >= 4 && u8(b, 3) <= b.length) {
+      c.add(3, 'cfm', 0.93, `Detected CFM OAM PDU (MD Level ${mdLevel}, Opcode ${opcode})`);
+    }
+  }
+  if (b.length >= 20 && u8(b, 0) === 0x03 && u8(b, 3) === 0x00) {
+    c.add(3, 'efm', 0.88, 'Detected EFM 802.3ah OAM PDU (Info PDU)');
+  }
+  if (b.length >= 8 && ((u8(b, 0) & 0xf0) === 0xe0 || (u8(b, 0) & 0xf0) === 0xb0) && u8(b, 1) === 0x28) {
+    c.add(3, 'erps', 0.9, 'Detected ERPS R-APS PDU (G.8032)');
+  }
+}
+
+function checkLdpAndMsdp(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 10 && u16(b, 0) === 1) {
+    const pduLen = u16(b, 2);
+    if (pduLen >= 6 && pduLen + 4 === b.length) {
+      c.add(3, 'ldp', 0.95, `Detected MPLS LDP PDU (exact length ${pduLen} + 4 header)`);
+    }
+  }
+  if (b.length >= 20 && u8(b, 0) >= 1 && u8(b, 0) <= 4 && u8(b, 3) >= 1) {
+    const msdpLen = u16(b, 1);
+    if (msdpLen === b.length) {
+      c.add(3, 'msdp', 0.94, `Detected MSDP packet (Type ${u8(b, 0)}, exact length ${msdpLen})`);
+    }
+  }
+}
+
+function checkNetflow(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 20) return;
+  const version = u16(b, 0);
+  if (version === 5 && b.length >= 24) {
+    const count = u16(b, 2);
+    if (count >= 1 && b.length === 24 + count * 48) {
+      c.add(3, 'netstream', 0.94, `Detected NetFlow/NetStream v5 export (header + ${count} record(s), exact length)`);
+    }
+  } else if (version === 9 && b.length >= 20) {
+    const count = u16(b, 2);
+    if (count >= 1 && count <= (b.length - 20) / 4) {
+      c.add(3, 'netstream', 0.85, `Detected NetFlow/NetStream v9 export (${count} flow set(s))`);
+    }
+  } else if (version === 10) {
+    const msgLen = u16(b, 2);
+    if (msgLen === b.length && b.length >= 16) {
+      c.add(3, 'netstream', 0.94, `Detected IPFIX export (exact message length ${msgLen})`);
+    }
+  }
+}
+
+function checkSflowAndRsvp(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 28 && u32(b, 0) === 5) {
+    c.add(3, 'sflow', 0.96, 'Detected sFlow v5 datagram');
+  }
+  if (b.length >= 8 && u8(b, 0) >> 4 === 1 && u8(b, 1) >= 1 && u8(b, 1) <= 7 && (u8(b, 4) & 0x0f) === 0) {
+    const rsvpLen = u16(b, 2);
+    if (rsvpLen === b.length) {
+      c.add(3, 'rsvp', 0.95, `Detected RSVP-TE message (MsgType ${u8(b, 1)}, exact length ${rsvpLen})`);
+    }
+  }
+}
+
+function checkNtpAndRip(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 48) {
+    const vn = (u8(b, 0) >> 3) & 0x07;
+    const mode = u8(b, 0) & 0x07;
+    const stratum = u8(b, 1);
+    if ((vn === 3 || vn === 4) && mode >= 1 && mode <= 5 && stratum <= 16) {
+      const confidence = b.length === 48 ? 0.93 : 0.85;
+      c.add(3, 'ntp', confidence, `Detected NTP packet (v${vn}, Mode ${mode})`);
+    }
+  }
+  if (b.length >= 24 && (u8(b, 0) === 1 || u8(b, 0) === 2) && u8(b, 2) === 0 && u8(b, 3) === 0) {
+    if (u8(b, 1) === 1 && (b.length - 4) % 20 === 0 && !(u8(b, 4) === 0 && u8(b, 5) === 2)) {
+      c.add(3, 'ripng', 0.9, `Detected RIPng packet (Command ${u8(b, 0)})`);
+    } else if ((u8(b, 1) === 1 || u8(b, 1) === 2) && (b.length - 4) % 20 === 0) {
+      c.add(3, 'rip', 0.93, `Detected RIPv${u8(b, 1)} packet (Command ${u8(b, 0)})`);
+    }
+  }
+}
+
+function checkEvpn(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 4) return;
+  const routeType = u8(b, 0);
+  if (routeType >= 1 && routeType <= 4) {
+    const nlriLen = u8(b, 1);
+    const validLengths: Record<number, number[]> = { 1: [25, 33], 2: [33, 37, 45, 49], 3: [17, 29], 4: [21] };
+    const expected = validLengths[routeType];
+    if (expected?.includes(nlriLen) && b.length === 2 + nlriLen) {
+      c.add(3, 'evpn', 0.94, `Detected EVPN NLRI (Type ${routeType}, exact length)`);
+    }
+  } else if (routeType === 5) {
+    // Type 5 uses a 16-bit NLRI length; IPv6 prefix routes total 58 bytes.
+    const nlriLen = u16(b, 1);
+    if ([23, 26, 35, 43, 51, 53, 55].includes(nlriLen) && b.length === 3 + nlriLen) {
+      c.add(3, 'evpn', 0.94, `Detected EVPN Type-5 NLRI (exact length ${b.length})`);
+    }
+  }
+}
+
+function checkPppoeAndL2tp(b: Uint8Array, c: CandidateList): void {
+  if (b.length >= 6 && u8(b, 0) === 0x11 && (u8(b, 1) === 0x07 || u8(b, 1) === 0x09 || u8(b, 1) === 0x19 || u8(b, 1) === 0x65 || u8(b, 1) === 0xa7)) {
+    const pppoeLen = u16(b, 4);
+    if (pppoeLen + 6 <= b.length) {
+      c.add(3, 'pppoe', 0.96, `Detected PPPoE Discovery frame (Code ${toHexWord(u8(b, 1), 2)})`);
+    }
+  } else if (b.length >= 6 && u8(b, 0) === 0x11 && u8(b, 1) === 0x00) {
+    const pppoeLen = u16(b, 4);
+    if (pppoeLen + 6 === b.length) {
+      c.add(3, 'pppoe', 0.94, `Detected PPPoE Session frame (exact length ${b.length})`);
+    }
+  }
+  if (b.length >= 8 && (u8(b, 0) & 0x80) !== 0 && (u8(b, 1) & 0xf0) === 0 && (u8(b, 1) & 0x0f) >= 2 && (u8(b, 1) & 0x0f) <= 3) {
+    const l2tpLen = u16(b, 2);
+    if (l2tpLen === b.length) {
+      c.add(3, 'l2tp', 0.94, `Detected L2TP control message (Ver ${u8(b, 1) & 0x0f}, exact length ${l2tpLen})`);
+    } else {
+      c.add(3, 'l2tp', 0.9, `Detected L2TP message (Ver ${u8(b, 1) & 0x0f})`);
+    }
+  }
+}
+
+function checkAtm(b: Uint8Array, c: CandidateList): void {
+  // A valid raw IPv4/IPv6/Ethernet/TCP/UDP frame is never an ATM cell:
+  // all of those checks outrank this low-confidence last resort.
+  if (b.length !== 53) return;
+  if (isValidRawIPv4At(b, 0) || isValidRawIPv6At(b, 0)) return;
+  if (b.length >= 14 && KNOWN_ETHERTYPES.has(u16(b, 12))) return;
+  c.add(3, 'atm', 0.8, 'Detected 53-byte ATM UNI cell (no other protocol matched)');
+}
+
+// =====================================================================
+// Priority 4 - bare L4
+// =====================================================================
+
+function checkRawTcp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 20) return;
+  const dataOffset = u8(b, 12) >> 4;
+  const reserved = u8(b, 12) & 0x0f;
+  const flags = u8(b, 13);
+  const srcPort = u16(b, 0);
+  const dstPort = u16(b, 2);
+  if (dataOffset < 5 || dataOffset > 15 || dataOffset * 4 > b.length) return;
+  if ((reserved & 0x0e) !== 0) return;
+  if (flags === 0 || (!VALID_TCP_FLAGS.has(flags) && flags > 0x3f)) return;
+  if (srcPort === 0 && dstPort === 0) return;
+  c.add(4, 'tcp', 0.94, `Detected Raw TCP segment (${srcPort} -> ${dstPort}, Flags ${toHexWord(flags, 2)})`);
+}
+
+function checkRawSctp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 16) return;
+  const srcPort = u16(b, 0);
+  const dstPort = u16(b, 2);
+  const chunkType = u8(b, 12);
+  const chunkLen = u16(b, 14);
+  if (srcPort === 0 && dstPort === 0) return;
+  if (chunkType > 15) return;
+  if (chunkLen < 4 || chunkLen > b.length) return;
+  c.add(4, 'sctp', 0.93, `Detected Raw SCTP packet (${srcPort} -> ${dstPort}, ChunkType ${chunkType})`);
+}
+
+function checkRawUdp(b: Uint8Array, c: CandidateList): void {
+  if (b.length < 8) return;
+  const udpLen = u16(b, 4);
+  if (udpLen < 8 || udpLen !== b.length) return;
+  if (u16(b, 0) === 0 && u16(b, 2) === 0) return;
+  c.add(4, 'udp', 0.9, `Detected Raw UDP datagram (exact length ${udpLen})`);
+}
+
+// =====================================================================
+// Scoring entry point
+// =====================================================================
+
+/**
+ * Detect the start protocol of a packet with structural validation and
+ * confidence scoring. L2 frames are checked first and scored highest, so
+ * MAC OUI collisions with high-layer signatures can never hijack them.
+ */
+export function detectInitialProtocol(bytes: Uint8Array): DetectionResult {
+  if (!bytes || bytes.length === 0) {
+    return { initialProtocol: 'raw', confidence: 0, reason: 'Empty data', candidates: [] };
+  }
+  const candidates = new CandidateList();
+
+  // Priority 1: strong L2 frames
+  checkEthernet(bytes, candidates);
+  checkCiscoHdlcAndPpp(bytes, candidates);
+  checkFrameRelay(bytes, candidates);
+
+  // Priority 2: validated raw L3
+  checkRawIPv4(bytes, candidates);
+  checkRawIPv6(bytes, candidates);
+  checkRawArp(bytes, candidates);
+  checkRawGre(bytes, candidates);
+  checkRawMpls(bytes, candidates);
+  checkRawIsis(bytes, candidates);
+
+  // Priority 3: bare application / routing / control protocols
+  checkTextProtocols(bytes, candidates);
+  checkBgp(bytes, candidates);
+  checkDhcpv4(bytes, candidates);
+  checkDhcpv6(bytes, candidates);
+  checkSnmp(bytes, candidates);
+  checkOspf(bytes, candidates);
+  checkPtp(bytes, candidates);
+  checkDiameterAndRadius(bytes, candidates);
+  checkDns(bytes, candidates);
+  checkBfd(bytes, candidates);
+  checkStp(bytes, candidates);
+  checkVrrp(bytes, candidates);
+  checkPim(bytes, candidates);
+  checkIgmp(bytes, candidates);
+  checkIcmp(bytes, candidates);
+  checkLacpAndLldp(bytes, candidates);
+  checkEthernetOam(bytes, candidates);
+  checkLdpAndMsdp(bytes, candidates);
+  checkNetflow(bytes, candidates);
+  checkSflowAndRsvp(bytes, candidates);
+  checkNtpAndRip(bytes, candidates);
+  checkEvpn(bytes, candidates);
+  checkPppoeAndL2tp(bytes, candidates);
+  checkAtm(bytes, candidates);
+
+  // Priority 4: bare L4
+  checkRawTcp(bytes, candidates);
+  checkRawSctp(bytes, candidates);
+  checkRawUdp(bytes, candidates);
+
+  // Priority 5: fallback (low confidence so any validated hypothesis wins)
+  if (bytes.length >= 14) {
+    candidates.add(9, 'ethernet', 0.4, 'Fallback to Ethernet II (weak, no validated signature)');
+  }
+
+  return candidates.best();
+}
