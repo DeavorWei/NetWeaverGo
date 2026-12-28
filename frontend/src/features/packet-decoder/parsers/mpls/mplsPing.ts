@@ -52,11 +52,13 @@ export const MPLS_ECHO_TLV_NAMES: Record<number, string> = {
   1: 'Target FEC Stack',
   2: 'Downstream Mapping (DSMAP, deprecated)',
   3: 'Pad',
+  5: 'Vendor Enterprise Number',
   7: 'Interface and Label Stack',
   9: 'Errored TLVs',
   10: 'Reply TOS Octet',
   16: 'Source Address',
   20: 'Downstream Detailed Mapping (DDMAP)',
+  64512: 'Vendor Private (64512)',
 };
 
 /** Label-protocol field names (Downstream label entries). */
@@ -269,15 +271,18 @@ function parseDsmap(sub: PacketReader, fields: ParsedField[]): void {
     });
 
     // Downstream address + interface address (or router ID + interface index).
-    const addrLen = addrType === 3 || addrType === 4 ? 16 : 4;
-    if (sub.remaining >= addrLen * 2 || (addrType === 5 && sub.remaining >= 8)) {
+    // Type 4 (IPv6 Unnumbered) has a 16-byte IPv6 Downstream IP Address but
+    // only a 4-byte interface index; only Type 3 has a 16-byte interface address.
+    const dsAddrLen = addrType === 3 || addrType === 4 ? 16 : 4;
+    const ifAddrLen = addrType === 3 ? 16 : 4;
+    if (sub.remaining >= dsAddrLen + ifAddrLen) {
       const addrOffset = sub.absoluteOffset;
-      const dsAddr = sub.readBytes(addrLen);
-      const ifAddr = sub.readBytes(addrType === 5 ? 4 : addrLen);
+      const dsAddr = sub.readBytes(dsAddrLen);
+      const ifAddr = sub.readBytes(ifAddrLen);
       fields.push({
         name: "Downstream Address",
         value: dsAddr,
-        displayValue: addrLen === 16 ? bytesToIPv6(dsAddr) : bytesToIPv4(dsAddr),
+        displayValue: dsAddrLen === 16 ? bytesToIPv6(dsAddr) : bytesToIPv4(dsAddr),
         offset: addrOffset,
         length: dsAddr.length,
       });
@@ -286,7 +291,7 @@ function parseDsmap(sub: PacketReader, fields: ParsedField[]): void {
         value: ifAddr,
         displayValue: addrType === 5
           ? "Router ID: " + bytesToIPv4(ifAddr.subarray(0, 4))
-          : addrLen === 16 ? bytesToIPv6(ifAddr) : bytesToIPv4(ifAddr),
+          : ifAddrLen === 16 ? bytesToIPv6(ifAddr) : bytesToIPv4(ifAddr),
         offset: addrOffset + dsAddr.length,
         length: ifAddr.length,
       });
@@ -337,22 +342,25 @@ function parseDdmap(sub: PacketReader, fields: ParsedField[]): void {
     length: 1,
   });
 
-  const addrLen = addrType === 3 || addrType === 4 ? 16 : 4;
-  if (sub.remaining >= addrLen * 2) {
+  // Type 4 (IPv6 Unnumbered): 16-byte IPv6 Downstream IP Address + 4-byte
+  // interface index. Only Type 3 (IPv6 Numbered) has a 16-byte interface address.
+  const dsAddrLen = addrType === 3 || addrType === 4 ? 16 : 4;
+  const ifAddrLen = addrType === 3 ? 16 : 4;
+  if (sub.remaining >= dsAddrLen + ifAddrLen) {
     const addrOffset = sub.absoluteOffset;
-    const dsAddr = sub.readBytes(addrLen);
-    const ifAddr = sub.readBytes(addrLen);
+    const dsAddr = sub.readBytes(dsAddrLen);
+    const ifAddr = sub.readBytes(ifAddrLen);
     fields.push({
       name: "Downstream Address",
       value: dsAddr,
-      displayValue: addrLen === 16 ? bytesToIPv6(dsAddr) : bytesToIPv4(dsAddr),
+      displayValue: dsAddrLen === 16 ? bytesToIPv6(dsAddr) : bytesToIPv4(dsAddr),
       offset: addrOffset,
       length: dsAddr.length,
     });
     fields.push({
       name: "Downstream Interface Address",
       value: ifAddr,
-      displayValue: addrLen === 16 ? bytesToIPv6(ifAddr) : bytesToIPv4(ifAddr),
+      displayValue: ifAddrLen === 16 ? bytesToIPv6(ifAddr) : bytesToIPv4(ifAddr),
       offset: addrOffset + dsAddr.length,
       length: ifAddr.length,
     });
@@ -531,58 +539,112 @@ function parseFecBody(sub: PacketReader, subType: number, children: ParsedField[
     children.push({ name: 'IPv6 Tunnel Endpoint Address', value: endpoint, displayValue: bytesToIPv6(endpoint), offset: valOff + 36, length: 16 });
     children.push({ name: 'Must Be Zero (2)', value: mbz2, displayValue: toHex(mbz2, 4), offset: valOff + 52, length: 2 });
     children.push({ name: 'LSP ID', value: lspId, displayValue: String(lspId), offset: valOff + 54, length: 2 });
-  } else if (subType === 5 && rem >= 13) {
+  } else if (subType === 6 && rem >= 13) {
+    // VPN IPv4 prefix (RFC 8029 3.2.5): RD (8) + IPv4 prefix (4) + length (1).
     const rd = sub.readBytes(8);
     const ip = sub.readBytes(4);
     const plen = sub.readUint8();
     children.push({ name: 'VPN IPv4 Prefix', value: plen, displayValue: 'RD: ' + rdDisplay(rd) + ', Prefix: ' + bytesToIPv4(ip) + '/' + plen, offset: valOff, length: 13 });
-  } else if (subType === 6 && rem >= 25) {
+  } else if (subType === 7 && rem >= 25) {
+    // VPN IPv6 prefix (RFC 8029 3.2.6): RD (8) + IPv6 prefix (16) + length (1).
     const rd = sub.readBytes(8);
     const ip = sub.readBytes(16);
     const plen = sub.readUint8();
     children.push({ name: 'VPN IPv6 Prefix', value: plen, displayValue: 'RD: ' + rdDisplay(rd) + ', Prefix: ' + bytesToIPv6(ip) + '/' + plen, offset: valOff, length: 25 });
-  } else if (subType === 9 && rem >= 13) {
-    // PWid FEC 128 (RFC 4447): Sender PE, Remote PE, VC ID, VC CV type.
+  } else if (subType === 8 && rem >= 14) {
+    // L2 VPN endpoint (RFC 8029 3.2.7): RD (8) + Sender VE ID (2) +
+    // Receiver VE ID (2) + Encapsulation Type (2).
+    const rd = sub.readBytes(8);
+    const senderVe = sub.readUint16();
+    const receiverVe = sub.readUint16();
+    const encap = sub.readUint16();
+    children.push({ name: 'L2 VPN Endpoint', value: senderVe, displayValue: `RD: ${rdDisplay(rd)}, Sender VE ID: ${senderVe}, Receiver VE ID: ${receiverVe}, Encapsulation: ${toHex(encap, 4)}`, offset: valOff, length: 14 });
+  } else if (subType === 9 && rem >= 10) {
+    // Deprecated FEC 128 (RFC 8029 Appendix A.1.1): Remote PE (4) +
+    // PW ID (4) + PW Type (2). The sender's PE is inferred from the IP
+    // source address of the echo request, so no sender PE field is present.
+    const remotePe = sub.readBytes(4);
+    const pwId = sub.readUint32();
+    const pwType = sub.readUint16();
+    children.push({ name: 'Remote PE Address', value: remotePe, displayValue: bytesToIPv4(remotePe), offset: valOff, length: 4 });
+    children.push({ name: 'PW ID (VC ID)', value: pwId, displayValue: String(pwId), offset: valOff + 4, length: 4 });
+    children.push({ name: 'PW Type (Encapsulation)', value: pwType, displayValue: toHex(pwType, 4) + ' (' + pwType + ')', offset: valOff + 8, length: 2 });
+  } else if (subType === 10 && rem >= 14) {
+    // FEC 128 Pseudowire - IPv4 (RFC 8029 3.2.9): Sender PE (4) + Remote PE
+    // (4) + PW ID (4) + PW Type / Encapsulation (2). The trailing 2-octet MBZ
+    // is the 4-byte alignment padding (handled by the caller).
     const senderPe = sub.readBytes(4);
     const remotePe = sub.readBytes(4);
-    const vcId = sub.readUint32();
-    const cvType = sub.readUint8();
+    const pwId = sub.readUint32();
+    const pwType = sub.readUint16();
     children.push({ name: 'Sender PE Address', value: senderPe, displayValue: bytesToIPv4(senderPe), offset: valOff, length: 4 });
     children.push({ name: 'Remote PE Address', value: remotePe, displayValue: bytesToIPv4(remotePe), offset: valOff + 4, length: 4 });
-    children.push({ name: 'VC ID', value: vcId, displayValue: String(vcId), offset: valOff + 8, length: 4 });
-    children.push({ name: 'VC CV Type', value: cvType, displayValue: toHex(cvType, 2), offset: valOff + 12, length: 1 });
-  } else if (subType === 10 && rem >= 8) {
-    // PWid FEC 129 (RFC 5003): AGI + SAII + TAII TLV triplets.
-    const aiNames = ["AGI (Attachment Group ID)", "SAII (Source Attachment ID)", "TAII (Target Attachment ID)"];
+    children.push({ name: 'PW ID (VC ID)', value: pwId, displayValue: String(pwId), offset: valOff + 8, length: 4 });
+    children.push({ name: 'PW Type (Encapsulation)', value: pwType, displayValue: toHex(pwType, 4) + ' (' + pwType + ')', offset: valOff + 12, length: 2 });
+    if (sub.remaining >= 2) {
+      const mbzOff = sub.absoluteOffset;
+      const mbz = sub.readBytes(2);
+      children.push({ name: 'MBZ (Must Be Zero)', value: mbz, displayValue: bytesToHex(mbz), offset: mbzOff, length: 2 });
+    }
+  } else if ((subType === 11 && rem >= 16) || (subType === 25 && rem >= 40)) {
+    // FEC 129 Pseudowire - IPv4/IPv6 (RFC 8029 3.2.10 / 3.2.12): Sender PE,
+    // Remote PE, PW Type, then AGI / SAII / TAII each as Type (1B) + Length
+    // (1B) + Value.
+    const isV6 = subType === 25;
+    const ipLen = isV6 ? 16 : 4;
+    const senderPe = sub.readBytes(ipLen);
+    const remotePe = sub.readBytes(ipLen);
+    const pwType = sub.readUint16();
+    children.push({ name: 'Sender PE Address', value: senderPe, displayValue: isV6 ? bytesToIPv6(senderPe) : bytesToIPv4(senderPe), offset: valOff, length: ipLen });
+    children.push({ name: 'Remote PE Address', value: remotePe, displayValue: isV6 ? bytesToIPv6(remotePe) : bytesToIPv4(remotePe), offset: valOff + ipLen, length: ipLen });
+    children.push({ name: 'PW Type (Encapsulation)', value: pwType, displayValue: toHex(pwType, 4) + ' (' + pwType + ')', offset: valOff + ipLen * 2, length: 2 });
+    const aiNames = ['AGI (Attachment Group Identifier)', 'SAII (Source Attachment ID)', 'TAII (Target Attachment ID)'];
     for (let i = 0; i < 3; i++) {
-      if (sub.remaining < 4) break;
+      if (sub.remaining < 2) break;
       const tOffset = sub.absoluteOffset;
-      const tType = sub.readUint16();
-      const tLen = sub.readUint16();
-      if (tLen > sub.remaining) break;
-      const tVal = sub.readBytes(tLen);
+      const tType = sub.readUint8();
+      const tLen = sub.readUint8();
+      const actual = Math.min(tLen, sub.remaining);
+      const tVal = sub.readBytes(actual);
       children.push({
-        name: aiNames[i] ?? `AI[${i}]`,
+        name: `${aiNames[i] ?? `AI[${i}]`} (Type ${tType})`,
         value: tVal,
-        displayValue: "Type " + tType + ": " + bytesToHex(tVal.subarray(0, Math.min(tLen, 8))) + (tLen > 8 ? "..." : ""),
+        displayValue: `Type ${tType}, ${actual}B: ${bytesToHex(tVal)}`,
         offset: tOffset,
-        length: 4 + tLen,
+        length: 2 + actual,
+        isError: actual < tLen ? true : undefined,
+        tags: actual < tLen ? ['Truncated'] : undefined,
       });
     }
     if (sub.remaining > 0) {
       const rest = sub.readRemaining();
       children.push({ name: 'FEC 129 (remaining)', value: rest, displayValue: bytesToHex(rest), offset: sub.absoluteOffset - rest.length, length: rest.length });
     }
-  } else if (subType === 11 && rem >= 13) {
-    const rd = sub.readBytes(8);
-    const plen = sub.readUint8();
+  } else if ((subType === 12 || subType === 14) && rem >= 5) {
+    // BGP Labeled IPv4 prefix (12) / Generic IPv4 prefix (14):
+    // IPv4 prefix (4) + prefix length (1).
     const ip = sub.readBytes(4);
-    children.push({ name: 'BGP Labeled IPv4 Prefix', value: plen, displayValue: 'RD: ' + rdDisplay(rd) + ', ' + bytesToIPv4(ip) + '/' + plen, offset: valOff, length: 13 });
-  } else if (subType === 12 && rem >= 25) {
-    const rd = sub.readBytes(8);
     const plen = sub.readUint8();
+    const label = subType === 12 ? 'BGP Labeled IPv4 Prefix' : 'Generic IPv4 Prefix';
+    children.push({ name: label, value: plen, displayValue: bytesToIPv4(ip) + '/' + plen, offset: valOff, length: 5 });
+  } else if ((subType === 13 || subType === 15) && rem >= 17) {
+    // BGP Labeled IPv6 prefix (13) / Generic IPv6 prefix (15):
+    // IPv6 prefix (16) + prefix length (1).
     const ip = sub.readBytes(16);
-    children.push({ name: 'BGP Labeled IPv6 Prefix', value: plen, displayValue: 'RD: ' + rdDisplay(rd) + ', ' + bytesToIPv6(ip) + '/' + plen, offset: valOff, length: 25 });
+    const plen = sub.readUint8();
+    const label = subType === 13 ? 'BGP Labeled IPv6 Prefix' : 'Generic IPv6 Prefix';
+    children.push({ name: label, value: plen, displayValue: bytesToIPv6(ip) + '/' + plen, offset: valOff, length: 17 });
+  } else if (subType === 24 && rem >= 38) {
+    // FEC 128 Pseudowire - IPv6 (RFC 8029 3.2.11): Sender PE IPv6 (16) +
+    // Remote PE IPv6 (16) + PW ID (4) + PW Type (2).
+    const senderPe = sub.readBytes(16);
+    const remotePe = sub.readBytes(16);
+    const pwId = sub.readUint32();
+    const pwType = sub.readUint16();
+    children.push({ name: 'Sender PE Address', value: senderPe, displayValue: bytesToIPv6(senderPe), offset: valOff, length: 16 });
+    children.push({ name: 'Remote PE Address', value: remotePe, displayValue: bytesToIPv6(remotePe), offset: valOff + 16, length: 16 });
+    children.push({ name: 'PW ID (VC ID)', value: pwId, displayValue: String(pwId), offset: valOff + 32, length: 4 });
+    children.push({ name: 'PW Type (Encapsulation)', value: pwType, displayValue: toHex(pwType, 4) + ' (' + pwType + ')', offset: valOff + 36, length: 2 });
   } else if (subType === 16) {
     // Nil FEC (RFC 6424): label stack entries without FEC validation.
     let idx = 0;
@@ -612,7 +674,26 @@ function parseFecBody(sub: PacketReader, subType: number, children: ParsedField[
 /** Decode the Target FEC Stack TLV (top-level type 1). */
 function parseTargetFecStack(sub: PacketReader, fields: ParsedField[]): void {
   const fecNames: Record<number, string> = {
-    1: 'LDP IPv4 Prefix', 2: 'LDP IPv6 Prefix', 3: 'RSVP IPv4 LSP', 4: 'RSVP IPv6 LSP', 5: 'VPN IPv4 Prefix', 6: 'VPN IPv6 Prefix', 9: 'PWid FEC 128', 10: 'PWid FEC 129', 11: 'BGP Labeled IPv4', 12: 'BGP Labeled IPv6', 16: 'Nil FEC', 34: 'IGP Prefix SID', 35: 'IGP Adjacency SID', 36: 'IGP LAN Adjacency SID',
+    1: 'LDP IPv4 Prefix',
+    2: 'LDP IPv6 Prefix',
+    3: 'RSVP IPv4 LSP',
+    4: 'RSVP IPv6 LSP',
+    6: 'VPN IPv4 Prefix',
+    7: 'VPN IPv6 Prefix',
+    8: 'L2 VPN Endpoint',
+    9: 'FEC 128 Pseudowire (deprecated)',
+    10: 'FEC 128 Pseudowire',
+    11: 'FEC 129 Pseudowire IPv4',
+    12: 'BGP Labeled IPv4 Prefix',
+    13: 'BGP Labeled IPv6 Prefix',
+    14: 'Generic IPv4 Prefix',
+    15: 'Generic IPv6 Prefix',
+    16: 'Nil FEC',
+    24: 'FEC 128 Pseudowire IPv6',
+    25: 'FEC 129 Pseudowire IPv6',
+    34: 'IGP Prefix SID',
+    35: 'IGP Adjacency SID',
+    36: 'IGP LAN Adjacency SID',
   };
   let idx = 0;
   while (sub.remaining >= 4) {
@@ -648,11 +729,13 @@ function parseTargetFecStack(sub: PacketReader, fields: ParsedField[]): void {
     const pad = pad4(subLen);
     if (pad > 0 && sub.remaining >= pad) {
       const padOffset = sub.absoluteOffset;
-      sub.skip(pad);
+      const padBytes = sub.readBytes(pad);
       fields.push({
-        name: "Sub-TLV Alignment Padding",
-        value: pad,
-        displayValue: pad + " bytes to the 4-byte boundary (RFC 8029)",
+        // FEC 128 (new) carries its trailing 2-octet MBZ in the 4-byte
+        // alignment padding when the Length field is 14 (Huawei doc example).
+        name: subType === 10 ? "MBZ (Must Be Zero)" : "Sub-TLV Alignment Padding",
+        value: subType === 10 ? padBytes : pad,
+        displayValue: subType === 10 ? bytesToHex(padBytes) + " (MBZ padding)" : pad + " bytes to the 4-byte boundary (RFC 8029)",
         offset: padOffset,
         length: pad,
       });
@@ -684,9 +767,29 @@ export function parseMplsPing(reader: PacketReader, context: ParseContext): Pars
   fields.push({
     name: "Global Flags",
     value: globalFlags,
-    displayValue: toHex(globalFlags, 4),
+    displayValue: toHex(globalFlags, 4) + ' (Validate FEC Stack: ' + ((globalFlags & 0x0001) !== 0 ? 1 : 0) + ')',
     offset: gFlagsOffset,
     length: 2,
+    children: [
+        {
+          name: 'Validate FEC Stack',
+          value: globalFlags & 0x0001,
+          displayValue: (globalFlags & 0x0001) !== 0 ? '1 (validate)' : '0 (do not validate)',
+          offset: gFlagsOffset,
+          length: 2,
+          bitOffset: 15,
+          bitLength: 1,
+        },
+        {
+          name: 'Reserved',
+          value: globalFlags & 0xfffe,
+          displayValue: toHex(globalFlags & 0xfffe, 4),
+          offset: gFlagsOffset,
+          length: 2,
+          bitOffset: 0,
+          bitLength: 15,
+        },
+      ],
   });
 
   // Message Type (1B) / Reply Mode (1B).
@@ -911,6 +1014,44 @@ export function parseMplsPing(reader: PacketReader, context: ParseContext): Pars
         offset: srcOff,
         length: srcBytes.length,
       });
+    } else if (tlvType === 5) {
+      // Vendor Enterprise Number TLV (RFC 8029 3.6): Length is always 4; the
+      // value is the IANA Private Enterprise Number in network order.
+      if (body.remaining >= 4) {
+        const entOff = body.absoluteOffset;
+        const enterprise = body.readUint32();
+        const entNames: Record<number, string> = { 9: 'Cisco', 2011: 'Huawei', 2636: 'Juniper', 6527: 'Nokia' };
+        children.push({
+          name: 'Enterprise Number',
+          value: enterprise,
+          displayValue: `${enterprise}${entNames[enterprise] ? ' (' + entNames[enterprise] + ')' : ''} (${toHex(enterprise, 8)})`,
+          offset: entOff,
+          length: 4,
+        });
+      }
+      if (body.remaining > 0) {
+        const rest = body.readRemaining();
+        children.push({ name: 'Vendor Data', value: rest, displayValue: bytesToHex(rest), offset: body.absoluteOffset - rest.length, length: rest.length });
+      }
+    } else if (tlvType >= 64512) {
+      // Vendor Private TLV (64512-65535): 4-octet Vendor Enterprise Number
+      // (Wireshark displays it as "Vendor Id") followed by opaque vendor data.
+      if (body.remaining >= 4) {
+        const entOff = body.absoluteOffset;
+        const enterprise = body.readUint32();
+        const entNames: Record<number, string> = { 9: 'Cisco', 2011: 'Huawei', 2636: 'Juniper', 6527: 'Nokia' };
+        children.push({
+          name: 'Vendor Id (Enterprise Number)',
+          value: enterprise,
+          displayValue: `${enterprise}${entNames[enterprise] ? ' (' + entNames[enterprise] + ')' : ''} (${toHex(enterprise, 8)})`,
+          offset: entOff,
+          length: 4,
+        });
+      }
+      if (body.remaining > 0) {
+        const rest = body.readRemaining();
+        children.push({ name: 'Vendor Private Value', value: rest, displayValue: bytesToHex(rest.subarray(0, Math.min(rest.length, 32))) + (rest.length > 32 ? '...' : ''), offset: body.absoluteOffset - rest.length, length: rest.length });
+      }
     } else {
       if (body.remaining > 0) {
         const rest = body.readRemaining();

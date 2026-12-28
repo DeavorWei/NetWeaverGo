@@ -52,14 +52,8 @@ const RI_TLV_NAMES: Record<number, string> = {
   7: 'Node/Prefix Tag',
   8: 'SR-Algorithm',
   9: 'SID/Label Range',
-  15: 'SRLB (Segment Routing Local Block)',
-};
-
-/** Extended Prefix / Extended Link TLV & Sub-TLV names (RFC 7684 / RFC 8665). */
-const EXT_TLV_NAMES: Record<number, string> = {
-  1: 'Extended Prefix TLV / Extended Link TLV',
-  2: 'Prefix-SID / Adj-SID Sub-TLV',
-  3: 'LAN Adj-SID Sub-TLV',
+  14: 'SRLB (Segment Routing Local Block)',
+  15: 'SRMS Preference',
 };
 
 /** TE LSA TLV & Sub-TLV names (RFC 3630). */
@@ -96,6 +90,37 @@ function addField(
   return field;
 }
 
+/** OSPFv2 Options bits (RFC 2328 / RFC 5250 / RFC 5340): 8-bit field. */
+const OSPF_OPTION_BITS: { mask: number; name: string }[] = [
+  { mask: 0x80, name: 'DN' },
+  { mask: 0x40, name: 'O' },
+  { mask: 0x20, name: 'DC' },
+  { mask: 0x10, name: 'L' },
+  { mask: 0x08, name: 'NP' },
+  { mask: 0x04, name: 'MC' },
+  { mask: 0x02, name: 'E' },
+  { mask: 0x01, name: 'MT' },
+];
+
+function formatOspfOptions(value: number): string {
+  const parts = OSPF_OPTION_BITS.map((b) => `${b.name}:${(value & b.mask) !== 0 ? 1 : 0}`);
+  return `${toHex(value, 2)} (${parts.join(', ')})`;
+}
+
+/** Build a unified 8-bit OSPFv2 Options field (Hello / DD / every LSA header). */
+function makeOspfOptionsField(name: string, value: number, offset: number): ParsedField {
+  const children: ParsedField[] = OSPF_OPTION_BITS.map((b, i) => ({
+    name: b.name,
+    value: (value & b.mask) !== 0 ? 1 : 0,
+    displayValue: `${(value & b.mask) !== 0 ? 1 : 0}`,
+    offset,
+    length: 1,
+    bitOffset: i,
+    bitLength: 1,
+  }));
+  return { name, value, displayValue: formatOspfOptions(value), offset, length: 1, children };
+}
+
 interface OspfDecodeState { sr: boolean }
 
 /** Verify the OSPFv2 checksum (AuType 0/1): zero the checksum + auth bytes, RFC 1071. */
@@ -123,12 +148,52 @@ function forEachTlv(sub: PacketReader, cb: (tlvType: number, tlvStart: number, v
   }
 }
 
-/** Router Information LSA TLVs (Opaque Type 4): SR-Algorithm (8), SID/Label Range (9), SRLB (15). */
+/** Read a 3-byte label (20 rightmost bits) or a 4-byte SID from SID/Label value bytes. */
+function readSidValue(sub: PacketReader): { value: number; label: boolean; display: string; offset: number; length: number } | null {
+  if (sub.remaining >= 4) {
+    const offset = sub.absoluteOffset;
+    const sid = sub.readUint32();
+    return { value: sid, label: false, display: `SID ${sid} (${toHex(sid, 8)})`, offset, length: 4 };
+  }
+  if (sub.remaining >= 3) {
+    const offset = sub.absoluteOffset;
+    const raw = sub.readUint24();
+    const label = raw & 0xfffff; // 20 rightmost bits (RFC 8665 §2.1)
+    return { value: label, label: true, display: `Label ${label} (raw ${toHex(raw, 6)})`, offset, length: 3 };
+  }
+  return null;
+}
+
+/** SID/Label Sub-TLV (Type 1; legacy Type 116 accepted): 3B label or 4B SID. */
+function decodeSidLabelSubTlv(sub: PacketReader, list: ParsedField[], tlvStart: number, tlvType: number): string {
+  const isSidLabel = tlvType === 1 || tlvType === 116;
+  const name = isSidLabel ? 'SID/Label Sub-TLV' : `Sub-TLV ${tlvType}`;
+  const children: ParsedField[] = [];
+  let display = bytesToHex(sub.peekBytes(sub.remaining));
+  if (isSidLabel) {
+    const v = readSidValue(sub);
+    if (v) {
+      addField(children, v.label ? 'SID (Label)' : 'SID', v.value, v.display, v.offset, v.length);
+      display = v.display;
+    } else if (sub.remaining > 0) {
+      const rest = sub.readRemaining();
+      display = bytesToHex(rest);
+      addField(children, 'Raw Data', bytesToHex(rest), bytesToHex(rest), tlvStart + 4, rest.length);
+    }
+  } else if (sub.remaining > 0) {
+    const rest = sub.readRemaining();
+    display = bytesToHex(rest);
+    addField(children, 'Raw Data', bytesToHex(rest), bytesToHex(rest), tlvStart + 4, rest.length);
+  }
+  addField(list, name, display, display, tlvStart, 4 + sub.length, children);
+  return display;
+}
+
+/** Router Information LSA TLVs (Opaque Type 4): SR-Algorithm (8), SID/Label Range (9), SRLB (14), SRMS Preference (15). */
 function decodeRouterInformation(sub: PacketReader, list: ParsedField[], tlvStart: number, tlvType: number): void {
   const name = RI_TLV_NAMES[tlvType] ?? `Router Information TLV ${tlvType}`;
   const children: ParsedField[] = [];
-  let display = bytesToHex(sub.readBytes(sub.remaining));
-  sub.seek(0);
+  let display = bytesToHex(sub.peekBytes(sub.remaining));
   if (tlvType === 8) {
     const algos: string[] = [];
     while (sub.remaining >= 1) {
@@ -138,124 +203,157 @@ function decodeRouterInformation(sub: PacketReader, list: ParsedField[], tlvStar
       addField(children, `Algorithm[${algos.length - 1}]`, algo, `${algo}${algo === 0 ? ' (SPF)' : algo === 1 ? ' (Strict SPF)' : ''}`, off, 1);
     }
     display = `SR-Algorithm: ${algos.join(', ')}`;
-  } else if (tlvType === 9 || tlvType === 15) {
-    // RFC 8665 §3.1: Range Size (3B) + Reserved (1B) + SID/Label Sub-TLV (Type 1)
+  } else if (tlvType === 9 || tlvType === 14) {
+    // RFC 8665 §3.2/§3.3: Range Size (3B) + Reserved (1B) + SID/Label Sub-TLV.
     if (sub.remaining >= 4) {
       const rangeOff = sub.absoluteOffset;
       const rangeSize = sub.readUint24();
-      sub.readUint8(); // reserved
+      const reserved = sub.readUint8();
       addField(children, 'Range Size', rangeSize, `${rangeSize} labels/SIDs`, rangeOff, 3);
-      if (sub.remaining >= 4) {
+      addField(children, 'Reserved', reserved, toHex(reserved, 2), rangeOff + 3, 1);
+      let startDisplay = '';
+      while (sub.remaining >= 4) {
+        const stStart = sub.absoluteOffset;
         const stType = sub.readUint16();
         const stLen = sub.readUint16();
         const vSub = sub.createSubReader(stLen);
-        if ((stType === 1 || stType === 116) && vSub.remaining >= 3) {
-          const off = vSub.absoluteOffset;
-          const label = vSub.length === 4 ? vSub.readUint32() : (vSub.readUint24() >>> 4);
-          addField(children, 'SID/Label', label, `${label}`, off, vSub.length);
-          display = `${tlvType === 9 ? 'SID/Label Range' : 'SRLB'}: Size ${rangeSize}, Start ${label}`;
-        } else {
-          display = `${name}: Size ${rangeSize}`;
-        }
-      } else {
-        display = `${name}: Size ${rangeSize}`;
+        startDisplay = decodeSidLabelSubTlv(vSub, children, stStart, stType);
+        const pad = (4 - (stLen % 4)) % 4;
+        if (pad > 0 && sub.remaining > 0) sub.skip(Math.min(pad, sub.remaining));
       }
+      display = `${tlvType === 9 ? 'SID/Label Range' : 'SRLB'}: Size ${rangeSize}${startDisplay ? `, Start ${startDisplay}` : ''}`;
+    }
+  } else if (tlvType === 15) {
+    // RFC 8665 §3.4: SRMS Preference (1B) + Reserved (3B).
+    if (sub.remaining >= 4) {
+      const off = sub.absoluteOffset;
+      const preference = sub.readUint8();
+      const reserved = sub.readUint24();
+      addField(children, 'Preference', preference, `${preference}`, off, 1);
+      addField(children, 'Reserved', reserved, toHex(reserved, 6), off + 1, 3);
+      display = `SRMS Preference: ${preference}`;
     }
   }
   addField(list, name, display, display, tlvStart, 4 + sub.length, children);
 }
 
-/** Prefix-SID Sub-TLV (RFC 8665): Flags + MTID + Algo + SID/Index. */
+/** Prefix-SID Sub-TLV (RFC 8665 §5): Flags + Reserved + MT-ID + Algorithm + 3B label / 4B index. */
 function decodePrefixSid(sub: PacketReader, list: ParsedField[], tlvStart: number, tlvType: number): void {
-  const name = EXT_TLV_NAMES[tlvType] ?? `Sub-TLV ${tlvType}`;
+  const name = tlvType === 2 ? 'Prefix-SID Sub-TLV' : `Sub-TLV ${tlvType}`;
   const children: ParsedField[] = [];
-  let display = bytesToHex(sub.readBytes(sub.remaining));
-  sub.seek(0);
+  let display = bytesToHex(sub.peekBytes(sub.remaining));
   if (sub.remaining >= 4) {
     const flagOff = sub.absoluteOffset;
     const flags = sub.readUint8();
+    const reserved = sub.readUint8();
     const mtid = sub.readUint8();
     const algo = sub.readUint8();
-    sub.readUint8(); // reserved
-    addField(children, 'Flags', flags, `${toHex(flags, 2)} (NP: ${(flags >>> 6) & 1}, M: ${(flags >>> 5) & 1}, E: ${(flags >>> 4) & 1}, V: ${(flags >>> 3) & 1}, L: ${(flags >>> 2) & 1})`, flagOff, 1);
-    addField(children, 'MT ID', mtid, `${mtid}`, flagOff + 1, 1);
-    addField(children, 'Algorithm', algo, `${algo}`, flagOff + 2, 1);
+    addField(children, 'Flags', flags, `${toHex(flags, 2)} (NP:${(flags >>> 6) & 1}, M:${(flags >>> 5) & 1}, E:${(flags >>> 4) & 1}, V:${(flags >>> 3) & 1}, L:${(flags >>> 2) & 1})`, flagOff, 1);
+    addField(children, 'Reserved', reserved, toHex(reserved, 2), flagOff + 1, 1);
+    addField(children, 'MT ID', mtid, `${mtid}`, flagOff + 2, 1);
+    addField(children, 'Algorithm', algo, `${algo}`, flagOff + 3, 1);
+    const vFlag = (flags & 0x08) !== 0;
+    const lFlag = (flags & 0x04) !== 0;
     let sidDisplay = '';
-    if (((flags & 0x0c) === 0x0c && sub.remaining >= 3) || sub.remaining === 3) {
+    if (vFlag && lFlag && sub.remaining >= 3) {
       const off = sub.absoluteOffset;
-      const label = sub.readUint24() >>> 4;
-      sidDisplay = `Label: ${label}`;
+      const label = sub.readUint24() & 0xfffff;
+      sidDisplay = `Label ${label}`;
       addField(children, 'SID (Label)', label, `${label}`, off, 3);
     } else if (sub.remaining >= 4) {
       const off = sub.absoluteOffset;
       const index = sub.readUint32();
-      sidDisplay = `SID Index: ${index}`;
+      sidDisplay = `Index ${index}`;
       addField(children, 'SID Index', index, `${index}`, off, 4);
     } else if (sub.remaining >= 3) {
       const off = sub.absoluteOffset;
-      const index = sub.readUint24();
-      sidDisplay = `SID Index: ${index}`;
-      addField(children, 'SID Index', index, `${index}`, off, 3);
+      const label = sub.readUint24() & 0xfffff;
+      sidDisplay = `Label ${label}`;
+      addField(children, 'SID (Label)', label, `${label}`, off, 3);
     }
-    display = `${name}: Flags ${toHex(flags, 2)}, MTID ${mtid}, Algo ${algo}${sidDisplay ? `, ${sidDisplay}` : ''}`;
+    display = `${name}: Flags ${toHex(flags, 2)}, MT-ID ${mtid}, Algorithm ${algo}${sidDisplay ? `, ${sidDisplay}` : ''}`;
   }
   addField(list, name, display, display, tlvStart, 4 + sub.length, children);
 }
 
-/** Extended Link TLV (RFC 7684): Link Type + IDs + Adj-SID / LAN Adj-SID Sub-TLVs. */
-function decodeExtendedLink(sub: PacketReader, list: ParsedField[], tlvStart: number, tlvType: number): void {
-  const name = EXT_TLV_NAMES[tlvType] ?? `Sub-TLV ${tlvType}`;
+/** Adj-SID (Type 2) / LAN Adj-SID (Type 3) Sub-TLV (RFC 8665 §6): Flags + Reserved + MT-ID + Weight [+ Neighbor] + SID. */
+function decodeAdjSid(sub: PacketReader, list: ParsedField[], tlvStart: number, tlvType: number): void {
+  const lan = tlvType === 3;
+  const name = lan ? 'LAN Adj-SID Sub-TLV' : 'Adj-SID Sub-TLV';
   const children: ParsedField[] = [];
-  let display = bytesToHex(sub.readBytes(sub.remaining));
-  sub.seek(0);
-  if (tlvType === 2 || tlvType === 3) {
-    // Adj-SID (2) / LAN Adj-SID (3).
-    if (sub.remaining >= 4) {
-      const flagOff = sub.absoluteOffset;
-      const flags = sub.readUint8();
-      const mtid = sub.readUint8();
-      const weight = sub.readUint8();
-      sub.readUint8(); // reserved
-      addField(children, 'Flags', flags, `${toHex(flags, 2)} (B:${(flags >>> 7) & 1}, L:${(flags >>> 6) & 1}, P:${(flags >>> 5) & 1}, V:${(flags >>> 4) & 1})`, flagOff, 1);
-      addField(children, 'MT ID', mtid, `${mtid}`, flagOff + 1, 1);
-      addField(children, 'Weight', weight, `${weight}`, flagOff + 2, 1);
-      if (tlvType === 3 && sub.remaining >= 4) {
-        const off = sub.absoluteOffset;
-        const neighbor = bytesToIPv4(sub.readBytes(4));
-        addField(children, 'Neighbor Router ID', neighbor, neighbor, off, 4);
-        display = `LAN Adj-SID: Weight ${weight}, Neighbor ${neighbor}`;
-      } else if (sub.remaining >= 3) {
-        const off = sub.absoluteOffset;
-        if ((flags & 0x40) !== 0) {
-          const label = sub.readUint24() >>> 4;
-          addField(children, 'SID (Label)', label, `${label}`, off, 3);
-          display = `Adj-SID Label: ${label}, Weight ${weight}`;
-        } else if (sub.remaining >= 4) {
-          const index = sub.readUint32();
-          addField(children, 'SID Index', index, `${index}`, off, 4);
-          display = `Adj-SID Index: ${index}, Weight ${weight}`;
-        }
-      }
+  let display = bytesToHex(sub.peekBytes(sub.remaining));
+  if (sub.remaining >= 4) {
+    const flagOff = sub.absoluteOffset;
+    const flags = sub.readUint8();
+    const reserved = sub.readUint8();
+    const mtid = sub.readUint8();
+    const weight = sub.readUint8();
+    addField(children, 'Flags', flags, `${toHex(flags, 2)} (B:${(flags >>> 7) & 1}, V:${(flags >>> 6) & 1}, L:${(flags >>> 5) & 1}, G:${(flags >>> 4) & 1}, P:${(flags >>> 3) & 1})`, flagOff, 1);
+    addField(children, 'Reserved', reserved, toHex(reserved, 2), flagOff + 1, 1);
+    addField(children, 'MT ID', mtid, `${mtid}`, flagOff + 2, 1);
+    addField(children, 'Weight', weight, `${weight}`, flagOff + 3, 1);
+    let neighbor = '';
+    if (lan && sub.remaining >= 4) {
+      const off = sub.absoluteOffset;
+      neighbor = bytesToIPv4(sub.readBytes(4));
+      addField(children, 'Neighbor Router ID', neighbor, neighbor, off, 4);
     }
-  } else if (tlvType === 1) {
-    // RFC 7684 §2.1 Extended Link TLV: Link Type (1B) + Reserved (3B) + Link ID (4B) + Link Data (4B).
-    if (sub.remaining >= 12) {
-      const ltOff = sub.absoluteOffset;
-      const linkType = sub.readUint8();
-      sub.skip(3); // reserved (3 bytes)
-      const linkId = bytesToIPv4(sub.readBytes(4));
-      const linkData = bytesToIPv4(sub.readBytes(4));
-      addField(children, 'Link Type', linkType, `${linkType} (1=P2P, 2=Transit, 3=Stub, 4=Virtual)`, ltOff, 1);
-      addField(children, 'Link ID', linkId, linkId, ltOff + 4, 4);
-      addField(children, 'Link Data', linkData, linkData, ltOff + 8, 4);
-      // Nested Sub-TLVs (Adj-SID / LAN Adj-SID).
-      forEachTlv(sub, (st, stStart, stSub) => {
-        decodeExtendedLink(stSub, children, stStart, st);
-      });
-      display = `Extended Link TLV: Link Type ${linkType}, ID ${linkId}`;
+    const vFlag = (flags & 0x40) !== 0;
+    const lFlag = (flags & 0x20) !== 0;
+    let sidDisplay = '';
+    if (vFlag && lFlag && sub.remaining >= 3) {
+      const off = sub.absoluteOffset;
+      const label = sub.readUint24() & 0xfffff;
+      sidDisplay = `Label ${label}`;
+      addField(children, 'SID (Label)', label, `${label}`, off, 3);
+    } else if (sub.remaining >= 4) {
+      const off = sub.absoluteOffset;
+      const index = sub.readUint32();
+      sidDisplay = `Index ${index}`;
+      addField(children, 'SID Index', index, `${index}`, off, 4);
+    } else if (sub.remaining >= 3) {
+      const off = sub.absoluteOffset;
+      const label = sub.readUint24() & 0xfffff;
+      sidDisplay = `Label ${label}`;
+      addField(children, 'SID (Label)', label, `${label}`, off, 3);
     }
+    display = `${name}: Weight ${weight}${neighbor ? `, Neighbor ${neighbor}` : ''}${sidDisplay ? `, ${sidDisplay}` : ''}`;
   }
   addField(list, name, display, display, tlvStart, 4 + sub.length, children);
+}
+
+/** Extended Link TLV sub-TLVs (RFC 7684 §3.1 / RFC 8665 §6). */
+function decodeExtendedLinkSubTlv(sub: PacketReader, list: ParsedField[], tlvStart: number, tlvType: number): void {
+  if (tlvType === 1 || tlvType === 116) {
+    decodeSidLabelSubTlv(sub, list, tlvStart, tlvType);
+  } else if (tlvType === 2 || tlvType === 3) {
+    decodeAdjSid(sub, list, tlvStart, tlvType);
+  } else {
+    const raw = sub.readBytes(sub.remaining);
+    addField(list, `Sub-TLV ${tlvType}`, bytesToHex(raw), `Sub-TLV ${tlvType}: ${bytesToHex(raw)}`, tlvStart, 4 + raw.length);
+  }
+}
+
+/** Extended Link TLV (RFC 7684 §3.1): Link Type + Reserved + Link ID + Link Data + Sub-TLVs. */
+function decodeExtendedLinkTlv(sub: PacketReader, list: ParsedField[], tlvStart: number): void {
+  const children: ParsedField[] = [];
+  let display = bytesToHex(sub.peekBytes(sub.remaining));
+  if (sub.remaining >= 12) {
+    const ltOff = sub.absoluteOffset;
+    const linkType = sub.readUint8();
+    const reserved = sub.readUint24();
+    const linkId = bytesToIPv4(sub.readBytes(4));
+    const linkData = bytesToIPv4(sub.readBytes(4));
+    addField(children, 'Link Type', linkType, `${linkType} (1=P2P, 2=Transit, 3=Stub, 4=Virtual)`, ltOff, 1);
+    addField(children, 'Reserved', reserved, toHex(reserved, 6), ltOff + 1, 3);
+    addField(children, 'Link ID', linkId, linkId, ltOff + 4, 4);
+    addField(children, 'Link Data', linkData, linkData, ltOff + 8, 4);
+    forEachTlv(sub, (st, stStart, stSub) => {
+      decodeExtendedLinkSubTlv(stSub, children, stStart, st);
+    });
+    display = `Extended Link TLV: Link Type ${linkType}, ID ${linkId}`;
+  }
+  addField(list, 'Extended Link TLV', display, display, tlvStart, 4 + sub.length, children);
 }
 
 /** TE LSA TLVs (Opaque Type 1, RFC 3630): Router Address / Link TLV. */
@@ -335,10 +433,13 @@ function decodeOpaqueLsaBody(
   forEachTlv(body, (tlvType, tlvStart, vSub) => {
     if (opaqueType === 4) {
       decodeRouterInformation(vSub, list, tlvStart, tlvType);
-      if (tlvType === 8 || tlvType === 9 || tlvType === 15) state.sr = true;
+      if (tlvType === 8 || tlvType === 9 || tlvType === 14 || tlvType === 15) state.sr = true;
     } else if (opaqueType === 7) {
       if (tlvType === 1) {
         decodeExtendedPrefixTlv(vSub, list, tlvStart);
+        state.sr = true;
+      } else if (tlvType === 2) {
+        decodeExtendedPrefixRangeTlv(vSub, list, tlvStart);
         state.sr = true;
       } else {
         const raw = vSub.readBytes(vSub.remaining);
@@ -346,7 +447,13 @@ function decodeOpaqueLsaBody(
         addField(list, `TLV ${tlvType}`, hex, `TLV ${tlvType}: ${hex.slice(0, 48)}`, tlvStart, 4 + vSub.length);
       }
     } else if (opaqueType === 8) {
-      decodeExtendedLink(vSub, list, tlvStart, tlvType);
+      if (tlvType === 1) {
+        decodeExtendedLinkTlv(vSub, list, tlvStart);
+      } else {
+        const raw = vSub.readBytes(vSub.remaining);
+        const hex = bytesToHex(raw);
+        addField(list, `TLV ${tlvType}`, hex, `TLV ${tlvType}: ${hex.slice(0, 48)}`, tlvStart, 4 + vSub.length);
+      }
       state.sr = true;
     } else if (opaqueType === 1) {
       decodeTeLsaTlv(vSub, list, tlvStart, tlvType);
@@ -357,38 +464,78 @@ function decodeOpaqueLsaBody(
   });
 }
 
-/** Extended Prefix TLV (RFC 7684): Route Type + Flags + AF + Prefix + Prefix-SID Sub-TLVs. */
+function formatExtAf(af: number): string {
+  return af === 0 ? 'IPv4 Unicast (0)' : af === 2 ? 'IPv6 (2)' : `AF ${af}`;
+}
+
+/** Extended Prefix sub-TLVs: SID/Label (1), Prefix-SID (2). */
+function decodeExtendedPrefixSubTlv(sub: PacketReader, list: ParsedField[], tlvStart: number, tlvType: number): void {
+  if (tlvType === 1 || tlvType === 116) {
+    decodeSidLabelSubTlv(sub, list, tlvStart, tlvType);
+  } else if (tlvType === 2) {
+    decodePrefixSid(sub, list, tlvStart, tlvType);
+  } else {
+    const raw = sub.readBytes(sub.remaining);
+    addField(list, `Sub-TLV ${tlvType}`, bytesToHex(raw), `Sub-TLV ${tlvType}: ${bytesToHex(raw)}`, tlvStart, 4 + raw.length);
+  }
+}
+
+/** Extended Prefix TLV (RFC 7684 §2.1): Route Type + Prefix Length + AF + Flags + Prefix(4B-aligned) + Sub-TLVs. */
 function decodeExtendedPrefixTlv(sub: PacketReader, list: ParsedField[], tlvStart: number): void {
   const children: ParsedField[] = [];
-  let display = bytesToHex(sub.readBytes(sub.remaining));
-  sub.seek(0);
+  let display = bytesToHex(sub.peekBytes(sub.remaining));
   if (sub.remaining >= 4) {
     const rtOff = sub.absoluteOffset;
     const routeType = sub.readUint8();
-    const flags = sub.readUint8();
-    const afi = sub.readUint8();
     const pLen = sub.readUint8();
+    const afi = sub.readUint8();
+    const flags = sub.readUint8();
     addField(children, 'Route Type', routeType, `${routeType} (1=Intra, 3=Inter, 5=External, 7=NSSA)`, rtOff, 1);
-    addField(children, 'Flags', flags, toHex(flags, 2), rtOff + 1, 1);
-    addField(children, 'Address Family', afi, afi === 1 ? 'IPv4 (1)' : afi === 2 ? 'IPv6 (2)' : `${afi}`, rtOff + 2, 1);
-    addField(children, 'Prefix Length', pLen, `${pLen} bits`, rtOff + 3, 1);
-    const byteLen = Math.ceil(pLen / 8);
-    if (sub.remaining >= byteLen && byteLen > 0) {
+    addField(children, 'Prefix Length', pLen, `${pLen} bits`, rtOff + 1, 1);
+    addField(children, 'Address Family', afi, formatExtAf(afi), rtOff + 2, 1);
+    addField(children, 'Flags', flags, `${toHex(flags, 2)} (A:${(flags >>> 7) & 1}, N:${(flags >>> 6) & 1})`, rtOff + 3, 1);
+    // For IPv4 unicast the prefix is always encoded as a 32-bit value.
+    // The address area is consumed as a 4-byte-aligned block before Sub-TLVs.
+    const addrLen = afi === 2 ? 16 : 4;
+    if (sub.remaining >= addrLen) {
       const off = sub.absoluteOffset;
-      const bytes = sub.readBytes(byteLen);
-      const padded = afi === 2 ? new Uint8Array(16) : new Uint8Array(4);
-      padded.set(bytes.subarray(0, padded.length));
-      const prefix = `${afi === 2 ? bytesToIPv6(padded) : bytesToIPv4(padded)}/${pLen}`;
-      addField(children, 'Prefix', prefix, prefix, off, byteLen);
+      const bytes = sub.readBytes(addrLen);
+      const prefix = `${afi === 2 ? bytesToIPv6(bytes) : bytesToIPv4(bytes)}/${pLen}`;
+      addField(children, 'Prefix', prefix, prefix, off, addrLen);
       display = `Extended Prefix: ${prefix}`;
-      const pad = (4 - (byteLen % 4)) % 4;
-      if (pad > 0 && sub.remaining > 0) sub.skip(Math.min(pad, sub.remaining));
     }
     forEachTlv(sub, (st, stStart, stSub) => {
-      decodePrefixSid(stSub, children, stStart, st);
+      decodeExtendedPrefixSubTlv(stSub, children, stStart, st);
     });
   }
-  addField(list, EXT_TLV_NAMES[1] ?? 'Extended Prefix TLV', display, display, tlvStart, 4 + sub.length, children);
+  addField(list, 'Extended Prefix TLV', display, display, tlvStart, 4 + sub.length, children);
+}
+
+/** Extended Prefix Range TLV (RFC 8665 §4): Prefix Length + AF + Range Size + Flags + Reserved + Prefix + Sub-TLVs. */
+function decodeExtendedPrefixRangeTlv(sub: PacketReader, list: ParsedField[], tlvStart: number): void {
+  const children: ParsedField[] = [];
+  let display = bytesToHex(sub.peekBytes(sub.remaining));
+  if (sub.remaining >= 12) {
+    const o = sub.absoluteOffset;
+    const pLen = sub.readUint8();
+    const afi = sub.readUint8();
+    const rangeSize = sub.readUint16();
+    const flags = sub.readUint8();
+    const reserved = sub.readUint24();
+    const addr = bytesToIPv4(sub.readBytes(4));
+    const prefix = `${addr}/${pLen}`;
+    addField(children, 'Prefix Length', pLen, `${pLen} bits`, o, 1);
+    addField(children, 'Address Family', afi, formatExtAf(afi), o + 1, 1);
+    addField(children, 'Range Size', rangeSize, `${rangeSize} prefixes`, o + 2, 2);
+    addField(children, 'Flags', flags, `${toHex(flags, 2)} (IA:${(flags >>> 7) & 1})`, o + 4, 1);
+    addField(children, 'Reserved', reserved, toHex(reserved, 6), o + 5, 3);
+    addField(children, 'Address Prefix', prefix, prefix, o + 8, 4);
+    display = `Extended Prefix Range: ${prefix}, ${rangeSize} prefixes`;
+    forEachTlv(sub, (st, stStart, stSub) => {
+      decodeExtendedPrefixSubTlv(stSub, children, stStart, st);
+    });
+  }
+  addField(list, 'Extended Prefix Range TLV', display, display, tlvStart, 4 + sub.length, children);
 }
 
 /** Full LSA body decoding for the LSU message body (RFC 2328 + Opaque). */
@@ -420,23 +567,42 @@ function decodeLsaBody(
         const linkType = body.readUint8();
         const tos = body.readUint8();
         const metric = body.readUint16();
-        const tosBytes = Math.min(tos * 4, body.remaining);
-        if (tosBytes > 0) body.skip(tosBytes);
         const ltName = linkType === 1 ? 'P2P' : linkType === 2 ? 'Transit' : linkType === 3 ? 'Stub' : linkType === 4 ? 'Virtual' : `Type ${linkType}`;
+        const linkChildren: ParsedField[] = [
+          { name: 'Link ID', value: linkId, displayValue: linkId, offset: lStart, length: 4 },
+          { name: 'Link Data', value: linkData, displayValue: linkData, offset: lStart + 4, length: 4 },
+          { name: 'Link Type', value: linkType, displayValue: `${ltName} (${linkType})`, offset: lStart + 8, length: 1 },
+          { name: 'Number of TOS', value: tos, displayValue: `${tos}`, offset: lStart + 9, length: 1 },
+          { name: 'Metric', value: metric, displayValue: `${metric}`, offset: lStart + 10, length: 2 },
+        ];
+        // RFC 2328 §A.4.2: each TOS entry is TOS (1B) + 0 (1B) + TOS metric (2B).
+        for (let t = 0; t < tos; t++) {
+          if (body.remaining < 4) break;
+          const tOff = body.absoluteOffset;
+          const tosValue = body.readUint8();
+          const reservedZero = body.readUint8();
+          const tosMetric = body.readUint16();
+          linkChildren.push({
+            name: `TOS[${t}]`,
+            value: tosMetric,
+            displayValue: `TOS ${tosValue}, Metric ${tosMetric}`,
+            offset: tOff,
+            length: 4,
+            children: [
+              { name: 'TOS', value: tosValue, displayValue: `${tosValue}`, offset: tOff, length: 1 },
+              { name: 'Reserved', value: reservedZero, displayValue: toHex(reservedZero, 2), offset: tOff + 1, length: 1 },
+              { name: 'TOS Metric', value: tosMetric, displayValue: `${tosMetric}`, offset: tOff + 2, length: 2 },
+            ],
+          });
+        }
         addField(
           children,
           `Link[${i}]`,
           linkId,
-          `${ltName}: ID ${linkId}, Data ${linkData}, Metric ${metric}`,
+          `${ltName}: ID ${linkId}, Data ${linkData}, Metric ${metric}${tos > 0 ? `, ${tos} TOS metric(s)` : ''}`,
           lStart,
-          12 + tosBytes,
-          [
-            { name: 'Link ID', value: linkId, displayValue: linkId, offset: lStart, length: 4 },
-            { name: 'Link Data', value: linkData, displayValue: linkData, offset: lStart + 4, length: 4 },
-            { name: 'Link Type', value: linkType, displayValue: `${ltName} (${linkType})`, offset: lStart + 8, length: 1 },
-            { name: 'Number of TOS', value: tos, displayValue: `${tos}`, offset: lStart + 9, length: 1 },
-            { name: 'Metric', value: metric, displayValue: `${metric}`, offset: lStart + 10, length: 2 },
-          ],
+          body.absoluteOffset - lStart,
+          linkChildren,
         );
       }
       break;
@@ -466,6 +632,18 @@ function decodeLsaBody(
       const metric = body.readUint32() & 0xffffff;
       addField(children, 'Network Mask', mask, mask, mOff, 4);
       addField(children, 'Metric', metric, `${metric}`, mOff + 5, 3);
+      // RFC 2328 §A.4.4: optional TOS entries are TOS (1B) + TOS metric (3B).
+      let tosIndex = 0;
+      while (body.remaining >= 4) {
+        const tOff = body.absoluteOffset;
+        const tosValue = body.readUint8();
+        const tosMetric = body.readUint24();
+        addField(children, `TOS[${tosIndex}]`, tosMetric, `TOS ${tosValue}, Metric ${tosMetric}`, tOff, 4, [
+          { name: 'TOS', value: tosValue, displayValue: `${tosValue}`, offset: tOff, length: 1 },
+          { name: 'TOS Metric', value: tosMetric, displayValue: `${tosMetric}`, offset: tOff + 1, length: 3 },
+        ]);
+        tosIndex++;
+      }
       break;
     }
     case 5:
@@ -485,6 +663,26 @@ function decodeLsaBody(
       addField(children, 'Metric', metric, `${metric}`, mOff + 5, 3);
       addField(children, 'Forwarding Address', fwdAddr, fwdAddr, mOff + 8, 4);
       addField(children, 'External Route Tag', tag, `${tag} (${toHex(tag, 8)})`, mOff + 12, 4);
+      // RFC 2328 §A.4.5: additional TOS records are E(1b)+TOS(7b), TOS metric (3B),
+      // Forwarding Address (4B), External Route Tag (4B) = 12 bytes.
+      let tosIndex = 0;
+      while (body.remaining >= 12) {
+        const tOff = body.absoluteOffset;
+        const eTos = body.readUint8();
+        const extraEBit = (eTos >>> 7) & 1;
+        const tosValue = eTos & 0x7f;
+        const tosMetric = body.readUint24();
+        const tosFwd = bytesToIPv4(body.readBytes(4));
+        const tosTag = body.readUint32();
+        addField(children, `TOS[${tosIndex}]`, tosMetric, `E-bit ${extraEBit}, TOS ${tosValue}, Metric ${tosMetric}`, tOff, 12, [
+          { name: 'E-bit', value: extraEBit, displayValue: `${extraEBit}`, offset: tOff, length: 1, bitOffset: 0, bitLength: 1 },
+          { name: 'TOS', value: tosValue, displayValue: `${tosValue}`, offset: tOff, length: 1 },
+          { name: 'TOS Metric', value: tosMetric, displayValue: `${tosMetric}`, offset: tOff + 1, length: 3 },
+          { name: 'Forwarding Address', value: tosFwd, displayValue: tosFwd, offset: tOff + 4, length: 4 },
+          { name: 'External Route Tag', value: tosTag, displayValue: `${tosTag} (${toHex(tosTag, 8)})`, offset: tOff + 8, length: 4 },
+        ]);
+        tosIndex++;
+      }
       break;
     }
     default:
@@ -513,7 +711,7 @@ function parseOspfLsu(sub: PacketReader, list: ParsedField[], state: OspfDecodeS
     const typeName = OSPF_LSA_TYPES[lsType] ?? `Type ${lsType}`;
     const children: ParsedField[] = [
       { name: 'LS Age', value: lsAge, displayValue: `${lsAge} seconds`, offset: lsaStart, length: 2 },
-      { name: 'Options', value: options, displayValue: toHex(options, 2), offset: lsaStart + 2, length: 1 },
+      makeOspfOptionsField('Options', options, lsaStart + 2),
       { name: 'LS Type', value: lsType, displayValue: `${typeName} (${lsType})`, offset: lsaStart + 3, length: 1 },
       { name: 'Link State ID', value: lsId, displayValue: lsId, offset: lsaStart + 4, length: 4 },
       { name: 'Advertising Router', value: advRtr, displayValue: advRtr, offset: lsaStart + 8, length: 4 },
@@ -563,7 +761,7 @@ function parseLsaHeaders(sub: PacketReader, list: ParsedField[]): void {
       length: 20,
       children: [
         { name: 'LS Age', value: lsAge, displayValue: `${lsAge} seconds`, offset: lsaStart, length: 2 },
-        { name: 'Options', value: options, displayValue: toHex(options, 2), offset: lsaStart + 2, length: 1 },
+        makeOspfOptionsField('Options', options, lsaStart + 2),
         { name: 'LS Type', value: lsType, displayValue: `${typeName} (${lsType})`, offset: lsaStart + 3, length: 1 },
         { name: 'Link State ID', value: lsId, displayValue: lsId, offset: lsaStart + 4, length: 4 },
         { name: 'Advertising Router', value: advRtr, displayValue: advRtr, offset: lsaStart + 8, length: 4 },
@@ -730,12 +928,7 @@ function parseOspfHello(body: PacketReader, list: ParsedField[]): void {
   const bdr = bytesToIPv4(body.readBytes(4));
   addField(list, 'Network Mask', mask, mask, helloOff - 4, 4);
   addField(list, 'Hello Interval', helloInterval, `${helloInterval} seconds`, helloOff, 2);
-  addField(list, 'Options', options, `${toHex(options, 2)} (E:${(options >>> 1) & 1}, MC:${(options >>> 2) & 1}, N:${(options >>> 3) & 1}, DC:${(options >>> 5) & 1})`, optOff, 1, [
-    { name: 'External Routing (E)', value: (options >>> 1) & 1, displayValue: `${(options >>> 1) & 1}`, offset: optOff, length: 1, bitOffset: 6, bitLength: 1 },
-    { name: 'Multicast Capable (MC)', value: (options >>> 2) & 1, displayValue: `${(options >>> 2) & 1}`, offset: optOff, length: 1, bitOffset: 5, bitLength: 1 },
-    { name: 'NSSA (N/P)', value: (options >>> 3) & 1, displayValue: `${(options >>> 3) & 1}`, offset: optOff, length: 1, bitOffset: 4, bitLength: 1 },
-    { name: 'Demand Circuit (DC)', value: (options >>> 5) & 1, displayValue: `${(options >>> 5) & 1}`, offset: optOff, length: 1, bitOffset: 2, bitLength: 1 },
-  ]);
+  list.push(makeOspfOptionsField('Options', options, optOff));
   addField(list, 'Router Priority', priority, `${priority}`, optOff + 1, 1);
   addField(list, 'Router Dead Interval', deadInterval, `${deadInterval} seconds`, optOff + 2, 4);
   addField(list, 'Designated Router (DR)', dr, dr, optOff + 6, 4);
@@ -768,7 +961,7 @@ function parseOspfDd(body: PacketReader, list: ParsedField[]): void {
   const flags = body.readUint8();
   const seq = body.readUint32() >>> 0;
   addField(list, 'Interface MTU', mtu, `${mtu} bytes`, mtuOff, 2);
-  addField(list, 'Options', options, `${toHex(options, 2)} (E:${(options >>> 1) & 1}, MC:${(options >>> 2) & 1}, N:${(options >>> 3) & 1}, DC:${(options >>> 5) & 1})`, optOff, 1);
+  list.push(makeOspfOptionsField('Options', options, optOff));
   addField(list, 'DD Flags', flags, `Init(I)=${(flags >>> 2) & 1}, More(M)=${(flags >>> 1) & 1}, Master/Slave(MS)=${flags & 1}`, flagsOff, 1, [
     { name: 'Init (I)', value: (flags >>> 2) & 1, displayValue: ((flags >>> 2) & 1) === 1 ? '1 (Initial DD packet)' : '0', offset: flagsOff, length: 1, bitOffset: 5, bitLength: 1 },
     { name: 'More (M)', value: (flags >>> 1) & 1, displayValue: `${(flags >>> 1) & 1}`, offset: flagsOff, length: 1, bitOffset: 6, bitLength: 1 },

@@ -420,14 +420,23 @@ export function parseFrameRelay(reader: PacketReader, context: ParseContext): Pa
                 } else if (oui === '0080c2') {
                   // IEEE 802.1 bridged protocol (00:80:c2), PID 0x0001 /
                   // 0x0007 carry bridged Ethernet (0x0007 has a 2-byte pad).
-                  fields.push({ name: 'SNAP PID (Bridged)', value: pid, displayValue: `Bridged Ethernet (${toHex(pid, 4)})`, offset: pidOffset, length: 2 });
-                  if (pid === 0x0007 && reader.remaining >= 2 && reader.peekUint16() === 0x0000) {
-                    const padOffset = reader.absoluteOffset;
-                    reader.skip(2);
-                    fields.push({ name: 'Pad', value: 0, displayValue: '0x0000 (bridged frame pad)', offset: padOffset, length: 2 });
+                  const isBridgedEthernet = pid === 0x0001 || pid === 0x0007;
+                  fields.push({
+                    name: 'SNAP PID (Bridged)',
+                    value: pid,
+                    displayValue: isBridgedEthernet ? `Bridged Ethernet (${toHex(pid, 4)})` : `Bridged non-Ethernet (${toHex(pid, 4)})`,
+                    offset: pidOffset,
+                    length: 2,
+                  });
+                  if (isBridgedEthernet) {
+                    if (pid === 0x0007 && reader.remaining >= 2 && reader.peekUint16() === 0x0000) {
+                      const padOffset = reader.absoluteOffset;
+                      reader.skip(2);
+                      fields.push({ name: 'Pad', value: 0, displayValue: '0x0000 (bridged frame pad)', offset: padOffset, length: 2 });
+                    }
+                    next = 'ethernet';
+                    lmiKind = 'SNAP bridged Ethernet';
                   }
-                  next = 'ethernet';
-                  lmiKind = 'SNAP bridged Ethernet';
                 } else {
                   fields.push({
                     name: 'SNAP PID',

@@ -12,7 +12,7 @@ const MSDP_TLV_NAMES: Record<number, string> = {
   2: 'Source-Active Request (SA-Request)',
   3: 'Source-Active Response (SA-Response)',
   4: 'KeepAlive',
-  5: 'Notification',
+  5: 'Reserved (Legacy Notification)',
   6: 'Traceroute In-Progress (MAFS-NAI)',
   7: 'Traceroute Reply (MAFS-NAI)',
 };
@@ -45,7 +45,9 @@ function parseSourceActive(val: PacketReader, isResponse: boolean): TlvResult {
     const prefixLen = val.readUint8();
     const groupAddr = val.readIPv4();
     const srcAddr = val.readIPv4();
-    const sg = `(S: ${srcAddr}, G: ${groupAddr}/${prefixLen})`;
+    // RFC 3618 / Huawei MSDP (S,G) entry: the Sprefix Len is the source
+    // address mask length, NOT the group prefix length.
+    const sg = `(S: ${srcAddr}/${prefixLen}, G: ${groupAddr})`;
     summaries.push(sg);
     children.push({
       name: `(S, G) Entry ${i + 1}`,
@@ -55,7 +57,7 @@ function parseSourceActive(val: PacketReader, isResponse: boolean): TlvResult {
       length: 12,
       children: [
         { name: 'Reserved', value: bytesToHex(reserved), displayValue: bytesToHex(reserved), offset: eStart, length: 3 },
-        { name: 'Prefix Length', value: prefixLen, displayValue: `${prefixLen}`, offset: eStart + 3, length: 1 },
+        { name: 'Sprefix Len (Source Prefix Length)', value: prefixLen, displayValue: `/${prefixLen}`, offset: eStart + 3, length: 1 },
         { name: 'Group Address (G)', value: groupAddr, displayValue: groupAddr, offset: eStart + 4, length: 4 },
         { name: 'Source Address (S)', value: srcAddr, displayValue: srcAddr, offset: eStart + 8, length: 4 },
       ],
@@ -69,23 +71,20 @@ function parseSourceActive(val: PacketReader, isResponse: boolean): TlvResult {
   return { display, children };
 }
 
-/** SA-Request value: Reserved(3) + Group Address(4) + Mask Len(1). */
+/** SA-Request value (RFC 3618): Reserved(1) + Group Address(4) = 5 bytes. */
 function parseSourceActiveRequest(val: PacketReader): TlvResult {
   const children: ParsedField[] = [];
-  if (val.remaining < 8) {
+  if (val.remaining < 5) {
     const rest = val.readRemaining();
     return { display: `${rest.length}B (truncated)`, children: [{ name: 'Value', value: bytesToHex(rest), displayValue: bytesToHex(rest), offset: val.absoluteOffset - rest.length, length: rest.length }] };
   }
   const rOff = val.absoluteOffset;
-  const reserved = val.readBytes(3);
-  children.push({ name: 'Reserved', value: bytesToHex(reserved), displayValue: bytesToHex(reserved), offset: rOff, length: 3 });
+  const reserved = val.readUint8();
+  children.push({ name: 'Reserved', value: reserved, displayValue: toHex(reserved, 2), offset: rOff, length: 1 });
   const gOff = val.absoluteOffset;
   const groupAddr = val.readIPv4();
   children.push({ name: 'Group Address', value: groupAddr, displayValue: groupAddr, offset: gOff, length: 4 });
-  const mOff = val.absoluteOffset;
-  const maskLen = val.readUint8();
-  children.push({ name: 'Mask Length', value: maskLen, displayValue: `/${maskLen}`, offset: mOff, length: 1 });
-  return { display: `SA-Request: G ${groupAddr}/${maskLen}`, children };
+  return { display: `SA-Request: G ${groupAddr}`, children };
 }
 
 /** KeepAlive value: reserved padding only. */

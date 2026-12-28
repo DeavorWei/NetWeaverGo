@@ -11,13 +11,16 @@ import { nextTick } from 'vue';
 import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router';
 import ByteInspectorBar from '@/features/packet-decoder/components/ByteInspectorBar.vue';
 import PacketDocPanel from '@/features/packet-decoder/components/PacketDocPanel.vue';
+import FieldTreeNode from '@/features/packet-decoder/components/FieldTreeNode.vue';
+import ProtocolTreePanel from '@/features/packet-decoder/components/ProtocolTreePanel.vue';
+import PacketSplitWorkspace from '@/features/packet-decoder/components/PacketSplitWorkspace.vue';
 import PcapFrameStrip from '@/features/packet-decoder/components/PcapFrameStrip.vue';
 import SampleLibraryDialog from '@/features/packet-decoder/components/SampleLibraryDialog.vue';
 import VirtualHexViewer from '@/features/packet-decoder/components/VirtualHexViewer.vue';
 import PacketInputBar from '@/features/packet-decoder/components/PacketInputBar.vue';
 import PacketDecoder from '@/views/Tools/PacketDecoder.vue';
 import { decodePacket } from '@/features/packet-decoder/engine';
-import type { DecodeOptions } from '@/features/packet-decoder/engine';
+import type { DecodeOptions, DecodedPacket, ParsedField, ParsedLayer } from '@/features/packet-decoder/engine';
 import { SAMPLE_PACKETS } from '@/features/packet-decoder/data/samples';
 import { toast } from '@/shared/composables/useToast';
 import { routes } from '@/router';
@@ -162,6 +165,51 @@ const SEARCH_RESULT: DocSearchResult = {
 
 const PLACEHOLDER_GIF = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 const PNG_DATA_URL = 'data:image/png;base64,AAAA';
+const PPP_KEY = 'cd_feature_ppp_message_format';
+const MAP_KEY = 'cd_feature_cover';
+const XSS_KEY = 'cd_feature_xss_demo';
+const PPP_DOC: ProtocolDoc = {
+  key: PPP_KEY,
+  id: PPP_KEY,
+  url: 'message/' + PPP_KEY + '.html',
+  title: 'PPP 报文格式',
+  category: '链路层',
+  parentTitle: '链路层',
+  description: 'PPP 帧格式',
+  introHtml: '<p>PPP intro</p>',
+  sections: [{ id: 'sec1', title: '格式', html: '<p>PPP format</p>' }],
+  anchorSectionMap: {},
+};
+const MAP_DOC: ProtocolDoc = {
+  key: MAP_KEY,
+  id: MAP_KEY,
+  url: 'message/' + MAP_KEY + '.html',
+  title: '协议地图',
+  category: '其他',
+  parentTitle: '其他',
+  description: '协议地图热区',
+  introHtml: '<img src="packet-figure://figure/cover.png" usemap="#covermap" alt="协议地图">'
+    + '<map name="covermap">'
+    + '<area shape="rect" coords="0,0,100,50" href="doc://' + ETH_KEY + '">'
+    + '<area shape="circle" coords="50,30,10" href="doc://' + ETH_KEY + '">'
+    + '<area shape="poly" coords="0,0,10,0,10,10" href="doc://' + ETH_KEY + '">'
+    + '</map>',
+  sections: [],
+  anchorSectionMap: {},
+};
+const XSS_DOC: ProtocolDoc = {
+  key: XSS_KEY,
+  id: XSS_KEY,
+  url: 'message/' + XSS_KEY + '.html',
+  title: '配图 XSS 示例',
+  category: '其他',
+  parentTitle: '其他',
+  description: '恶意 alt 文本不能注入标记',
+  introHtml: '<p>正文 packet-figure://figure/missing.png 保留</p>'
+    + '<figure><img src="packet-figure://figure/missing.png" alt=\'<img src=x onerror=alert(1)>\'></figure>',
+  sections: [{ id: 'sec1', title: '示例', html: '<p>XSS 示例</p>' }],
+  anchorSectionMap: {},
+};
 const FRAME_1_HEX = SAMPLE_PACKETS[0]!.hex.toUpperCase();
 const FRAME_2_HEX = SAMPLE_PACKETS[1]!.hex.toUpperCase();
 
@@ -807,5 +855,448 @@ describe('router catch-all', () => {
     await testRouter.push('/definitely/not/a/real/page');
     expect(testRouter.currentRoute.value.path).toBe('/devices');
     expect(testRouter.currentRoute.value.name).toBe('Devices');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 1 audit: PacketDocPanel XSS, load race, protocol map and load-sample
+// ---------------------------------------------------------------------------
+
+describe('PacketDocPanel audit regressions', () => {
+  it('clearDoc invalidates an in-flight document load and resets loading/error state', async () => {
+    const wrapper = mountPanel();
+    await flushPromises();
+    await openDocFromCatalog(wrapper, 'Ethernet II');
+    expect(wrapper.text()).toContain('Ethernet II intro');
+
+    let resolvePending: (doc: ProtocolDoc) => void = () => {};
+    const pending = new Promise<ProtocolDoc>((resolve) => {
+      resolvePending = resolve;
+    });
+    apiMocks.getProtocolDoc.mockImplementationOnce(() => pending);
+
+    await openDocFromCatalog(wrapper, '配图示例');
+    expect(wrapper.text()).toContain('加载文档中');
+
+    await wrapper.get('button[aria-label="关闭文档"]').trigger('click');
+    await nextTick();
+    expect(wrapper.text()).not.toContain('加载文档中');
+    expect(wrapper.text()).not.toContain('配图示例');
+    expect(wrapper.text()).toContain('协议文档');
+
+    resolvePending(FIG_DOC);
+    await flushPromises();
+    await nextTick();
+    expect(wrapper.text()).not.toContain('配图示例');
+    expect(wrapper.find('[data-testid="doc-load-error"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('协议文档');
+  });
+
+  it('emits the linked sample hex together with its startProtocol', async () => {
+    const sample = SAMPLE_PACKETS.find((candidate) => candidate.docKey === PPP_KEY);
+    if (sample === undefined) throw new Error('expected a PPP sample');
+    apiMocks.getProtocolDoc.mockResolvedValueOnce(PPP_DOC);
+    const wrapper = mountPanel(PPP_KEY);
+    await flushPromises();
+    await clickButton(wrapper, '载入示例');
+    expect(wrapper.emitted('load-sample')).toEqual([[sample.hex, sample.startProtocol]]);
+  });
+
+  it('rescales image-map area coords on load and resize and disconnects on unmount', async () => {
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      readonly observed: Element[] = [];
+      disconnected = false;
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        FakeResizeObserver.instances.push(this);
+      }
+      observe(target: Element): void {
+        this.observed.push(target);
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        this.disconnected = true;
+      }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    try {
+      apiMocks.getDocFigure.mockResolvedValue(PNG_DATA_URL);
+      apiMocks.getProtocolDoc.mockResolvedValueOnce(MAP_DOC);
+      const wrapper = mountPanel(MAP_KEY);
+      await flushPromises();
+      await settle(30);
+      await nextTick();
+
+      const imageWrapper = wrapper.get('img[usemap="#covermap"]');
+      const img = imageWrapper.element as HTMLImageElement;
+      Object.defineProperty(img, 'naturalWidth', { value: 1000, configurable: true });
+      Object.defineProperty(img, 'naturalHeight', { value: 500, configurable: true });
+      Object.defineProperty(img, 'clientWidth', { value: 600, configurable: true });
+      Object.defineProperty(img, 'clientHeight', { value: 100, configurable: true });
+
+      await imageWrapper.trigger('load');
+      await nextTick();
+      const areas = wrapper.findAll('area');
+      expect(areas).toHaveLength(3);
+      expect(areas[0]!.attributes('coords')).toBe('0,0,60,10');
+      expect(areas[1]!.attributes('coords')).toBe('30,6,4');
+      expect(areas[2]!.attributes('coords')).toBe('0,0,6,0,6,2');
+      expect(areas[0]!.attributes('data-orig-coords')).toBe('0,0,100,50');
+
+      const observer = FakeResizeObserver.instances[FakeResizeObserver.instances.length - 1];
+      if (observer === undefined) throw new Error('expected a ResizeObserver instance');
+      expect(observer.observed).toContain(img);
+      Object.defineProperty(img, 'clientWidth', { value: 300, configurable: true });
+      Object.defineProperty(img, 'clientHeight', { value: 50, configurable: true });
+      observer.callback(
+        [{ target: img } as unknown as ResizeObserverEntry],
+        observer as unknown as ResizeObserver,
+      );
+      await nextTick();
+      expect(areas[0]!.attributes('coords')).toBe('0,0,30,5');
+      expect(areas[1]!.attributes('coords')).toBe('15,3,2');
+      expect(areas[2]!.attributes('coords')).toBe('0,0,3,0,3,1');
+      expect(areas[0]!.attributes('data-orig-coords')).toBe('0,0,100,50');
+
+      wrapper.unmount();
+      expect(observer.disconnected).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rebinds image-map observers when a cached document is reopened during another load', async () => {
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      readonly observed: Element[] = [];
+      disconnected = false;
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        FakeResizeObserver.instances.push(this);
+      }
+      observe(target: Element): void {
+        this.observed.push(target);
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        this.disconnected = true;
+      }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    try {
+      apiMocks.getDocFigure.mockResolvedValue(PNG_DATA_URL);
+      apiMocks.getProtocolDoc.mockResolvedValueOnce(MAP_DOC);
+      const wrapper = mountPanel(MAP_KEY);
+      await flushPromises();
+      await settle(30);
+      await nextTick();
+      const firstObserver = FakeResizeObserver.instances[FakeResizeObserver.instances.length - 1];
+      if (firstObserver === undefined) throw new Error('expected initial ResizeObserver instance');
+      expect(firstObserver.observed).toHaveLength(1);
+
+      let resolvePending: (doc: ProtocolDoc) => void = () => {};
+      const pending = new Promise<ProtocolDoc>((resolve) => {
+        resolvePending = resolve;
+      });
+      apiMocks.getProtocolDoc.mockImplementationOnce(() => pending);
+      await wrapper.setProps({ requestDocKey: ETH_KEY });
+      await flushPromises();
+      expect(wrapper.text()).toContain('加载文档中');
+      expect(firstObserver.disconnected).toBe(true);
+
+      // Reopen the cached MAP doc while the ETH load is still in flight.
+      await wrapper.setProps({ requestDocKey: MAP_KEY });
+      await flushPromises();
+      await settle(0);
+      await nextTick();
+      expect(wrapper.text()).not.toContain('加载文档中');
+      const reboundObserver = FakeResizeObserver.instances[FakeResizeObserver.instances.length - 1];
+      if (reboundObserver === undefined) throw new Error('expected rebound ResizeObserver instance');
+      expect(reboundObserver).not.toBe(firstObserver);
+      expect(reboundObserver.observed).toHaveLength(1);
+
+      // The rebound listener must rescale the live <img usemap> on load.
+      const imageWrapper = wrapper.get('img[usemap="#covermap"]');
+      const img = imageWrapper.element as HTMLImageElement;
+      Object.defineProperty(img, 'naturalWidth', { value: 1000, configurable: true });
+      Object.defineProperty(img, 'naturalHeight', { value: 500, configurable: true });
+      Object.defineProperty(img, 'clientWidth', { value: 600, configurable: true });
+      Object.defineProperty(img, 'clientHeight', { value: 100, configurable: true });
+      await imageWrapper.trigger('load');
+      await nextTick();
+      expect(wrapper.findAll('area')[0]?.attributes('coords')).toBe('0,0,60,10');
+
+      resolvePending(ETH_DOC);
+      await flushPromises();
+      await nextTick();
+      // The stale ETH load must not replace the reopened cached doc.
+      expect(wrapper.find('img[usemap="#covermap"]').exists()).toBe(true);
+      expect(wrapper.text()).not.toContain('Ethernet II intro');
+      wrapper.unmount();
+      expect(reboundObserver.disconnected).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('builds failed-figure fallbacks with DOM APIs so malicious alt text cannot inject markup', async () => {
+    apiMocks.getDocFigure.mockRejectedValue(new Error('figure missing'));
+    apiMocks.getProtocolDoc.mockResolvedValueOnce(XSS_DOC);
+    const wrapper = mountPanel(XSS_KEY);
+    await flushPromises();
+    await settle(30);
+    await nextTick();
+
+    const label = '配图加载失败：<img src=x onerror=alert(1)>';
+    const fallback = wrapper.get('.doc-figure-fallback');
+    expect(fallback.attributes('aria-label')).toBe(label);
+    expect(fallback.get('.doc-figure-fallback__text').text()).toBe(label);
+    expect(fallback.findAll('img')).toHaveLength(1);
+    expect(fallback.findAll('img')[0]!.attributes('src')).toBe(PLACEHOLDER_GIF);
+    expect(wrapper.find('[onerror]').exists()).toBe(false);
+    expect(wrapper.findAll('img[src="x"]')).toHaveLength(0);
+    expect(wrapper.findAll('img[data-figure-placeholder="true"]')).toHaveLength(1);
+    expect(wrapper.text()).toContain('packet-figure://figure/missing.png');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 1 audit: ByteInspectorBar cross-byte bit ranges
+// ---------------------------------------------------------------------------
+
+describe('ByteInspectorBar cross-byte bit ranges', () => {
+  it('highlights all 8 flag bits of a TCP flag range at bitOffset 8', () => {
+    const rawHex = '00'.repeat(13) + '12' + '00000000';
+    const wrapper = mount(ByteInspectorBar, {
+      props: { rawHex, range: { offset: 12, length: 2, bitOffset: 8, bitLength: 8 } },
+    });
+    const strips = wrapper.findAll('[data-bit-byte-offset]');
+    expect(strips).toHaveLength(1);
+    expect(strips[0]!.attributes('data-bit-byte-offset')).toBe('13');
+    const cells = strips[0]!.findAll('[data-bit-index]');
+    expect(cells).toHaveLength(8);
+    expect(cells.map((cell) => cell.attributes('data-bit-in-selection'))).toEqual(Array.from({ length: 8 }, () => 'true'));
+    expect(cells.map((cell) => cell.text())).toEqual(['0', '0', '0', '1', '0', '0', '1', '0']);
+    expect(cells[0]!.classes()).toContain('bg-accent');
+  });
+
+  it('highlights the MPLS EXP bits for bitOffset 20 and bitLength 3', () => {
+    const wrapper = mount(ByteInspectorBar, {
+      props: { rawHex: '00001F0000', range: { offset: 0, length: 4, bitOffset: 20, bitLength: 3 } },
+    });
+    const strips = wrapper.findAll('[data-bit-byte-offset]');
+    expect(strips).toHaveLength(1);
+    expect(strips[0]!.attributes('data-bit-byte-offset')).toBe('2');
+    const selected = strips[0]!.findAll('[data-bit-index]')
+      .filter((cell) => cell.attributes('data-bit-in-selection') === 'true')
+      .map((cell) => cell.attributes('data-bit-index'));
+    expect(selected).toEqual(['4', '5', '6']);
+  });
+
+  it('highlights bits spanning two bytes and caps the rendered strips at four bytes', () => {
+    const cross = mount(ByteInspectorBar, {
+      props: { rawHex: '00F0AA0F00', range: { offset: 1, length: 3, bitOffset: 4, bitLength: 12 } },
+    });
+    const strips = cross.findAll('[data-bit-byte-offset]');
+    expect(strips.map((strip) => strip.attributes('data-bit-byte-offset'))).toEqual(['1', '2']);
+    const selected = strips.flatMap((strip) => strip.findAll('[data-bit-index]')
+      .filter((cell) => cell.attributes('data-bit-in-selection') === 'true')
+      .map((cell) => strip.attributes('data-bit-byte-offset') + ':' + cell.attributes('data-bit-index')));
+    expect(selected).toEqual(['1:4', '1:5', '1:6', '1:7', '2:0', '2:1', '2:2', '2:3', '2:4', '2:5', '2:6', '2:7']);
+
+    const capped = mount(ByteInspectorBar, {
+      props: { rawHex: 'FFFFFFFFFFFF', range: { offset: 0, length: 5, bitOffset: 0, bitLength: 40 } },
+    });
+    expect(capped.findAll('[data-bit-byte-offset]')).toHaveLength(4);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 1 audit: Protocol tree expansion, accessibility and pointer drag cleanup
+// ---------------------------------------------------------------------------
+
+function nestedFieldChain(): { root: ParsedField; leaf: ParsedField } {
+  const leaf: ParsedField = { name: 'Leaf', value: 1, offset: 0, length: 1 };
+  const l3: ParsedField = { name: 'L3', value: 1, offset: 0, length: 2, children: [leaf] };
+  const l2: ParsedField = { name: 'L2', value: 1, offset: 0, length: 3, children: [l3] };
+  const l1: ParsedField = { name: 'L1', value: 1, offset: 0, length: 4, children: [l2] };
+  return { root: l1, leaf };
+}
+
+function treeDecoded(): DecodedPacket {
+  const layer: ParsedLayer = {
+    id: 'layer-1',
+    protocol: 'Ethernet II',
+    layerCategory: 'Link',
+    summary: '',
+    headerLength: 4,
+    offset: 0,
+    length: 4,
+    fields: [nestedFieldChain().root],
+    docKey: ETH_KEY,
+  };
+  return {
+    rawHex: '00000000',
+    rawBytes: new Uint8Array([0, 0, 0, 0]),
+    length: 4,
+    layers: [layer],
+    detection: { initialProtocol: 'ethernet', confidence: 1, reason: 'test' },
+    warnings: [],
+  };
+}
+
+describe('Protocol tree expansion and accessibility', () => {
+  it('initializes deeply nested FieldTreeNode instances from an active expandCommand', () => {
+    const { root } = nestedFieldChain();
+    const collapsed = mount(FieldTreeNode, { props: { field: root, depth: 3, matchIds: new Set<string>() } });
+    expect(collapsed.find('[data-field-id="Leaf@0+1"]').exists()).toBe(false);
+    const expanded = mount(FieldTreeNode, {
+      props: { field: root, depth: 3, matchIds: new Set<string>(), expandCommand: { action: 'expand', seq: 1 } },
+    });
+    expect(expanded.find('[data-field-id="Leaf@0+1"]').exists()).toBe(true);
+  });
+
+  it('expands deep lazily mounted descendants via expand all and collapses them again', async () => {
+    const wrapper = mount(ProtocolTreePanel, { props: { decoded: treeDecoded() } });
+    expect(wrapper.find('[data-field-id="L3@0+2"]').exists()).toBe(true);
+    expect(wrapper.find('[data-field-id="Leaf@0+1"]').exists()).toBe(false);
+
+    await wrapper.get('button[aria-label="全部展开"]').trigger('click');
+    await nextTick();
+    expect(wrapper.find('[data-field-id="Leaf@0+1"]').exists()).toBe(true);
+
+    await wrapper.get('button[aria-label="全部折叠"]').trigger('click');
+    await nextTick();
+    expect(wrapper.find('[data-field-id="L2@0+3"]').exists()).toBe(false);
+
+    await wrapper.get('button[aria-label="全部展开"]').trigger('click');
+    await nextTick();
+    expect(wrapper.find('[data-field-id="Leaf@0+1"]').exists()).toBe(true);
+  });
+
+  it('uses sibling layer buttons and lets field rows select with the keyboard', async () => {
+    const wrapper = mount(ProtocolTreePanel, { props: { decoded: treeDecoded() } });
+    expect(wrapper.find('button [role="button"]').exists()).toBe(false);
+    const docButton = wrapper.findAll('button').find((button) => button.text().trim() === '文档');
+    expect(docButton).toBeDefined();
+    expect(docButton!.element.tagName).toBe('BUTTON');
+    await docButton!.trigger('click');
+    expect(wrapper.emitted('open-doc')?.[0]).toEqual([ETH_KEY]);
+
+    const layerButton = wrapper.findAll('button').find((button) => button.text().includes('Ethernet II'));
+    expect(layerButton).toBeDefined();
+    await layerButton!.trigger('click');
+    expect(wrapper.emitted('select-layer')?.[0]?.[0]).toMatchObject({ id: 'layer-1' });
+
+    const row = wrapper.get('[data-field-id="L1@0+4"]');
+    expect(row.attributes('tabindex')).toBe('0');
+    await row.trigger('keydown', { key: 'Enter' });
+    expect(wrapper.emitted('select-field')?.length).toBe(1);
+    await row.trigger('keydown', { key: ' ' });
+    expect(wrapper.emitted('select-field')?.length).toBe(2);
+    expect(wrapper.emitted('select-field')?.[1]?.[0]).toMatchObject({ name: 'L1' });
+  });
+});
+
+describe('PacketSplitWorkspace pointer drag cleanup', () => {
+  function pointerEvent(type: string, clientX?: number): Event {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    if (clientX !== undefined) Object.defineProperty(event, 'clientX', { value: clientX });
+    return event;
+  }
+
+  function pointerDownEvent(pointerId: number): Event {
+    const event = new Event('pointerdown', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'pointerId', { value: pointerId });
+    return event;
+  }
+
+  it('captures the pointer and ends drags on pointerup, pointercancel, lostpointercapture and unmount', async () => {
+    const wrapper = mount(PacketSplitWorkspace);
+    const root = wrapper.element as HTMLElement;
+    const rectSpy = vi.spyOn(root, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 400, width: 1000, height: 400, x: 0, y: 0, toJSON: () => ({}),
+    } as unknown as DOMRect);
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    try {
+      const treePane = root.children[0] as HTMLElement;
+      const divider = wrapper.findAll('[role="separator"]')[0]!;
+      const capture = vi.fn();
+      Object.defineProperty(divider.element, 'setPointerCapture', { value: capture, configurable: true });
+
+      divider.element.dispatchEvent(pointerDownEvent(11));
+      await nextTick();
+      expect(capture).toHaveBeenCalledWith(11);
+      window.dispatchEvent(pointerEvent('pointermove', 300));
+      await nextTick();
+      expect(treePane.style.width).toBe('30%');
+
+      window.dispatchEvent(pointerEvent('pointerup'));
+      window.dispatchEvent(pointerEvent('pointermove', 500));
+      await nextTick();
+      expect(treePane.style.width).toBe('30%');
+
+      divider.element.dispatchEvent(pointerDownEvent(12));
+      window.dispatchEvent(pointerEvent('pointercancel'));
+      window.dispatchEvent(pointerEvent('pointermove', 600));
+      await nextTick();
+      expect(treePane.style.width).toBe('30%');
+
+      divider.element.dispatchEvent(pointerDownEvent(13));
+      window.dispatchEvent(pointerEvent('lostpointercapture'));
+      window.dispatchEvent(pointerEvent('pointermove', 700));
+      await nextTick();
+      expect(treePane.style.width).toBe('30%');
+
+      divider.element.dispatchEvent(pointerDownEvent(14));
+      wrapper.unmount();
+      expect(removeSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(true);
+    } finally {
+      removeSpy.mockRestore();
+      rectSpy.mockRestore();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 1 audit: PacketDecoder odd hex length and document sample protocol
+// ---------------------------------------------------------------------------
+
+describe('PacketDecoder UI audit regressions', () => {
+  it('counts an odd-length hex input as a padded byte', async () => {
+    const wrapper = mountDecoder();
+    await flushPromises();
+    const textarea = wrapper.get('textarea[aria-label="报文十六进制输入"]');
+    await textarea.setValue('ABC');
+    await nextTick();
+    expect(wrapper.text()).toContain('2 字节');
+    await textarea.setValue('ABCDE');
+    await nextTick();
+    expect(wrapper.text()).toContain('3 字节');
+  });
+
+  it('keeps the startProtocol carried by a document-linked sample', async () => {
+    const sample = SAMPLE_PACKETS.find((candidate) => candidate.docKey === PPP_KEY);
+    if (sample === undefined) throw new Error('expected a PPP sample');
+    apiMocks.getProtocolDoc.mockResolvedValueOnce(PPP_DOC);
+    const wrapper = mountDecoder();
+    await flushPromises();
+    const docPanel = wrapper.findComponent(PacketDocPanel);
+    (docPanel.vm as unknown as { openDoc: (key: string) => void }).openDoc(PPP_KEY);
+    await flushPromises();
+    expect(wrapper.text()).toContain('PPP intro');
+
+    await clickButton(wrapper, '载入示例');
+    await settle(150);
+    expect(lastDecodeCall().hex).toBe(sample.hex.toUpperCase());
+    expect(lastDecodeCall().options).toEqual({ startProtocol: 'ppp' });
+
+    await wrapper.get('textarea[aria-label="报文十六进制输入"]').setValue(FRAME_2_HEX);
+    await settle(150);
+    expect(lastDecodeCall().hex).toBe(FRAME_2_HEX);
+    expect(lastDecodeCall().options).toEqual({});
   });
 });

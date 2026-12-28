@@ -15,14 +15,22 @@ export const RSVP_MESSAGE_TYPES: Record<number, string> = {
   5: 'PathTear Message',
   6: 'ResvTear Message',
   7: 'ResvConf Message',
+  8: 'DREQ Message',
+  9: 'DREP Message',
+  10: 'ResvTearConfirm Message',
   12: 'Bundle Message',
   13: 'Ack Message',
   15: 'Srefresh (Summary Refresh)',
   20: 'Hello Message',
   21: 'Notify Message',
+  25: 'Integrity Challenge',
+  26: 'Integrity Response',
+  66: 'DSBM_willing',
+  67: 'I_AM_DSBM',
 };
 
 export const RSVP_CLASS_NAMES: Record<number, string> = {
+  0: 'NULL',
   1: 'SESSION',
   3: 'RSVP_HOP',
   4: 'INTEGRITY',
@@ -44,24 +52,39 @@ export const RSVP_CLASS_NAMES: Record<number, string> = {
   22: 'HELLO',
   23: 'MESSAGE_ID',
   24: 'MESSAGE_ID_ACK',
+  63: 'DETOUR',
+  65: 'DIFFSERV',
   193: 'LSP_TUNNEL_INTERFACE_ID',
   197: 'LSP_ATTRIBUTES',
-  207: 'SESSION_ATTRIBUTE',
-  209: 'FAST_REROUTE',
+ 207: 'SESSION_ATTRIBUTE',
+  205: 'FAST_REROUTE',
 };
 
 const RSVP_ERROR_CODES: Record<number, string> = {
+  0: 'Confirmation (ACK)',
   1: 'Admission Control failure',
-  2: 'Unspecified error',
-  3: 'Conflicting/unknown style',
-  5: 'Policy Control failure',
-  10: 'Traffic Control failure',
-  11: 'Traffic Control System error',
-  12: 'Unknown object class',
-  13: 'Unknown object C-Type',
+  2: 'Policy Control failure',
+  3: 'No path information',
+  4: 'No sender information',
+  5: 'Conflicting reservation style',
+  6: 'Unknown reservation style',
+  7: 'Conflicting destination ports',
+  8: 'Conflicting sender ports',
+  12: 'Service preempted',
+  13: 'Unknown object class',
+  14: 'Unknown object C-Type',
+  21: 'Traffic Control error',
+  22: 'Traffic Control System error',
+  23: 'RSVP System error',
+  24: 'Routing problem',
+  25: 'Notify error',
 };
 
-const RSVP_STYLES: Record<number, string> = { 1: 'WF (Wildcard Filter)', 2: 'FF (Fixed Filter)', 10: 'SE (Shared Explicit)' };
+const RSVP_STYLES: Record<number, string> = {
+  0x11: 'WF (Wildcard Filter)',
+  0x0a: 'FF (Fixed Filter)',
+  0x12: 'SE (Shared Explicit)',
+};
 
 const ERO_SUBOBJECT_TYPES: Record<number, string> = {
   1: 'IPv4 Prefix',
@@ -92,9 +115,25 @@ function parseSubObject(reader: PacketReader, offset: number, allowLoose: boolea
       { name: 'IPv4 Prefix', value: ip, displayValue: `${ip}/${prefixLen}`, offset: bodyOffset, length: 4 },
       { name: 'Prefix Length', value: prefixLen, displayValue: `${prefixLen}`, offset: bodyOffset + 4, length: 1 },
     );
-    if (allowLoose && body.remaining >= 1) {
+    if (body.remaining >= 1) {
       const flags = body.readUint8();
-      children.push({ name: 'Flags', value: flags, displayValue: toHex(flags, 2), offset: bodyOffset + 5, length: 1 });
+      if (allowLoose) {
+        children.push({
+          name: 'Reserved / Padding',
+          value: flags,
+          displayValue: toHex(flags, 2),
+          offset: bodyOffset + 5,
+          length: 1,
+        });
+      } else {
+        children.push({
+          name: 'Flags',
+          value: flags,
+          displayValue: `${toHex(flags, 2)} (LocalProtectionAvailable:${flags & 1}, LocalProtectionInUse:${(flags >>> 1) & 1}, BandwidthProtection:${(flags >>> 2) & 1}, NodeProtection:${(flags >>> 3) & 1})`,
+          offset: bodyOffset + 5,
+          length: 1,
+        });
+      }
     }
   } else if (type === 2 && body.remaining >= 17) {
     const ip = bytesToIPv6(body.readBytes(16));
@@ -103,17 +142,39 @@ function parseSubObject(reader: PacketReader, offset: number, allowLoose: boolea
       { name: 'IPv6 Prefix', value: ip, displayValue: `${ip}/${prefixLen}`, offset: bodyOffset, length: 16 },
       { name: 'Prefix Length', value: prefixLen, displayValue: `${prefixLen}`, offset: bodyOffset + 16, length: 1 },
     );
-    if (allowLoose && body.remaining >= 1) {
+    if (body.remaining >= 1) {
       const flags = body.readUint8();
-      children.push({ name: 'Flags', value: flags, displayValue: toHex(flags, 2), offset: bodyOffset + 17, length: 1 });
+      if (allowLoose) {
+        children.push({
+          name: 'Reserved / Padding',
+          value: flags,
+          displayValue: toHex(flags, 2),
+          offset: bodyOffset + 17,
+          length: 1,
+        });
+      } else {
+        children.push({
+          name: 'Flags',
+          value: flags,
+          displayValue: `${toHex(flags, 2)} (LocalProtectionAvailable:${flags & 1}, LocalProtectionInUse:${(flags >>> 1) & 1}, BandwidthProtection:${(flags >>> 2) & 1}, NodeProtection:${(flags >>> 3) & 1})`,
+          offset: bodyOffset + 17,
+          length: 1,
+        });
+      }
     }
-  } else if (type === 3 && body.remaining >= 4) {
+  } else if (type === 3 && body.remaining >= 2) {
+    // RFC 3209 §4.4.1.3: Flags (1B) + C-Type (1B) + Contents of Label Object (4B).
     const flags = body.readUint8();
-    const label = ((body.readUint8() << 16) | (body.readUint8() << 8) | body.readUint8()) >>> 0;
-    children.push(
-      { name: 'Label Flags', value: flags, displayValue: toHex(flags, 2), offset: bodyOffset, length: 1 },
-      { name: 'Label', value: label, displayValue: `${label} (${toHex(label, 5)})`, offset: bodyOffset + 1, length: 3, bitOffset: 0, bitLength: 24 },
-    );
+    const ctype = body.readUint8();
+    children.push({ name: 'Flags', value: flags, displayValue: `${toHex(flags, 2)} (Global:${flags & 1})`, offset: bodyOffset, length: 1 });
+    children.push({ name: 'C-Type', value: ctype, displayValue: `${ctype}`, offset: bodyOffset + 1, length: 1 });
+    if (body.remaining >= 4) {
+      const label = body.readUint32();
+      children.push({ name: 'Label', value: label, displayValue: `${label} (${toHex(label, 8)})`, offset: bodyOffset + 2, length: 4 });
+    } else if (body.remaining > 0) {
+      const rest = body.readRemaining();
+      children.push({ name: 'Label Data', value: bytesToHex(rest), displayValue: bytesToHex(rest), offset: bodyOffset + 2, length: rest.length });
+    }
   } else if (type === 4 && body.remaining >= 8) {
     const nodeId = body.readUint32();
     const ifId = body.readUint32();
@@ -145,27 +206,62 @@ function parseSubObject(reader: PacketReader, offset: number, allowLoose: boolea
   };
 }
 
-/** Generic token-bucket (TSPEC/FLOWSPEC) parameter block. */
-function parseTokenBucket(reader: PacketReader, offset: number, title: string): ParsedField {
-  const verOffset = offset;
-  const version = reader.readUint8();
-  reader.readUint8(); // reserved
-  const dataLen = reader.readUint16();
-  const body = reader.createSubReader(Math.max(0, dataLen - 4));
+/** Generic IntServ token-bucket (TSPEC/FLOWSPEC) parameter block (RFC 2210 §3.1). */
+function parseTokenBucket(reader: PacketReader, title: string): ParsedField {
+  const start = reader.absoluteOffset;
   const children: ParsedField[] = [];
-  const f = (): number => body.readUint32();
   const float32 = (raw: number): string => {
     const view = new DataView(new ArrayBuffer(4));
-    view.setUint32(0, raw, false);
+    view.setUint32(0, raw >>> 0, false);
     return view.getFloat32(0).toPrecision(6);
   };
-  if (body.remaining >= 20) {
-    const tbOffset = verOffset + 4;
-    const rate = f();
-    const size = f();
-    const peak = f();
-    const minUnit = f();
-    const maxUnit = f();
+  let version = 0;
+  let dataLen = 0;
+  let serviceNum = 0;
+  if (reader.remaining >= 4) {
+    const o = reader.absoluteOffset;
+    const versionByte = reader.readUint8();
+    version = (versionByte >>> 4) & 0x0f;
+    const reserved = versionByte & 0x0f;
+    const reserved2 = reader.readUint8();
+    dataLen = reader.readUint16();
+    children.push(
+      { name: 'Version', value: version, displayValue: `${version}`, offset: o, length: 1, bitOffset: 0, bitLength: 4 },
+      { name: 'Reserved', value: reserved, displayValue: `${reserved}`, offset: o, length: 1, bitOffset: 4, bitLength: 4 },
+      { name: 'Reserved (2)', value: reserved2, displayValue: toHex(reserved2, 2), offset: o + 1, length: 1 },
+      { name: 'Data Length', value: dataLen, displayValue: `${dataLen} (32-bit words)`, offset: o + 2, length: 2 },
+    );
+  }
+  if (reader.remaining >= 4) {
+    const o = reader.absoluteOffset;
+    serviceNum = reader.readUint8();
+    const serviceFlags = reader.readUint8();
+    const serviceLen = reader.readUint16();
+    const serviceName = serviceNum === 1 ? 'Default General Parameters' : serviceNum === 2 ? 'Guaranteed Service' : serviceNum === 5 ? 'Controlled-Load Service' : `Service ${serviceNum}`;
+    children.push(
+      { name: 'Service Header', value: serviceNum, displayValue: `${serviceName} (${serviceNum})`, offset: o, length: 1 },
+      { name: 'Service Flags', value: serviceFlags, displayValue: `${toHex(serviceFlags, 2)} (BreakBit:${(serviceFlags >>> 7) & 1})`, offset: o + 1, length: 1 },
+      { name: 'Service Length', value: serviceLen, displayValue: `${serviceLen} (32-bit words)`, offset: o + 2, length: 2 },
+    );
+  }
+  if (reader.remaining >= 4) {
+    const o = reader.absoluteOffset;
+    const paramId = reader.readUint8();
+    const paramFlags = reader.readUint8();
+    const paramLen = reader.readUint16();
+    children.push(
+      { name: 'Parameter ID', value: paramId, displayValue: `${paramId}${paramId === 127 ? ' (Token Bucket TSpec)' : ''}`, offset: o, length: 1 },
+      { name: 'Parameter Flags', value: paramFlags, displayValue: `${toHex(paramFlags, 2)}`, offset: o + 1, length: 1 },
+      { name: 'Parameter Length', value: paramLen, displayValue: `${paramLen} (32-bit words)`, offset: o + 2, length: 2 },
+    );
+  }
+  if (reader.remaining >= 20) {
+    const tbOffset = reader.absoluteOffset;
+    const rate = reader.readUint32();
+    const size = reader.readUint32();
+    const peak = reader.readUint32();
+    const minUnit = reader.readUint32();
+    const maxUnit = reader.readUint32();
     children.push(
       { name: 'Token Bucket Rate (r)', value: rate, displayValue: `${float32(rate)} B/s`, offset: tbOffset, length: 4 },
       { name: 'Token Bucket Size (b)', value: size, displayValue: `${float32(size)} bytes`, offset: tbOffset + 4, length: 4 },
@@ -174,16 +270,17 @@ function parseTokenBucket(reader: PacketReader, offset: number, title: string): 
       { name: 'Maximum Packet Size (M)', value: maxUnit, displayValue: `${maxUnit} bytes`, offset: tbOffset + 16, length: 4 },
     );
   }
-  if (body.remaining > 0) {
-    const rest = body.readRemaining();
-    children.push({ name: 'Additional Parameters', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: verOffset + 4 + body.length - rest.length, length: rest.length });
+  if (reader.remaining > 0) {
+    const restOff = reader.absoluteOffset;
+    const rest = reader.readRemaining();
+    children.push({ name: 'Additional Parameters', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: restOff, length: rest.length });
   }
   return {
     name: title,
     value: version,
-    displayValue: `${title} (IS version ${version}, ${dataLen} bytes)`,
-    offset: verOffset,
-    length: 4 + body.length,
+    displayValue: `${title} (IntServ v${version}, Service ${serviceNum}, ${dataLen} words)`,
+    offset: start,
+    length: reader.absoluteOffset - start,
     children: children.length > 0 ? children : undefined,
   };
 }
@@ -209,6 +306,17 @@ function parseObject(reader: PacketReader, classNum: number, cType: number, objO
       add('Protocol ID', proto, `${proto}`, 1, o + 4);
       add('Flags', flags, toHex(flags, 2), 1, o + 5);
       add('UDP/TCP Destination Port', port, `${port}`, 2, o + 6);
+    } else if (cType === 2 && reader.remaining >= 20) {
+      const o = reader.absoluteOffset;
+      const addr = bytesToIPv6(reader.readBytes(16));
+      const proto = reader.readUint8();
+      const flags = reader.readUint8();
+      const port = reader.readUint16();
+      detail = `${addr}, Proto ${proto}, Dst Port ${port}`;
+      add('IPv6 Tunnel End Point Address', addr, addr, 16, o);
+      add('Protocol ID', proto, `${proto}`, 1, o + 16);
+      add('Flags', flags, toHex(flags, 2), 1, o + 17);
+      add('UDP/TCP Destination Port', port, `${port}`, 2, o + 18);
     } else if (cType === 7 && reader.remaining >= 12) {
       // FIX (RFC 3209 Section 4.6.1.1): 0..3 endpoint, 4..5 must-be-zero, 6..7 tunnel id, 8..11 extended id.
       const o = reader.absoluteOffset;
@@ -249,6 +357,36 @@ function parseObject(reader: PacketReader, classNum: number, cType: number, objO
       add('Next/Previous Hop Address (IPv6)', hop, hop, 16, o);
       add('Logical Interface Handle (LIH)', lih, `${lih}`, 4, o + 16);
     }
+  } else if (classNum === 0) { // NULL
+    detail = 'NULL object (content ignored)';
+    if (reader.remaining > 0) {
+      const o = reader.absoluteOffset;
+      const rest = reader.readRemaining();
+      add('Padding', bytesToHex(rest), `${rest.length} bytes`, rest.length, o);
+    }
+  } else if (classNum === 4) { // INTEGRITY
+    const o = reader.absoluteOffset;
+    const digest = reader.readRemaining();
+    detail = `integrity digest ${digest.length} bytes`;
+    add('Keyed Message Digest', bytesToHex(digest), bytesToHex(digest), digest.length, o);
+  } else if (classNum === 7) { // SCOPE
+    let count = 0;
+    if (cType === 1) {
+      while (reader.remaining >= 4) {
+        const o = reader.absoluteOffset;
+        const ip = bytesToIPv4(reader.readBytes(4));
+        add(`IPv4 Source Address[${count}]`, ip, ip, 4, o);
+        count++;
+      }
+    } else if (cType === 2) {
+      while (reader.remaining >= 16) {
+        const o = reader.absoluteOffset;
+        const ip = bytesToIPv6(reader.readBytes(16));
+        add(`IPv6 Source Address[${count}]`, ip, ip, 16, o);
+        count++;
+      }
+    }
+    detail = `scope list: ${count} address(es)`;
   } else if (classNum === 5 && cType === 1 && reader.remaining >= 4) { // TIME_VALUES
     const o = reader.absoluteOffset;
     const period = reader.readUint32();
@@ -286,9 +424,53 @@ function parseObject(reader: PacketReader, classNum: number, cType: number, objO
     detail = styleName;
     add('Flags', flags, toHex(flags, 2), 1, o);
     add('Option Vector', vector, `${styleName} (${toHex(vector, 6)})`, 3, o + 1);
+  } else if (classNum === 13) { // ADSPEC
+    const o = reader.absoluteOffset;
+    if (cType === 2 && reader.remaining >= 4) {
+      const versionByte = reader.readUint8();
+      const version = (versionByte >>> 4) & 0x0f;
+      const reserved = versionByte & 0x0f;
+      const reserved2 = reader.readUint8();
+      const msgLen = reader.readUint16();
+      add('Version', version, `${version}`, 1, o, 'Message format version number');
+      add('Reserved', reserved, `${reserved}`, 1, o);
+      add('Reserved (2)', reserved2, toHex(reserved2, 2), 1, o + 1);
+      add('Message Length', msgLen, `${msgLen} (32-bit words)`, 2, o + 2);
+      if (reader.remaining > 0) {
+        const restOff = reader.absoluteOffset;
+        const rest = reader.readRemaining();
+        add('ADSPEC Fragments', bytesToHex(rest), `${rest.length} bytes`, rest.length, restOff);
+      }
+      detail = `ADSPEC v${version}, ${msgLen} words`;
+    } else if (reader.remaining > 0) {
+      const rest = reader.readRemaining();
+      add('ADSPEC Data', bytesToHex(rest), `${rest.length} bytes`, rest.length, o);
+      detail = 'ADSPEC (raw)';
+    }
+  } else if (classNum === 14) { // POLICY_DATA
+    if (reader.remaining > 0) {
+      const o = reader.absoluteOffset;
+      const rest = reader.readRemaining();
+      add('Policy Data', bytesToHex(rest), `${rest.length} bytes`, rest.length, o);
+      detail = `policy data ${rest.length} bytes`;
+    } else {
+      detail = 'empty policy data';
+    }
+  } else if (classNum === 15) { // RESV_CONFIRM
+    if (cType === 1 && reader.remaining >= 4) {
+      const o = reader.absoluteOffset;
+      const ip = bytesToIPv4(reader.readBytes(4));
+      add('IPv4 Confirm Address', ip, ip, 4, o);
+      detail = `confirm ${ip}`;
+    } else if (cType === 2 && reader.remaining >= 16) {
+      const o = reader.absoluteOffset;
+      const ip = bytesToIPv6(reader.readBytes(16));
+      add('IPv6 Confirm Address', ip, ip, 16, o);
+      detail = `confirm ${ip}`;
+    }
   } else if (classNum === 9) { // FLOWSPEC
     if (cType === 2 && reader.remaining >= 4) {
-      const ts = parseTokenBucket(reader, objOffset + 4 + (reader.length - reader.remaining), 'Flowspec Token Bucket');
+      const ts = parseTokenBucket(reader, 'Flowspec Token Bucket');
       children.push(ts);
       detail = 'IntServ controlled-load / guaranteed flowspec';
     }
@@ -296,12 +478,30 @@ function parseObject(reader: PacketReader, classNum: number, cType: number, objO
     if (cType === 1 && reader.remaining >= 8) {
       const o = reader.absoluteOffset;
       const src = bytesToIPv4(reader.readBytes(4));
-      const proto = reader.readUint8();
+      const unusedProto = reader.readUint16();
       const port = reader.readUint16();
       detail = `Src ${src}, Port ${port}`;
       add('Source Address', src, src, 4, o);
-      add('IP Protocol', proto, `${proto}`, 1, o + 4);
-      add('UDP/TCP Source Port', port, `${port}`, 2, o + 5);
+      add('Unused / Protocol', unusedProto, toHex(unusedProto, 4), 2, o + 4);
+      add('UDP/TCP Source Port', port, `${port}`, 2, o + 6);
+    } else if (cType === 2 && reader.remaining >= 20) {
+      const o = reader.absoluteOffset;
+      const src = bytesToIPv6(reader.readBytes(16));
+      const unusedProto = reader.readUint16();
+      const port = reader.readUint16();
+      detail = `Src ${src}, Port ${port}`;
+      add('Source Address (IPv6)', src, src, 16, o);
+      add('Unused / Protocol', unusedProto, toHex(unusedProto, 4), 2, o + 16);
+      add('UDP/TCP Source Port', port, `${port}`, 2, o + 18);
+    } else if (cType === 3 && reader.remaining >= 20) {
+      const o = reader.absoluteOffset;
+      const src = bytesToIPv6(reader.readBytes(16));
+      const reserved = reader.readUint8();
+      const flowLabel = reader.readUint24();
+      detail = `IPv6 Flow Label ${flowLabel}`;
+      add('Source Address (IPv6)', src, src, 16, o);
+      add('Reserved', reserved, toHex(reserved, 2), 1, o + 16);
+      add('Flow Label', flowLabel, `${flowLabel} (${toHex(flowLabel, 6)})`, 3, o + 17);
     } else if (cType === 7 && reader.remaining >= 8) {
       // RFC 3209 Section 4.7.2.1: sender IP + reserved + LSP ID.
       const o = reader.absoluteOffset;
@@ -312,17 +512,19 @@ function parseObject(reader: PacketReader, classNum: number, cType: number, objO
       add('Tunnel Sender Address', src, src, 4, o);
       add('Must Be Zero (Reserved)', reserved, toHex(reserved, 4), 2, o + 4);
       add('LSP ID', lspId, `${lspId} (${toHex(lspId, 4)})`, 2, o + 6);
-    } else if (cType === 2 && reader.remaining >= 20) {
+    } else if (cType === 8 && reader.remaining >= 20) {
       const o = reader.absoluteOffset;
       const src = bytesToIPv6(reader.readBytes(16));
-      const port = reader.readUint16();
-      detail = `Src ${src}, Port ${port}`;
+      const reserved = reader.readUint16();
+      const lspId = reader.readUint16();
+      detail = `LSP_TUNNEL_IPv6: ${src}, LSP ID ${lspId}`;
       add('Source Address (IPv6)', src, src, 16, o);
-      add('UDP/TCP Source Port', port, `${port}`, 2, o + 16);
+      add('Must Be Zero (Reserved)', reserved, toHex(reserved, 4), 2, o + 16);
+      add('LSP ID', lspId, `${lspId} (${toHex(lspId, 4)})`, 2, o + 18);
     }
   } else if (classNum === 12) { // SENDER_TSPEC
     if (cType === 2 && reader.remaining >= 4) {
-      const ts = parseTokenBucket(reader, objOffset + 4 + (reader.length - reader.remaining), 'Sender TSPEC Token Bucket');
+      const ts = parseTokenBucket(reader, 'Sender TSPEC Token Bucket');
       children.push(ts);
       detail = 'Sender TSPEC';
     }
@@ -359,46 +561,124 @@ function parseObject(reader: PacketReader, classNum: number, cType: number, objO
     detail = `Src Instance ${toHex(srcInstance, 8)}, Dst Instance ${toHex(dstInstance, 8)}`;
     add('Source Instance', srcInstance, toHex(srcInstance, 8), 4, o);
     add('Destination Instance', dstInstance, toHex(dstInstance, 8), 4, o + 4);
-  } else if (classNum === 207 && reader.remaining >= 4) { // SESSION_ATTRIBUTE (RFC 4090 Section 6.1)
-    const o = reader.absoluteOffset;
-    const setup = reader.readUint8();
-    const hold = reader.readUint8();
-    const flags = reader.readUint8();
-    const nameLen = reader.readUint8();
-    const name = bytesToString(reader.createSubReader(nameLen).readRemaining());
-    detail = `Session ${name.length > 0 ? name : '(unnamed)'}`;
-    add('Setup Priority', setup, `${setup} (0=highest, 7=lowest)`, 1, o);
-    add('Holding Priority', hold, `${hold} (0=highest, 7=lowest)`, 1, o + 1);
-    add('Flags', flags, [
-      (flags & 0x01) !== 0 ? 'Local Protection desired' : null,
-      (flags & 0x02) !== 0 ? 'Label Recording desired' : null,
-      (flags & 0x04) !== 0 ? 'SE Style desired' : null,
-      (flags & 0x08) !== 0 ? 'Bandwidth Protection desired' : null,
-      (flags & 0x10) !== 0 ? 'Node Protection desired' : null,
-    ].filter((x): x is string => x !== null).join(', ') || toHex(flags, 2), 1, o + 2);
-    add('Session Name', name, name.length > 0 ? name : '(absent)', nameLen, o + 4);
-  } else if (classNum === 209 && reader.remaining >= 16) { // FAST_REROUTE (RFC 4090 Section 6.2)
-    const o = reader.absoluteOffset;
-    const flags = reader.readUint8();
-    const setup = reader.readUint8();
-    const hold = reader.readUint8();
-    reader.readUint8(); // Reserved
-    const bw = reader.readUint32();
-    const includeAny = reader.readUint32();
-    const excludeAny = reader.readUint32();
-    const view = new DataView(new ArrayBuffer(4));
-    view.setUint32(0, bw, false);
-    detail = `FRR flags ${toHex(flags, 2)}, BW ${view.getFloat32(0).toPrecision(6)}`;
-    add('FRR Flags', flags, [
-      (flags & 0x01) !== 0 ? 'One-to-One Backup desired' : null,
-      (flags & 0x02) !== 0 ? 'Facility Backup desired' : null,
-    ].filter((x): x is string => x !== null).join(', ') || toHex(flags, 2), 1, o);
-    add('Setup Priority', setup, `${setup}`, 1, o + 1);
-    add('Holding Priority', hold, `${hold}`, 1, o + 2);
-    add('Reserved', 0, '0x00 (must be zero)', 1, o + 3);
-    add('Bandwidth', bw, `${view.getFloat32(0).toPrecision(6)} B/s`, 4, o + 4);
-    add('Include-Any Colors', includeAny, toHex(includeAny, 8), 4, o + 8);
-    add('Exclude-Any Colors', excludeAny, toHex(excludeAny, 8), 4, o + 12);
+  } else if (classNum === 63) { // DETOUR (RFC 4090 §4.2)
+    if (cType === 7) {
+      let i = 0;
+      while (reader.remaining >= 8) {
+        const o = reader.absoluteOffset;
+        const plr = bytesToIPv4(reader.readBytes(4));
+        const avoid = bytesToIPv4(reader.readBytes(4));
+        add(`Detour[${i}] PLR ID`, plr, plr, 4, o);
+        add(`Detour[${i}] Avoid Node ID`, avoid, avoid, 4, o + 4);
+        i++;
+      }
+      detail = `DETOUR IPv4: ${i} pair(s)`;
+    } else if (cType === 8) {
+      let i = 0;
+      while (reader.remaining >= 32) {
+        const o = reader.absoluteOffset;
+        const plr = bytesToIPv6(reader.readBytes(16));
+        const avoid = bytesToIPv6(reader.readBytes(16));
+        add(`Detour[${i}] PLR ID (IPv6)`, plr, plr, 16, o);
+        add(`Detour[${i}] Avoid Node ID (IPv6)`, avoid, avoid, 16, o + 16);
+        i++;
+      }
+      detail = `DETOUR IPv6: ${i} pair(s)`;
+    }
+  } else if (classNum === 65) { // DIFFSERV
+    if (reader.remaining > 0) {
+      const o = reader.absoluteOffset;
+      const rest = reader.readRemaining();
+      add('DiffServ Object Data', bytesToHex(rest), `${rest.length} bytes`, rest.length, o);
+      detail = `DiffServ object, ${rest.length} bytes`;
+    } else {
+      detail = 'empty DiffServ object';
+    }
+  } else if (classNum === 207) { // SESSION_ATTRIBUTE (RFC 3209 §4.7)
+    if (cType === 1 && reader.remaining >= 16) {
+      // LSP_TUNNEL_RA C-Type 1: affinities first, then Setup/Hold/Flags/Name.
+      const o = reader.absoluteOffset;
+      const excludeAny = reader.readUint32();
+      const includeAny = reader.readUint32();
+      const includeAll = reader.readUint32();
+      const setup = reader.readUint8();
+      const hold = reader.readUint8();
+      const flags = reader.readUint8();
+      const nameLen = reader.readUint8();
+      const nameOff = reader.absoluteOffset;
+      const nameBytes = reader.readBytes(nameLen);
+      const name = bytesToString(nameBytes);
+      const pad = (4 - (nameLen % 4)) % 4;
+      if (pad > 0 && reader.remaining > 0) reader.skip(Math.min(pad, reader.remaining));
+      detail = `Session ${name.length > 0 ? name : '(unnamed)'}`;
+      add('Exclude-Any Affinity', excludeAny, toHex(excludeAny, 8), 4, o);
+      add('Include-Any Affinity', includeAny, toHex(includeAny, 8), 4, o + 4);
+      add('Include-All Affinity', includeAll, toHex(includeAll, 8), 4, o + 8);
+      add('Setup Priority', setup, `${setup} (0=highest, 7=lowest)`, 1, o + 12);
+      add('Holding Priority', hold, `${hold} (0=highest, 7=lowest)`, 1, o + 13);
+      add('Flags', flags, [
+        (flags & 0x01) !== 0 ? 'Local Protection desired' : null,
+        (flags & 0x02) !== 0 ? 'Label Recording desired' : null,
+        (flags & 0x04) !== 0 ? 'SE Style desired' : null,
+        (flags & 0x08) !== 0 ? 'Bandwidth Protection desired' : null,
+        (flags & 0x10) !== 0 ? 'Node Protection desired' : null,
+      ].filter((x): x is string => x !== null).join(', ') || toHex(flags, 2), 1, o + 14);
+      add('Session Name', name, name.length > 0 ? name : '(absent)', nameBytes.length, nameOff);
+    } else if (cType === 7 && reader.remaining >= 4) {
+      // LSP_TUNNEL C-Type 7: no resource affinities.
+      const o = reader.absoluteOffset;
+      const setup = reader.readUint8();
+      const hold = reader.readUint8();
+      const flags = reader.readUint8();
+      const nameLen = reader.readUint8();
+      const nameOff = reader.absoluteOffset;
+      const nameBytes = reader.readBytes(nameLen);
+      const name = bytesToString(nameBytes);
+      const pad = (4 - (nameLen % 4)) % 4;
+      if (pad > 0 && reader.remaining > 0) reader.skip(Math.min(pad, reader.remaining));
+      detail = `Session ${name.length > 0 ? name : '(unnamed)'}`;
+      add('Setup Priority', setup, `${setup} (0=highest, 7=lowest)`, 1, o);
+      add('Holding Priority', hold, `${hold} (0=highest, 7=lowest)`, 1, o + 1);
+      add('Flags', flags, [
+        (flags & 0x01) !== 0 ? 'Local Protection desired' : null,
+        (flags & 0x02) !== 0 ? 'Label Recording desired' : null,
+        (flags & 0x04) !== 0 ? 'SE Style desired' : null,
+        (flags & 0x08) !== 0 ? 'Bandwidth Protection desired' : null,
+        (flags & 0x10) !== 0 ? 'Node Protection desired' : null,
+      ].filter((x): x is string => x !== null).join(', ') || toHex(flags, 2), 1, o + 2);
+      add('Session Name', name, name.length > 0 ? name : '(absent)', nameBytes.length, nameOff);
+    }
+  } else if (classNum === 205 && (cType === 1 || cType === 7)) { // FAST_REROUTE (RFC 4090 §4.1)
+    const minLen = cType === 7 ? 16 : 20;
+    if (reader.remaining >= minLen) {
+      const o = reader.absoluteOffset;
+      const setup = reader.readUint8();
+      const hold = reader.readUint8();
+      const hopLimit = reader.readUint8();
+      const flags = reader.readUint8();
+      const bw = reader.readUint32();
+      const includeAny = reader.readUint32();
+      const excludeAny = reader.readUint32();
+      const includeAll = cType === 1 ? reader.readUint32() : 0;
+      const view = new DataView(new ArrayBuffer(4));
+      view.setUint32(0, bw, false);
+      detail = `FRR setup ${setup}, hold ${hold}, hop-limit ${hopLimit}, BW ${view.getFloat32(0).toPrecision(6)}`;
+      add('Setup Priority', setup, `${setup} (0=highest, 7=lowest)`, 1, o);
+      add('Holding Priority', hold, `${hold} (0=highest, 7=lowest)`, 1, o + 1);
+      add('Hop-limit', hopLimit, `${hopLimit}`, 1, o + 2);
+      if (cType === 1) {
+        add('FRR Flags', flags, [
+          (flags & 0x01) !== 0 ? 'One-to-One Backup desired' : null,
+          (flags & 0x02) !== 0 ? 'Facility Backup desired' : null,
+        ].filter((x): x is string => x !== null).join(', ') || toHex(flags, 2), 1, o + 3);
+      } else {
+        add('Reserved', flags, `${toHex(flags, 2)} (must be zero)`, 1, o + 3);
+      }
+      add('Bandwidth', bw, `${view.getFloat32(0).toPrecision(6)} B/s`, 4, o + 4);
+      add('Include-Any Colors', includeAny, toHex(includeAny, 8), 4, o + 8);
+      add('Exclude-Any Colors', excludeAny, toHex(excludeAny, 8), 4, o + 12);
+      if (cType === 1) add('Include-All Colors', includeAll, toHex(includeAll, 8), 4, o + 16);
+    }
   } else if (reader.remaining > 0) {
     const rest = reader.readRemaining();
     detail = `${rest.length} bytes (raw)`;

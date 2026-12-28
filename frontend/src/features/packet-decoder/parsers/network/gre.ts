@@ -2,7 +2,7 @@
 import type { ParsedLayer, ParsedField, ProtocolRef } from '../../engine/types';
 import { PacketReader } from '../../engine/PacketReader';
 import { registry } from '../../engine/registry';
-import { bytesToHex, toHex } from '../../engine/utils';
+import { bytesToHex, calculateChecksum16, toHex } from '../../engine/utils';
 
 export const GRE_PROTOCOLS: Record<number, string> = {
   0x0800: 'IPv4 (0x0800)',
@@ -19,6 +19,7 @@ export function parseGRE(reader: PacketReader): ParsedLayer | null {
   if (reader.remaining < 4) return null;
 
   const startOffset = reader.absoluteOffset;
+  let checksumField: ParsedField | undefined;
   const flagsAndVer = reader.readUint16();
 
   const cFlag = (flagsAndVer >> 15) & 0x01; // Checksum Present
@@ -103,6 +104,30 @@ export function parseGRE(reader: PacketReader): ParsedLayer | null {
           bitOffset: 5,
           bitLength: 3,
         },
+        ...(version === 0
+          ? [
+              {
+                name: 'Reserved0 (RFC 2784)',
+                value: (flagsAndVer >> 3) & 0x0fff,
+                displayValue: `${(flagsAndVer >> 3) & 0x0fff} (bits 1-12; bits 1-5 must be 0, bits 6-12 reserved and ignored on receipt)`,
+                description: 'RFC 2784 Reserved0 (12 bits): 发送时必须置 0, 非 0 的位 1-5 导致报文被丢弃',
+                offset: startOffset,
+                length: 2,
+                bitOffset: 1,
+                bitLength: 12,
+              },
+              {
+                name: 'Flags (RFC 1701)',
+                value: (flagsAndVer >>> 3) & 0x1f,
+                displayValue: `${(flagsAndVer >>> 3) & 0x1f} (5-bit Flags, must be 0)`,
+                description: 'RFC 1701 5-bit Flags 预留字段, 当前必须设为 0',
+                offset: startOffset,
+                length: 2,
+                bitOffset: 8,
+                bitLength: 5,
+              },
+            ]
+          : []),
         {
           name: 'Acknowledgement Present (A)',
           value: aFlag,
@@ -112,6 +137,20 @@ export function parseGRE(reader: PacketReader): ParsedLayer | null {
           bitOffset: 8,
           bitLength: 1,
         },
+        ...(version === 1
+          ? [
+              {
+                name: 'Flags (RFC 1701) / Reserved',
+                value: (flagsAndVer >> 3) & 0x0f,
+                displayValue: `${(flagsAndVer >> 3) & 0x0f} (4-bit Flags/Reserved in PPTP GRE v1, must be 0)`,
+                description: 'RFC 1701 Flags 在 PPTP v1 中剩余 4 bit, 当前必须置 0',
+                offset: startOffset,
+                length: 2,
+                bitOffset: 9,
+                bitLength: 4,
+              },
+            ]
+          : []),
         {
           name: 'Version',
           value: version,
@@ -141,6 +180,7 @@ export function parseGRE(reader: PacketReader): ParsedLayer | null {
         displayValue: val => toHex(val, 4),
         description: 'GRE 校验和',
       });
+      checksumField = reader.fields[reader.fields.length - 1];
       reader.fieldUint16('Offset / Reserved', {
         displayValue: val => `${val} (${toHex(val, 4)})`,
         description: '偏移量或保留字段',
@@ -261,6 +301,28 @@ export function parseGRE(reader: PacketReader): ParsedLayer | null {
   const payload = reader.readRemaining();
   const payloadOffset = reader.absoluteOffset - payload.length;
 
+  // RFC 1071: when C=1 the checksum covers the GRE header + payload (with the
+  // Checksum field itself included for verification: a valid packet sums to 0).
+  const warnings: string[] = [];
+  if (cFlag) {
+    if (checksumField) {
+      const startRel = startOffset - reader.baseOffset;
+      const endRel = reader.absoluteOffset - reader.baseOffset;
+      const greBytes = reader.buffer.subarray(startRel, endRel);
+      const calc = calculateChecksum16(greBytes);
+      const valid = calc === 0;
+      checksumField.checksumStatus = valid ? 'valid' : 'invalid';
+      checksumField.isError = !valid;
+      checksumField.tags = [...(checksumField.tags ?? []), valid ? 'Checksum OK' : 'Checksum Error'];
+      checksumField.displayValue = `${checksumField.displayValue ?? ''} [${valid ? 'Correct' : 'Validation: ' + toHex(calc, 4)}]`;
+      if (!valid) {
+        warnings.push(`GRE checksum validation failed (RFC 1071 over GRE header + payload recomputed ${toHex(calc, 4)})`);
+      }
+    } else if (reader.truncated) {
+      warnings.push('GRE Checksum Present (C=1) is set but the checksum field is truncated');
+    }
+  }
+
   // 下一层协议: 类型化 ProtocolRef, TEB / ERSPAN -> ethernet, PPTP -> ppp
   let nextProtocol: ProtocolRef | string | null = { ns: 'ethertype', value: protocolType };
   if (version === 1) {
@@ -285,6 +347,8 @@ export function parseGRE(reader: PacketReader): ParsedLayer | null {
     nextProtocol,
     color: '#8b5cf6',
     docKey: 'cd_feature_gre_message_format',
+    truncated: reader.truncated ? true : undefined,
+    warnings: warnings.length > 0 ? warnings : undefined,
   };
 }
 

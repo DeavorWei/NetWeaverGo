@@ -69,6 +69,16 @@ func sectionHeadingOf(n *html.Node) *html.Node {
 	return nil
 }
 
+// hasDirectHeadingChild 判断容器是否直接包含 h1–h6 标题子节点。
+func hasDirectHeadingChild(n *html.Node) bool {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && isHeading(c, "h1", "h2", "h3", "h4", "h5", "h6") {
+			return true
+		}
+	}
+	return false
+}
+
 // isH1Title 判断节点是否为文档主标题 h1。
 func isH1Title(n *html.Node) bool {
 	return n.Type == html.ElementNode && strings.EqualFold(n.Data, "h1")
@@ -168,16 +178,48 @@ func newPiece(nodes []*html.Node) *piece {
 	return &piece{nodes: nodes}
 }
 
+// topContentNodesContaining 在 topContentNodes 基础上，沿包含 target 的包装容器
+// 向下展开其子节点，保证嵌套在带 class/id 容器里的 sectionTitleTab 及其后续
+// sectionTab 进入顶层序列，而不会整组被并入 IntroHTML 导致零章节。
+func topContentNodesContaining(box, target *html.Node) []*html.Node {
+	var out []*html.Node
+	var collect func(*html.Node)
+	collect = func(n *html.Node) {
+		if n != target && contains(n, target) {
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				collect(c)
+			}
+			return
+		}
+		if isPlainDiv(n) {
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				collect(c)
+			}
+			return
+		}
+		out = append(out, n)
+	}
+	for c := box.FirstChild; c != nil; c = c.NextSibling {
+		collect(c)
+	}
+	return out
+}
+
 // splitTabbedDoc 处理带 sectionTitleTab 分组的文档：
 // 首个分组之前的内容整体保留为 introHtml，其余按分组拆分为章节。
 // 支持一篇文档内出现多个分组（BGP OPEN 等 4 篇为两组），绝不丢弃后续分组。
 func splitTabbedDoc(box *html.Node, stt *html.Node, out *packetdoc.ProtocolDoc) error {
+	return splitTabbedDocWithWarnings(box, stt, out, nil)
+}
+
+// splitTabbedDocWithWarnings 是 splitTabbedDoc 的带 warning 收集版本。
+func splitTabbedDocWithWarnings(box *html.Node, stt *html.Node, out *packetdoc.ProtocolDoc, warnings *[]string) error {
 	introRaw := introNodesFor(stt, box)
 	for _, n := range introRaw {
 		removeNode(n)
 	}
 	intro := filterIntroNodes(introRaw)
-	flat := topContentNodes(box)
+	flat := topContentNodesContaining(box, stt)
 	var drafts []sectionDraft
 	for i := 0; i < len(flat); {
 		n := flat[i]
@@ -199,30 +241,43 @@ func splitTabbedDoc(box *html.Node, stt *html.Node, out *packetdoc.ProtocolDoc) 
 				}
 				stab := flat[i]
 				i++
-				childIdx := 0
-				for c := stab.FirstChild; c != nil; c = c.NextSibling {
-					if c.Type != html.ElementNode {
-						continue
-					}
-					title, content := sectionContentFromContainer(c)
+				if hasDirectHeadingChild(stab) {
+					// sectionTab 直接持有标题与内容兄弟：整体作为一个章节，保留直接文本节点。
+					title, content := sectionContentFromContainer(stab)
 					if title == "" {
-						title = fallbackTabTitle(tabs, childIdx)
+						title = fallbackTabTitle(tabs, tabIdx)
 					}
-					childIdx++
 					drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content)})
+				} else {
+					// 多容器形态（如 HedEx 的 sectionTab > div/... 多个容器）：逐个容器拆分为章节。
+					childIdx := 0
+					for c := stab.FirstChild; c != nil; c = c.NextSibling {
+						if c.Type != html.ElementNode {
+							continue
+						}
+						title, content := sectionContentFromContainer(c)
+						if title == "" {
+							title = fallbackTabTitle(tabs, childIdx)
+						}
+						childIdx++
+						drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content)})
+					}
 				}
 				tabIdx++
 			}
 			// 兼容 sectionTab 作为 sectionTitleTab 子节点的变体。
+			// sectionTab 自身即章节容器：对其全部子节点提取标题与内容，
+			// 保留后续兄弟与直接文本节点，不能只取 firstElementChild。
 			if tabIdx == 0 {
 				for c := n.FirstChild; c != nil; c = c.NextSibling {
-					if c.Type == html.ElementNode && hasClassToken(c, "sectionTab") {
-						title, content := sectionContentFromContainer(firstElementChild(c))
-						if title == "" {
-							title = defaultSectionTitle
-						}
-						drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content)})
+					if c.Type != html.ElementNode || !hasClassToken(c, "sectionTab") {
+						continue
 					}
+					title, content := sectionContentFromContainer(c)
+					if title == "" {
+						title = defaultSectionTitle
+					}
+					drafts = append(drafts, sectionDraft{title: title, piece: newPiece(content)})
 				}
 			}
 			continue
@@ -250,8 +305,8 @@ func splitTabbedDoc(box *html.Node, stt *html.Node, out *packetdoc.ProtocolDoc) 
 		}
 		i++
 	}
-	out.IntroHTML = renderNodes(intro)
-	finalizeSections(drafts, out)
+	out.IntroHTML = renderNodesWithWarnings(intro, warnings)
+	finalizeSectionsWithWarnings(drafts, out, warnings)
 	return nil
 }
 
@@ -286,6 +341,11 @@ func sectionContentFromContainer(container *html.Node) (string, []*html.Node) {
 // splitPlainDoc 处理无 sectionTitleTab 的文档：顶层标题 >= 2 时按标题分块，
 // 否则整体作为单一章节“报文解析”。
 func splitPlainDoc(box *html.Node, out *packetdoc.ProtocolDoc) {
+	splitPlainDocWithWarnings(box, out, nil)
+}
+
+// splitPlainDocWithWarnings 是 splitPlainDoc 的带 warning 收集版本。
+func splitPlainDocWithWarnings(box *html.Node, out *packetdoc.ProtocolDoc, warnings *[]string) {
 	flat := topContentNodes(box)
 	// 剔除主标题 h1。
 	var nodes []*html.Node
@@ -302,7 +362,7 @@ func splitPlainDoc(box *html.Node, out *packetdoc.ProtocolDoc) {
 		}
 	}
 	if headingCount < 2 {
-		finalizeSections([]sectionDraft{{title: defaultSectionTitle, piece: newPiece(nodes)}}, out)
+		finalizeSectionsWithWarnings([]sectionDraft{{title: defaultSectionTitle, piece: newPiece(nodes)}}, out, warnings)
 		return
 	}
 	var drafts []sectionDraft
@@ -325,9 +385,9 @@ func splitPlainDoc(box *html.Node, out *packetdoc.ProtocolDoc) {
 			intro = append(intro, n)
 		}
 	}
-	finalizeSections(drafts, out)
+	finalizeSectionsWithWarnings(drafts, out, warnings)
 	if len(intro) > 0 {
-		out.IntroHTML = renderNodes(intro)
+		out.IntroHTML = renderNodesWithWarnings(intro, warnings)
 	}
 }
 
@@ -345,11 +405,16 @@ func sectionContentNodes(container *html.Node, heading *html.Node) []*html.Node 
 
 // finalizeSections 为章节草稿分配 sec-N 编号并序列化 HTML。
 func finalizeSections(drafts []sectionDraft, out *packetdoc.ProtocolDoc) {
+	finalizeSectionsWithWarnings(drafts, out, nil)
+}
+
+// finalizeSectionsWithWarnings 是 finalizeSections 的带 warning 收集版本。
+func finalizeSectionsWithWarnings(drafts []sectionDraft, out *packetdoc.ProtocolDoc, warnings *[]string) {
 	for i, d := range drafts {
 		sec := packetdoc.DocSection{
 			ID:    fmt.Sprintf("sec-%d", i+1),
 			Title: d.title,
-			HTML:  renderNodes(d.piece.nodes),
+			HTML:  renderNodesWithWarnings(d.piece.nodes, warnings),
 		}
 		out.Sections = append(out.Sections, sec)
 	}

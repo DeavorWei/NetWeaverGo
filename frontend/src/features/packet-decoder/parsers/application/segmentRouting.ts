@@ -185,12 +185,26 @@ export function parseSRv6(reader: PacketReader): ParsedLayer | null {
 
   // Optional TLVs, bounded by the remaining SRH sub-reader bytes (this IS
   // createSubReader(srhEnd - cursor): zero payload overrun by construction).
-  while (srh.remaining >= 2) {
+  while (srh.remaining >= 1) {
     const tlvStart = srh.absoluteOffset;
     const tlvType = srh.readUint8();
     if (tlvType === 0) {
+      // Pad1 is a single octet (type only, no Length field).
       fields.push({ name: 'Pad1 TLV', value: 0, displayValue: 'Pad1', offset: tlvStart, length: 1 });
       continue;
+    }
+    if (srh.remaining < 1) {
+      // Truncated TLV header: the Length octet is missing.
+      fields.push({
+        name: `SRH TLV: Type ${tlvType} (truncated)`,
+        value: tlvType,
+        displayValue: `Truncated TLV (Type ${tlvType}, missing Length)`,
+        offset: tlvStart,
+        length: 1,
+        tags: ['Truncated'],
+        isError: true,
+      });
+      break;
     }
     const tlvLen = srh.readUint8();
     const val = srh.createSubReader(tlvLen);

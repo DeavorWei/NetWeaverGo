@@ -61,16 +61,70 @@ const IKE_PAYLOAD_TYPES: Record<number, string> = {
 
 const IKE_ID_TYPES: Record<number, string> = {
   1: 'ID_IPV4_ADDR',
-  2: 'ID_IPV4_ADDR_NETMASK',
-  3: 'ID_IPV6_ADDR',
-  4: 'ID_IPV6_ADDR_NETMASK',
-  5: 'ID_FQDN',
-  6: 'ID_USER_FQDN (RFC822)',
+  2: 'ID_FQDN',
+  3: 'ID_USER_FQDN (RFC822)',
+  4: 'ID_IPV4_ADDR_SUBNET',
+  5: 'ID_IPV6_ADDR',
+  6: 'ID_IPV6_ADDR_SUBNET',
   7: 'ID_IPV4_ADDR_RANGE',
   8: 'ID_IPV6_ADDR_RANGE',
   9: 'ID_DER_ASN1_DN',
   10: 'ID_DER_ASN1_GN',
   11: 'ID_KEY_ID',
+};
+
+/** RFC 2409 / RFC 2367 IKEv1 SA attribute names. */
+const IKE_V1_ATTR_NAMES: Record<number, string> = {
+  1: 'Encryption Algorithm',
+  2: 'Hash Algorithm',
+  3: 'Authentication Method',
+  4: 'Group Description',
+  5: 'Group Type',
+  6: 'Group Prime/Irreducible Polynomial',
+  7: 'Group Generator One',
+  8: 'Group Generator Two',
+  9: 'Group Curve A',
+  10: 'Group Curve B',
+  11: 'Life Type',
+  12: 'Life Duration',
+  13: 'Group Order',
+};
+
+const IKE_V1_ENCR_NAMES: Record<number, string> = {
+  1: 'DES-CBC',
+  2: 'IDEA-CBC',
+  3: 'Blowfish-CBC',
+  4: 'RC5-R16-B64-CBC',
+  5: '3DES-CBC',
+  6: 'CAST-CBC',
+  7: 'AES-CBC',
+  8: 'AES-CBC (192-bit key)',
+  9: 'AES-CBC (256-bit key)',
+};
+
+const IKE_V1_HASH_NAMES: Record<number, string> = {
+  1: 'HMAC-MD5 (MD5)',
+  2: 'HMAC-SHA1 (SHA1)',
+  3: 'HMAC-TIGER (TIGER)',
+  4: 'HMAC-SHA2-256 (SHA2-256)',
+  5: 'HMAC-SHA2-384 (SHA2-384)',
+  6: 'HMAC-SHA2-512 (SHA2-512)',
+};
+
+const IKE_V1_AUTH_METHODS: Record<number, string> = {
+  1: 'Pre-Shared Key (PSK)',
+  2: 'RSA Digital Signature',
+  3: 'DSS Digital Signature',
+  4: 'RSA Encryption',
+  5: 'Revised RSA Encryption',
+  6: 'ElGamal Encryption',
+  7: 'Revised ElGamal Encryption',
+  8: 'ECDSA Signature',
+};
+
+const IKE_V1_GROUP_DESC: Record<number, string> = {
+  1: 'Default 768-bit MODP group',
+  2: 'Default 1024-bit MODP group',
 };
 
 const IKE_AUTH_METHODS: Record<number, string> = {
@@ -178,12 +232,30 @@ function parseV1Attribute(body: PacketReader, offset: number): ParsedField {
   const attrWord = body.readUint16();
   const isValue = (attrWord & 0x8000) !== 0;
   const attrType = attrWord & 0x7fff;
+  const attrTypeName = IKE_V1_ATTR_NAMES[attrType];
+  const lookupV1Value = (type: number, val: number): string => {
+    switch (type) {
+      case 1:
+        return IKE_V1_ENCR_NAMES[val] ?? `${val}`;
+      case 2:
+        return IKE_V1_HASH_NAMES[val] ?? `${val}`;
+      case 3:
+        return IKE_V1_AUTH_METHODS[val] ?? `${val}`;
+      case 4:
+        return IKE_V1_GROUP_DESC[val] ?? IKE_DH_GROUPS[val] ?? `${val}`;
+      case 11:
+        return val === 1 ? 'Seconds' : val === 2 ? 'Kilobytes' : `${val}`;
+      default:
+        return `${val}`;
+    }
+  };
   if (isValue) {
     const val = body.readUint16();
+    const valueName = lookupV1Value(attrType, val);
     return {
       name: `Attribute ${attrType}`,
       value: val,
-      displayValue: `type ${attrType}, fixed value ${val} (${IKE_ALG_NAMES[val] ?? IKE_HASH_NAMES[val] ?? val})`,
+      displayValue: `type ${attrType}${attrTypeName ? ` (${attrTypeName})` : ''}, fixed value ${val} (${valueName})`,
       offset,
       length: 4,
     };
@@ -372,13 +444,35 @@ function decodePayloadBody(type: number, body: PacketReader, start: number): Par
       body.readUint8(); // reserved / protocol id
       body.readUint16(); // port
       const idData = body.createSubReader(body.remaining).readRemaining();
+      const idChildren: ParsedField[] = [];
       let display = `${idData.length} bytes`;
       if (idType === 1 && idData.length >= 4) display = bytesToIPv4(idData.subarray(0, 4));
-      else if (idType === 3 && idData.length >= 16) display = bytesToIPv6(idData.subarray(0, 16));
-      else if (idType === 5 || idType === 6) display = bytesToString(idData);
+      else if (idType === 5 && idData.length >= 16) display = bytesToIPv6(idData.subarray(0, 16));
+      else if (idType === 2 || idType === 3) display = bytesToString(idData);
+      else if (idType === 4 && idData.length >= 8) {
+        // ID_IPV4_ADDR_SUBNET: 4-byte IPv4 address + 4-byte subnet mask.
+        const addr = bytesToIPv4(idData.subarray(0, 4));
+        const mask = bytesToIPv4(idData.subarray(4, 8));
+        display = `${addr} / ${mask}`;
+        idChildren.push(
+          { name: 'Address', value: addr, displayValue: addr, offset: off(4), length: 4 },
+          { name: 'Subnet Mask', value: mask, displayValue: mask, offset: off(8), length: 4 },
+        );
+      } else if (idType === 6 && idData.length >= 32) {
+        // ID_IPV6_ADDR_SUBNET: 16-byte IPv6 address + 16-byte subnet mask.
+        const addr = bytesToIPv6(idData.subarray(0, 16));
+        const mask = bytesToIPv6(idData.subarray(16, 32));
+        display = `${addr} / ${mask}`;
+        idChildren.push(
+          { name: 'Address', value: addr, displayValue: addr, offset: off(4), length: 16 },
+          { name: 'Subnet Mask', value: mask, displayValue: mask, offset: off(20), length: 16 },
+        );
+      } else if (idData.length > 0) {
+        display = bytesToHex(idData);
+      }
       children.push(
         { name: 'ID Type', value: idType, displayValue: `${IKE_ID_TYPES[idType] ?? idType} (${idType})`, offset: off(0), length: 1 },
-        { name: 'Identity Data', value: display, displayValue: display, offset: off(4), length: idData.length },
+        { name: 'Identity Data', value: display, displayValue: display, offset: off(4), length: idData.length, children: idChildren.length > 0 ? idChildren : undefined },
       );
     }
   } else if (type === 39) { // AUTH
@@ -554,9 +648,10 @@ function flagChildren(flags: number, major: number, offset: number): ParsedField
     ];
   }
   return [
-    { name: 'Initiator (I)', value: (flags & 0x08) !== 0 ? 1 : 0, displayValue: `${(flags & 0x08) !== 0 ? 1 : 0}`, offset, length: 1, bitOffset: 3, bitLength: 1 },
-    { name: 'Version (V)', value: (flags & 0x10) !== 0 ? 1 : 0, displayValue: `${(flags & 0x10) !== 0 ? 1 : 0}`, offset, length: 1, bitOffset: 4, bitLength: 1 },
-    { name: 'Response (R)', value: (flags & 0x20) !== 0 ? 1 : 0, displayValue: `${(flags & 0x20) !== 0 ? 1 : 0}`, offset, length: 1, bitOffset: 5, bitLength: 1 },
+    // MSB-0 bit numbering: I(0x08)=bit 4, V(0x10)=bit 3, R(0x20)=bit 2.
+    { name: 'Initiator (I)', value: (flags & 0x08) !== 0 ? 1 : 0, displayValue: `${(flags & 0x08) !== 0 ? 1 : 0}`, offset, length: 1, bitOffset: 4, bitLength: 1 },
+    { name: 'Version (V)', value: (flags & 0x10) !== 0 ? 1 : 0, displayValue: `${(flags & 0x10) !== 0 ? 1 : 0}`, offset, length: 1, bitOffset: 3, bitLength: 1 },
+    { name: 'Response (R)', value: (flags & 0x20) !== 0 ? 1 : 0, displayValue: `${(flags & 0x20) !== 0 ? 1 : 0}`, offset, length: 1, bitOffset: 2, bitLength: 1 },
   ];
 }
 
@@ -605,6 +700,8 @@ export function parseIKE(reader: PacketReader, context: ParseContext): ParsedLay
     const pNext = body.readUint8();
     const pResv = body.readUint8();
     const pLen = body.readUint16();
+    const criticalBit = (pResv >> 7) & 0x01;
+    const reservedBits = pResv & 0x7f;
     if (pLen < 4) break;
     const pBody = body.createSubReader(pLen - 4);
     const children = decodePayloadBody(currentPayload, pBody, pStart);
@@ -618,7 +715,41 @@ export function parseIKE(reader: PacketReader, context: ParseContext): ParsedLay
         description: `IKE ${majorVer === 2 ? 'v2' : 'v1'} payload type ${currentPayload}`,
         children: [
           { name: 'Next Payload', value: pNext, displayValue: `${payloadName(pNext)} (${pNext})`, offset: pStart, length: 1 },
-          { name: 'Critical / Reserved', value: pResv, displayValue: toHex(pResv, 2), offset: pStart + 1, length: 1 },
+          ...(majorVer === 2
+            ? [
+                {
+                  name: 'Critical (C)',
+                  value: criticalBit,
+                  displayValue: criticalBit ? '1 (Critical: unknown payload must be rejected)' : '0 (Not critical: unknown payload may be skipped)',
+                  description: 'IKEv2 C (Critical) 1 bit: 置 1 表示接收者无法识别该负载类型时必须拒绝报文; 置 0 时可跳过',
+                  offset: pStart + 1,
+                  length: 1,
+                  bitOffset: 0,
+                  bitLength: 1,
+                },
+                {
+                  name: 'Reserved',
+                  value: reservedBits,
+                  displayValue: `${reservedBits} (${toHex(reservedBits, 2)}, must be 0 on send and ignored on receipt)`,
+                  description: 'IKEv2 Reserved 7 bits: 发送时必须置 0, 接收时忽略',
+                  offset: pStart + 1,
+                  length: 1,
+                  bitOffset: 1,
+                  bitLength: 7,
+                },
+              ]
+            : [
+                {
+                  name: 'Reserved',
+                  value: pResv,
+                  displayValue: `${pResv} (${toHex(pResv, 2)})`,
+                  description: 'IKEv1 第二个字节为 8-bit Reserved (发送时置 0, 接收时忽略)',
+                  offset: pStart + 1,
+                  length: 1,
+                  bitOffset: 0,
+                  bitLength: 8,
+                },
+              ]),
           { name: 'Payload Length', value: pLen, displayValue: `${pLen} bytes`, offset: pStart + 2, length: 2 },
           ...children,
         ],

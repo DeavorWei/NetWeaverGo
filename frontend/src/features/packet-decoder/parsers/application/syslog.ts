@@ -270,18 +270,36 @@ export function parseSyslog(reader: PacketReader): ParsedLayer | null {
     }
   } else {
     // RFC 3164 (BSD): TIMESTAMP HOSTNAME TAG[pid]: MSG
-    const tsTok = nextToken(rawBytes, restStart);
+    // The BSD timestamp is a fixed 15-byte "Mmm dd hh:mm:ss" field that
+    // contains spaces (e.g. "Oct 11 22:14:15" or "Oct  5 22:14:15").
+    // Extract it before splitting so those spaces never shift Hostname/Tag.
     let cursor = restStart;
-    if (tsTok) {
-      const tsText = bytesToString(rawBytes.subarray(tsTok.start, tsTok.end));
+    const bsdTsEnd = Math.min(rawBytes.length, restStart + 15);
+    const bsdTsText = bytesToString(rawBytes.subarray(restStart, bsdTsEnd));
+    const bsdTsRe = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2}$/;
+    if (bsdTsEnd - restStart === 15 && bsdTsRe.test(bsdTsText)) {
       fields.push({
         name: 'Timestamp',
-        value: tsText,
-        displayValue: tsText,
-        offset: startOffset + tsTok.start,
-        length: tsTok.end - tsTok.start,
+        value: bsdTsText,
+        displayValue: bsdTsText,
+        offset: startOffset + restStart,
+        length: 15,
       });
-      cursor = tsTok.next;
+      cursor = restStart + 15;
+      while (cursor < rawBytes.length && rawBytes[cursor] === 0x20) cursor++;
+    } else {
+      const tsTok = nextToken(rawBytes, restStart);
+      if (tsTok) {
+        const tsText = bytesToString(rawBytes.subarray(tsTok.start, tsTok.end));
+        fields.push({
+          name: 'Timestamp',
+          value: tsText,
+          displayValue: tsText,
+          offset: startOffset + tsTok.start,
+          length: tsTok.end - tsTok.start,
+        });
+        cursor = tsTok.next;
+      }
     }
     const hostTok = nextToken(rawBytes, cursor);
     if (hostTok) {

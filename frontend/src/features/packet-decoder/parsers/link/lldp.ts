@@ -70,6 +70,11 @@ function parseCapabilities(cap: number): string[] {
   if (cap & 0x0020) caps.push('Telephone');
   if (cap & 0x0040) caps.push('DOCSIS Cable Device');
   if (cap & 0x0080) caps.push('Station Only');
+  // IEEE 802.1AB / Huawei LLDP doc: C-VLAN Component (bit 9 / 0x0100),
+  // S-VLAN Component (bit 10 / 0x0200), TPMR (bit 11 / 0x0400).
+  if (cap & 0x0100) caps.push('C-VLAN Component');
+  if (cap & 0x0200) caps.push('S-VLAN Component');
+  if (cap & 0x0400) caps.push('TPMR (Two-port MAC Relay)');
   return caps;
 }
 
@@ -84,12 +89,22 @@ function formatNetworkAddress(addrBytes: Uint8Array): { display: string; family:
 }
 
 /** Parse an ID TLV (Chassis ID / Port ID) body after the subtype byte. */
-function parseIdValue(subtype: number, data: Uint8Array): string {
-  if (subtype === 4 && data.length === 6) return bytesToMac(data);
-  if (subtype === 3 && data.length === 6) return bytesToMac(data);
-  if (subtype === 5 && data.length >= 1) return formatNetworkAddress(data).display;
+function parseIdValue(kind: 'chassis' | 'port', subtype: number, data: Uint8Array): string {
+  // Chassis and Port ID subtypes differ: 4=MAC for Chassis / Network Address
+  // for Port, 5=Network Address for Chassis / Interface Name for Port.
+  if (kind === 'chassis') {
+    if (subtype === 4 && data.length >= 6) return bytesToMac(data.subarray(0, 6));
+    if (subtype === 5 && data.length >= 1) return formatNetworkAddress(data).display;
+    if (subtype === 1 || subtype === 2 || subtype === 3 || subtype === 6 || subtype === 7) {
+      return bytesToString(data);
+    }
+    return bytesToHex(data);
+  }
+  if (subtype === 3 && data.length >= 6) return bytesToMac(data.subarray(0, 6));
   if (subtype === 4 && data.length >= 1) return formatNetworkAddress(data).display;
-  if (subtype === 1 || subtype === 2 || subtype === 6 || subtype === 7) return bytesToString(data);
+  if (subtype === 5 || subtype === 1 || subtype === 2 || subtype === 6 || subtype === 7) {
+    return bytesToString(data);
+  }
   return bytesToHex(data);
 }
 
@@ -134,7 +149,9 @@ function parseManagementAddress(body: PacketReader, baseOffset: number): { displ
     children.push({ name: 'OID String Length', value: oidLen, displayValue: `${oidLen} bytes`, offset: oidLenOffset, length: 1 });
     const actualOidLen = Math.min(oidLen, body.remaining);
     if (actualOidLen > 0) {
-      const oid = bytesToString(body.readBytes(actualOidLen));
+      // The OID is an ASN.1 BER-encoded OBJECT IDENTIFIER; render its raw
+      // octets as hex instead of treating them as a printable string.
+      const oid = bytesToHex(body.readBytes(actualOidLen));
       children.push({ name: 'Object Identifier (OID)', value: oid, displayValue: oid, offset: oidLenOffset + 1, length: actualOidLen });
       mgmtDisplay += `, OID: ${oid}`;
     }
@@ -155,8 +172,10 @@ function parse8021OrgTLV(subtype: number, data: Uint8Array, baseOffset: number):
     // Port and Protocol VLAN ID (PPVID).
     const flags = data[0] ?? 0;
     const ppvid = ((data[1] ?? 0) << 8) | (data[2] ?? 0);
-    display = `PPVID: ${ppvid} (Supported: ${(flags >> 1) & 1}, Enabled: ${flags & 1})`;
-    children.push({ name: 'PPVID Flags', value: flags, displayValue: `Supported: ${(flags >> 1) & 1}, Enabled: ${flags & 1}`, offset: baseOffset, length: 1 });
+    const supported = (flags >> 1) & 1;
+    const enabled = (flags >> 2) & 1;
+    display = `PPVID: ${ppvid} (Supported: ${supported}, Enabled: ${enabled})`;
+    children.push({ name: 'PPVID Flags', value: flags, displayValue: `Supported: ${supported}, Enabled: ${enabled}`, offset: baseOffset, length: 1 });
     children.push({ name: 'Port and Protocol VLAN ID', value: ppvid, displayValue: `${ppvid}`, offset: baseOffset + 1, length: 2 });
   } else if (subtype === 3 && data.length >= 3) {
     // VLAN Name: VID (2B) + name length (1B) + name.
@@ -166,6 +185,36 @@ function parse8021OrgTLV(subtype: number, data: Uint8Array, baseOffset: number):
     display = `VLAN ${vid} Name: "${name}"`;
     children.push({ name: 'VLAN Identifier (VID)', value: vid, displayValue: `${vid}`, offset: baseOffset, length: 2 });
     children.push({ name: 'VLAN Name', value: name, displayValue: `"${name}"`, offset: baseOffset + 3, length: nameLen });
+  } else if (subtype === 4 && data.length >= 1) {
+    // Protocol Identity: 1-byte length + protocol identity octets.
+    const protoLen = Math.min(data[0] ?? 0, data.length - 1);
+    const proto = data.subarray(1, 1 + protoLen);
+    const protoText = bytesToString(proto);
+    const protoHex = bytesToHex(proto);
+    display = `Protocol Identity (${protoLen}B): ${protoText || protoHex}`;
+    children.push({ name: 'Protocol Identity Length', value: data[0] ?? 0, displayValue: `${data[0] ?? 0} bytes`, offset: baseOffset, length: 1 });
+    children.push({ name: 'Protocol Identity', value: proto, displayValue: `${protoText} (${protoHex})`, offset: baseOffset + 1, length: protoLen });
+  } else if (subtype === 5 && data.length >= 4) {
+    // VID Usage Digest: 4-octet digest.
+    const digest = data.subarray(0, 4);
+    const digestHex = bytesToHex(digest);
+    display = `VID Usage Digest: ${digestHex}`;
+    children.push({ name: 'VID Usage Digest', value: digest, displayValue: digestHex, offset: baseOffset, length: 4 });
+  } else if (subtype === 6 && data.length >= 2) {
+    // Management VID: 2-octet VLAN Identifier.
+    const mgmtVid = ((data[0] ?? 0) << 8) | (data[1] ?? 0);
+    display = `Management VID: ${mgmtVid}`;
+    children.push({ name: 'Management VID', value: mgmtVid, displayValue: `${mgmtVid}`, offset: baseOffset, length: 2 });
+  } else if (subtype === 7 && data.length >= 5) {
+    // Link Aggregation: bit0 Capable, bit1 Enabled (Huawei 802.1 doc);
+    // aggregated port ID is 4 octets.
+    const status = data[0] ?? 0;
+    const capable = status & 0x01;
+    const enabled = (status >> 1) & 0x01;
+    const portId = (((data[1] ?? 0) << 24) | ((data[2] ?? 0) << 16) | ((data[3] ?? 0) << 8) | (data[4] ?? 0)) >>> 0;
+    display = `Link Aggregation: Capable ${capable}, Enabled ${enabled}, Aggregated Port ${portId}`;
+    children.push({ name: 'Aggregation Status', value: status, displayValue: `Capable: ${capable}, Enabled: ${enabled}`, offset: baseOffset, length: 1 });
+    children.push({ name: 'Aggregated Port ID', value: portId, displayValue: `${portId}`, offset: baseOffset + 1, length: 4 });
   } else {
     display = `802.1 Subtype ${subtype}: ${bytesToHex(data)}`;
     children.push({ name: 'Value', value: bytesToHex(data), displayValue: bytesToHex(data), offset: baseOffset, length: data.length });
@@ -177,30 +226,35 @@ function parse8021OrgTLV(subtype: number, data: Uint8Array, baseOffset: number):
 function parse8023OrgTLV(subtype: number, data: Uint8Array, baseOffset: number): { display: string; children: ParsedField[] } {
   const children: ParsedField[] = [];
   let display: string;
-  if (subtype === 1 && data.length >= 6) {
+  if (subtype === 1 && data.length >= 5) {
     // MAC/PHY Configuration/Status.
     const autoNegByte = data[0] ?? 0;
-    const mauType = ((data[4] ?? 0) << 8) | (data[5] ?? 0);
-    display = `MAC/PHY: AutoNeg ${autoNegByte & 0x01 ? 'enabled' : 'disabled'}, Oper MAU ${hx(mauType, 4)}`;
-    children.push({ name: 'Auto-Negotiation Support/Status', value: autoNegByte, displayValue: `Support: ${(autoNegByte >> 1) & 1}, Status: ${autoNegByte & 1}`, offset: baseOffset, length: 1 });
+    const support = autoNegByte & 0x01;
+    const status = (autoNegByte >> 1) & 0x01;
+    const mauType = ((data[3] ?? 0) << 8) | (data[4] ?? 0);
+    display = `MAC/PHY: AutoNeg ${status ? 'enabled' : 'disabled'} (support: ${support}), Oper MAU ${hx(mauType, 4)}`;
+    children.push({ name: 'Auto-Negotiation Support/Status', value: autoNegByte, displayValue: `Support: ${support}, Status: ${status}`, offset: baseOffset, length: 1 });
     children.push({ name: 'PMD Auto-Negotiation Advertised Capability', value: bytesToHex(data.subarray(1, 3)), displayValue: bytesToHex(data.subarray(1, 3)), offset: baseOffset + 1, length: 2 });
-    children.push({ name: 'Operational MAU Type', value: mauType, displayValue: `${hx(mauType, 4)}`, offset: baseOffset + 4, length: 2 });
+    children.push({ name: 'Operational MAU Type', value: mauType, displayValue: `${hx(mauType, 4)}`, offset: baseOffset + 3, length: 2 });
   } else if (subtype === 2 && data.length >= 3) {
     // Power Via MDI (Power over Ethernet).
     const mdiByte = data[0] ?? 0;
     const powerPair = data[1] ?? 0;
     const powerClass = data[2] ?? 0;
-    const isPse = (mdiByte & 0x01) === 0;
+    const isPse = (mdiByte & 0x01) === 1;
     display = `Power Via MDI: ${isPse ? 'PSE' : 'PD'}, Class ${powerClass & 0x0f}`;
-    children.push({ name: 'MDI Power Support', value: mdiByte, displayValue: `Port Class: ${isPse ? 'PSE' : 'PD'}, Enabled: ${(mdiByte >> 1) & 1}, Pair Control: ${(mdiByte >> 2) & 1}`, offset: baseOffset, length: 1 });
+    children.push({ name: 'MDI Power Support', value: mdiByte, displayValue: `Port Class: ${isPse ? 'PSE' : 'PD'}, PSE Power Support: ${(mdiByte >> 1) & 1}, Power State (Enabled): ${(mdiByte >> 2) & 1}, Pair Control: ${(mdiByte >> 3) & 1}`, offset: baseOffset, length: 1 });
     children.push({ name: 'Power Pair', value: powerPair, displayValue: `${powerPair}`, offset: baseOffset + 1, length: 1 });
     children.push({ name: 'Power Class', value: powerClass, displayValue: `${powerClass & 0x0f}`, offset: baseOffset + 2, length: 1 });
   } else if (subtype === 3 && data.length >= 5) {
-    // Link Aggregation.
+    // Link Aggregation (deprecated 802.3 TLV with the same bit order as
+    // 802.1 subtype 7: bit0 Capable, bit1 Enabled).
     const status = data[0] ?? 0;
+    const capable = status & 0x01;
+    const enabled = (status >> 1) & 0x01;
     const portId = (((data[1] ?? 0) << 24) | ((data[2] ?? 0) << 16) | ((data[3] ?? 0) << 8) | (data[4] ?? 0)) >>> 0;
-    display = `Link Aggregation: Capable ${(status >> 1) & 1}, Enabled ${status & 1}, Port ${portId}`;
-    children.push({ name: 'Aggregation Status', value: status, displayValue: `Capability: ${(status >> 1) & 1}, Enabled: ${status & 1}`, offset: baseOffset, length: 1 });
+    display = `Link Aggregation: Capable ${capable}, Enabled ${enabled}, Port ${portId}`;
+    children.push({ name: 'Aggregation Status', value: status, displayValue: `Capability: ${capable}, Enabled: ${enabled}`, offset: baseOffset, length: 1 });
     children.push({ name: 'Aggregated Port ID', value: portId, displayValue: `${portId}`, offset: baseOffset + 1, length: 4 });
   } else if (subtype === 4 && data.length >= 2) {
     // Maximum Frame Size.
@@ -264,7 +318,7 @@ export function parseLLDP(reader: PacketReader, context: ParseContext): ParsedLa
       const subtypeName = tlvType === 1
         ? (CHASSIS_SUBTYPES[subtype] || `Subtype ${subtype}`)
         : (PORT_SUBTYPES[subtype] || `Subtype ${subtype}`);
-      const value = parseIdValue(subtype, data);
+      const value = parseIdValue(tlvType === 1 ? 'chassis' : 'port', subtype, data);
       displayValue = `${subtypeName}: ${value}`;
       if (tlvType === 1) chassisIdStr = value;
       else portIdStr = value;

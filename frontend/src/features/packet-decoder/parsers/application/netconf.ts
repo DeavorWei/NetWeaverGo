@@ -261,6 +261,160 @@ function findTagEndU16(text: string, tagStartU16: number): number {
   return -1;
 }
 
+/** One parsed XML element with UTF-16 indices into the cleaned text. */
+interface XmlNode {
+  name: string;
+  local: string;
+  start: number;
+  openEnd: number;
+  contentStart: number;
+  contentEnd: number;
+  end: number;
+  selfClosing: boolean;
+  text: string;
+  children: XmlNode[];
+}
+
+function xmlLocalName(name: string): string {
+  const i = name.indexOf(':');
+  return i >= 0 ? name.slice(i + 1) : name;
+}
+
+/** Lightweight recursive XML element scanner over the cleaned RFC 6242 stream. */
+function parseXmlNodes(clean: CleanText, from: number, to: number, depth = 0): XmlNode[] {
+  const text = clean.text;
+  const nodes: XmlNode[] = [];
+  if (depth > 12 || from >= to) return nodes;
+  let pos = from;
+  let guard = 0;
+  while (pos < to && guard++ < 1024) {
+    const lt = text.indexOf('<', pos);
+    if (lt < 0 || lt >= to) break;
+    if (text.startsWith('<!--', lt)) {
+      const e = text.indexOf('-->', lt + 4);
+      pos = e < 0 || e + 3 > to ? to : e + 3;
+      continue;
+    }
+    if (text.startsWith('<![CDATA[', lt)) {
+      const e = text.indexOf(']]>', lt + 9);
+      pos = e < 0 || e + 3 > to ? to : e + 3;
+      continue;
+    }
+    if (text.startsWith('<?', lt)) {
+      const e = text.indexOf('?>', lt + 2);
+      pos = e < 0 || e + 2 > to ? to : e + 2;
+      continue;
+    }
+    if (text.startsWith('<!', lt)) {
+      const e = text.indexOf('>', lt + 2);
+      pos = e < 0 || e + 1 > to ? to : e + 1;
+      continue;
+    }
+    if (text[lt + 1] === '/') {
+      const e = text.indexOf('>', lt + 2);
+      pos = e < 0 || e + 1 > to ? to : e + 1;
+      continue;
+    }
+    const tagEnd = findTagEndU16(text, lt);
+    if (tagEnd < 0 || tagEnd > to) break;
+    const open = text.slice(lt, tagEnd);
+    const m = /^<([A-Za-z_][\w.:-]*)/.exec(open);
+    if (!m || !m[1]) { pos = tagEnd; continue; }
+    const name = m[1];
+    const selfClosing = /\/\s*>$/.test(open);
+    if (selfClosing) {
+      nodes.push({ name, local: xmlLocalName(name), start: lt, openEnd: tagEnd, contentStart: tagEnd, contentEnd: tagEnd, end: tagEnd, selfClosing: true, text: '', children: [] });
+      pos = tagEnd;
+      continue;
+    }
+    let scan = tagEnd;
+    let nest = 1;
+    let contentEnd = -1;
+    let closeEnd = -1;
+    while (scan < to) {
+      const nextLt = text.indexOf('<', scan);
+      if (nextLt < 0 || nextLt >= to) break;
+      if (text.startsWith('<!--', nextLt)) {
+        const e = text.indexOf('-->', nextLt + 4);
+        scan = e < 0 || e + 3 > to ? to : e + 3;
+        continue;
+      }
+      if (text.startsWith('<![CDATA[', nextLt)) {
+        const e = text.indexOf(']]>', nextLt + 9);
+        scan = e < 0 || e + 3 > to ? to : e + 3;
+        continue;
+      }
+      if (text.startsWith('<?', nextLt)) {
+        const e = text.indexOf('?>', nextLt + 2);
+        scan = e < 0 || e + 2 > to ? to : e + 2;
+        continue;
+      }
+      if (text.startsWith('<!', nextLt)) {
+        const e = text.indexOf('>', nextLt + 2);
+        scan = e < 0 || e + 1 > to ? to : e + 1;
+        continue;
+      }
+      const te = findTagEndU16(text, nextLt);
+      if (te < 0 || te > to) break;
+      const tag = text.slice(nextLt, te);
+      if (tag[1] === '/') {
+        const cm = /^<\/([A-Za-z_][\w.:-]*)/.exec(tag);
+        if (cm && cm[1] === name) {
+          nest--;
+          if (nest === 0) { contentEnd = nextLt; closeEnd = te; break; }
+        }
+      } else {
+        const om = /^<([A-Za-z_][\w.:-]*)/.exec(tag);
+        if (om && om[1] === name && !/\/\s*>$/.test(tag)) nest++;
+      }
+      scan = te;
+    }
+    if (contentEnd < 0) {
+      const children = parseXmlNodes(clean, tagEnd, to, depth + 1);
+      nodes.push({ name, local: xmlLocalName(name), start: lt, openEnd: tagEnd, contentStart: tagEnd, contentEnd: to, end: to, selfClosing: false, text: text.slice(tagEnd, to), children });
+      break;
+    }
+    const children = parseXmlNodes(clean, tagEnd, contentEnd, depth + 1);
+    nodes.push({ name, local: xmlLocalName(name), start: lt, openEnd: tagEnd, contentStart: tagEnd, contentEnd, end: closeEnd, selfClosing: false, text: text.slice(tagEnd, contentEnd), children });
+    pos = closeEnd;
+  }
+  return nodes;
+}
+
+function walkXmlNodes(nodes: XmlNode[], visit: (node: XmlNode) => void): void {
+  for (const node of nodes) {
+    visit(node);
+    if (node.children.length > 0) walkXmlNodes(node.children, visit);
+  }
+}
+
+/** Convert an XML node into a structured ParsedField with exact byte spans. */
+function xmlNodeToField(clean: CleanText, node: XmlNode, nameOverride?: string, depth = 0): ParsedField {
+  const hasChildren = node.children.length > 0 && depth < 10;
+  const s = !hasChildren && !node.selfClosing
+    ? spanU16(clean, node.contentStart, node.contentEnd)
+    : spanU16(clean, node.start, node.end);
+  const text = node.text.trim();
+  const children = hasChildren
+    ? node.children.slice(0, 128).map((child) => xmlNodeToField(clean, child, undefined, depth + 1))
+    : undefined;
+  const shown = text.length > 120 ? text.slice(0, 120) + '...' : text;
+  return {
+    name: nameOverride ?? node.local,
+    value: text,
+    displayValue: hasChildren ? `<${node.local}>` : node.selfClosing ? `<${node.local}/>` : (shown || `<${node.local}/>`),
+    offset: s.offset,
+    length: s.length,
+    children,
+  };
+}
+
+function xmlLeafField(clean: CleanText, node: XmlNode, name: string): ParsedField {
+  const s = spanU16(clean, node.contentStart, node.contentEnd);
+  const text = node.text.trim();
+  return { name, value: text, displayValue: text, offset: s.offset, length: s.length };
+}
+
 /** NETCONF operation tags (RFC 6242 Section 7). */
 const NETCONF_OPERATIONS = [
   'get', 'get-config', 'edit-config', 'copy-config', 'delete-config',
@@ -455,15 +609,78 @@ export function parseNETCONF(reader: PacketReader): ParsedLayer | null {
     });
   }
 
-  // 11. rpc-error fields (error-type / error-tag / error-message / ...).
-  const errorRe = /<(?:[A-Za-z][\w.-]*:)?(error-type|error-tag|error-severity|error-message|error-info)(?:\s[^>]*)?>([^<]*)<\//gd;
+  // 11. rpc-error fields (error-type / error-tag / error-message / error-app-tag /
+  //     error-path / bad-element / ...).
+  const errorRe = /<(?:[A-Za-z][\w.-]*:)?(error-type|error-tag|error-severity|error-message|error-app-tag|error-path|bad-element)(?:\s[^>]*)?>([^<]*)<\//gd;
   let em: RegExpExecArray | null = errorRe.exec(clean.text);
-  while (em !== null && fields.length < 48) {
+  while (em !== null && fields.length < 64) {
     const errorName = em[1] ?? '';
     const errorValue = em[2] ?? '';
     const s = spanGroup(clean, em, 2);
     fields.push({ name: 'RPC Error ' + errorName, value: errorValue, displayValue: errorValue, offset: s.offset, length: s.length });
     em = errorRe.exec(clean.text);
+  }
+
+  // 12. Structured XML content: <error-info> children, <edit-config> children
+  //     (<target>/<default-operation>/<error-option>/<config>) and
+  //     <notification> (<eventTime> + event content node tree).
+  const xmlTree = parseXmlNodes(clean, 0, clean.text.length);
+  const errorInfos: XmlNode[] = [];
+  const editConfigs: XmlNode[] = [];
+  const notifications: XmlNode[] = [];
+  walkXmlNodes(xmlTree, (node) => {
+    if (node.local === 'error-info') errorInfos.push(node);
+    else if (node.local === 'edit-config') editConfigs.push(node);
+    else if (node.local === 'notification') notifications.push(node);
+  });
+  for (const node of errorInfos.slice(0, 8)) {
+    const s = spanU16(clean, node.start, node.end);
+    const childFields = node.children.slice(0, 32).map((child) => xmlNodeToField(clean, child));
+    const value = node.text.trim();
+    fields.push({
+      name: 'RPC Error error-info',
+      value,
+      displayValue: childFields.length > 0 ? childFields.length + ' child element(s)' : value,
+      offset: s.offset,
+      length: s.length,
+      children: childFields.length > 0 ? childFields : undefined,
+    });
+    for (const child of node.children.slice(0, 32)) {
+      const cs = spanU16(clean, child.contentStart, child.contentEnd);
+      const text = child.text.trim();
+      fields.push({ name: 'RPC Error ' + child.local, value: text, displayValue: text, offset: cs.offset, length: cs.length });
+    }
+  }
+  for (const ec of editConfigs.slice(0, 4)) {
+    for (const child of ec.children.slice(0, 64)) {
+      if (child.local === 'target') {
+        fields.push(xmlNodeToField(clean, child, 'Edit-Config Target'));
+      } else if (child.local === 'default-operation') {
+        fields.push(xmlLeafField(clean, child, 'Edit-Config Default Operation'));
+      } else if (child.local === 'error-option') {
+        fields.push(xmlLeafField(clean, child, 'Edit-Config Error Option'));
+      } else if (child.local === 'config') {
+        fields.push(xmlNodeToField(clean, child, 'Edit-Config Config'));
+      }
+    }
+  }
+  for (const notif of notifications.slice(0, 4)) {
+    for (const child of notif.children.slice(0, 64)) {
+      if (child.local === 'eventTime') {
+        fields.push(xmlLeafField(clean, child, 'Notification Event Time'));
+      } else {
+        const nodeField = xmlNodeToField(clean, child);
+        // Keep the event node itself (exact tag name) as a child so both
+        // generic `Notification Event: <tag>` lookups and direct tag lookups work.
+        fields.push({
+          ...nodeField,
+          name: 'Notification Event: ' + child.local,
+          value: child.local,
+          displayValue: '<' + child.local + '>',
+          children: [nodeField],
+        });
+      }
+    }
   }
 
   summary = 'NETCONF <' + rootName + '>';

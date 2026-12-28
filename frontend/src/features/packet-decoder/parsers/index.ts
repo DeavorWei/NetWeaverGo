@@ -3,6 +3,8 @@
 // Link Layer
 import './link/ethernet'
 import './link/llc'
+import './link/linuxSll'
+import './link/ieee80211'
 import './link/ppp'
 import './link/pppoe'
 import './link/hdlc'

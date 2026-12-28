@@ -129,13 +129,6 @@ function isPppoaVcMux(frame: Uint8Array): boolean {
   return frame.length >= 4 && frame[0] === 0xff && frame[1] === 0x03 && (frame[2] === 0x00 || frame[2] === 0xc0 || frame[2] === 0x80);
 }
 
-/** EtherTypes commonly seen inside bridged AAL5 frames (used for pad inference). */
-const KNOWN_BRIDGED_ETHERTYPES = new Set<number>([
-  0x0800, 0x0806, 0x8035, 0x809b, 0x80f3, 0x8100, 0x8137, 0x86dd,
-  0x8808, 0x8809, 0x8847, 0x8848, 0x8863, 0x8864, 0x88a8, 0x88cc,
-  0x88e5, 0x88f7, 0x88fa, 0x22f3, 0x8902, 0x8906, 0x8914,
-]);
-
 /** RFC 2684 Appendix B bridged PID values (OUI 00:80:C2). */
 export const BRIDGED_PID_NAMES: Record<number, string> = {
   0x0001: '802.3/Ethernet (LAN FCS retained)',
@@ -162,25 +155,29 @@ export function isBridgedEthernetPid(pid: number): boolean {
 }
 
 /**
- * Infer whether a bridged AAL5 SDU carries the RFC 2684 PAD (0x0000) between
- * the 8-byte LLC/SNAP header and the Ethernet frame. `view` starts at the
- * LLC/SNAP header, so offsets 8..9 are either the pad or the first two bytes
- * of a destination MAC that begins 00:00. The pad is accepted only when the
- * following bytes are structurally more plausible as an Ethernet header; on a
- * tie the MAC is left intact (never swallow 00:00 MAC octets on a guess).
+ * Determine whether a bridged AAL5 SDU carries the RFC 2684 2-byte PAD
+ * (0x0000) between the 8-byte LLC/SNAP header and the bridged Ethernet frame.
+ * `view` starts at the LLC/SNAP header; RFC 2684 §6.2 mandates 0x0000 at
+ * offsets 8..9, which is consumed deterministically. Non-conforming un-padded
+ * frames are tolerated only when offsets 8..9 are non-zero and offset 8 looks
+ * like a plausible Ethernet header.
  */
 export function inferBridgedPadLength(view: Uint8Array): number {
-  if (view.length < 10 || view[8] !== 0x00 || view[9] !== 0x00) return 0;
+  if (view.length < 10) return 0;
   const u16At = (off: number): number => (((view[off] ?? 0) << 8) | (view[off + 1] ?? 0)) >>> 0;
-  const score = (ethStart: number): number => {
-    if (view.length < ethStart + 14) return 0;
+  // RFC 2684 bridged Ethernet always places a 2-byte 0x0000 PAD between the
+  // SNAP header and the bridged MAC frame. Consume it deterministically;
+  // only fall back to an un-padded frame when the two bytes are not 0x0000
+  // AND the bytes at offset 8 form a structurally plausible Ethernet header.
+  if (view[8] === 0x00 && view[9] === 0x00) return 2;
+  const looksLikeEthernet = (ethStart: number): boolean => {
+    if (view.length < ethStart + 14) return false;
     const type = u16At(ethStart + 12);
-    const frameLen = view.length - ethStart;
-    if (type >= 0x0600) return KNOWN_BRIDGED_ETHERTYPES.has(type) ? 3 : 1;
+    if (type >= 0x0600) return true;
     // IEEE 802.3 length field: the announced payload must fit in the frame.
-    return 14 + type <= frameLen ? 2 : 0;
+    return 14 + type <= view.length - ethStart;
   };
-  return score(10) > score(8) ? 2 : 0;
+  return looksLikeEthernet(8) ? 0 : 2;
 }
 
 /** AAL5 frame parser (CPCS-PDU with optional trailer + inner encapsulation). */
@@ -281,12 +278,20 @@ function parseAal5Frame(reader: PacketReader, context: ParseContext, withTrailer
         length: 8,
       });
       if (isBridgedEthernetPid(pid)) {
-        // Pad inference must not swallow the first two bytes of a destination
-        // MAC that begins 00:00; see inferBridgedPadLength().
+        // RFC 2684 bridged Ethernet always carries the 2-byte 0x0000 PAD;
+        // see inferBridgedPadLength() for the deterministic rule and the
+        // compatibility fallback for non-conforming un-padded frames.
         if (inferBridgedPadLength(view) === 2) {
           const padOffset = inner.absoluteOffset;
-          inner.skip(2);
-          fields.push({ name: 'Pad', value: 0, displayValue: '0x0000 (bridged frame pad)', offset: padOffset, length: 2 });
+          const padBytes = inner.readBytes(2);
+          const padIsZero = padBytes.length === 2 && padBytes[0] === 0x00 && padBytes[1] === 0x00;
+          fields.push({
+            name: 'Pad',
+            value: padIsZero ? 0 : bytesToHex(padBytes),
+            displayValue: bytesToHex(padBytes) + (padIsZero ? ' (0x0000 bridged frame pad)' : ' (bridged frame pad)'),
+            offset: padOffset,
+            length: padBytes.length,
+          });
           innerSkip = 10;
         }
         if (pid === 0x0001) {
@@ -318,11 +323,13 @@ function parseAal5Frame(reader: PacketReader, context: ParseContext, withTrailer
         offset: dsapOffset,
         length: 8,
       });
-      encapHeaderLen = 0;
+      encapHeaderLen = 8;
     }
-  } else if (isPppoaLlc(view) && view.length >= 6) {
-    // RFC 2364: FE FE 03 CF + PPP protocol field; payload starts at the
-    // PPP protocol field so the PPP parser decodes it cleanly.
+  } else if (isPppoaLlc(view) && view.length >= 5) {
+    // RFC 2364: FE FE 03 CF + PPP protocol field (1 or 2 bytes). The minimum
+    // valid frame is 5 bytes: the 4-byte LLC/NLPID header plus one compressed
+    // (odd) protocol byte. The PPP payload handed to the PPP parser starts at
+    // offset 4, i.e. at the PPP protocol field itself.
     fields.push({
       name: 'LLC/NLPID (PPPoA, RFC 2364)',
       value: 0xcf,
@@ -330,10 +337,32 @@ function parseAal5Frame(reader: PacketReader, context: ParseContext, withTrailer
       offset: inner.absoluteOffset,
       length: 4,
     });
-    if (inner.remaining >= 2) {
+    const firstProtoByte = view[4];
+    if (firstProtoByte !== undefined) {
       const protoOffset = inner.absoluteOffset + 4;
-      const proto = (((view[4] ?? 0) << 8) | (view[5] ?? 0)) >>> 0;
-      fields.push({ name: 'PPP Protocol', value: proto, displayValue: toHex(proto, 4), offset: protoOffset, length: 2 });
+      // RFC 1661 protocol-field compression: LSB=1 is an 8-bit protocol,
+      // LSB=0 is a 16-bit protocol (network byte order).
+      const isCompressed = (firstProtoByte & 0x01) === 1;
+      const width = isCompressed ? 1 : 2;
+      const actualWidth = Math.min(width, view.length - 4);
+      let proto: number;
+      if (isCompressed) {
+        proto = firstProtoByte;
+      } else {
+        proto = view.length >= 6 ? (((firstProtoByte << 8) | (view[5] ?? 0)) >>> 0) : ((firstProtoByte << 8) >>> 0);
+      }
+      fields.push({
+        name: 'PPP Protocol',
+        value: proto,
+        displayValue: (isCompressed ? 'Compressed (8-bit) ' : 'Uncompressed (16-bit) ') + toHex(proto, width * 2) + (actualWidth < width ? ' (truncated)' : ''),
+        description: isCompressed
+          ? 'PPP protocol field with Protocol-Field-Compression (first byte LSB=1)'
+          : 'PPP protocol field (first byte LSB=0, two bytes)',
+        offset: protoOffset,
+        length: actualWidth,
+        isError: actualWidth < width ? true : undefined,
+        tags: actualWidth < width ? ['Truncated'] : undefined,
+      });
     }
     next = 'ppp';
     docKey = 'cd_feature_ATM_AAL5_PPP';
@@ -382,6 +411,7 @@ function parseAal5Frame(reader: PacketReader, context: ParseContext, withTrailer
   const payloadEnd = Math.max(effectiveInnerSkip, sduLength - sduEndTrim);
   const sduBytes = frame.subarray(effectiveInnerSkip, Math.min(payloadEnd, frame.length));
   const payloadOffset = startOffset + effectiveInnerSkip;
+  const payloadBytes = sduBytes.length > 0 ? sduBytes : null;
 
   context.l2Protocol = 'aal5';
   context.metadata["atmAal5SduLength"] = sduLength;
@@ -400,9 +430,10 @@ function parseAal5Frame(reader: PacketReader, context: ParseContext, withTrailer
     offset: startOffset,
     length: frame.length,
     fields,
-    payload: sduBytes.length > 0 ? sduBytes : null,
+    payload: payloadBytes,
     payloadOffset,
-    nextProtocol: next,
+    // Never advertise an upper-layer dispatch when no payload bytes exist.
+    nextProtocol: payloadBytes === null ? null : next,
     docKey,
     color: '#059669',
     truncated: warnings.length > 0 ? true : undefined,
@@ -435,12 +466,10 @@ function pushOamPayload(fields: ParsedField[], payloadOffset: number, payload: U
 function parseCells(reader: PacketReader, context: ParseContext, nni: boolean): ParsedLayer {
   const startOffset = reader.absoluteOffset;
   const fields: ParsedField[] = [];
-  let next: ProtocolRef | string | null = null;
+  const next: ProtocolRef | string | null = null;
   let lastPti = -1;
   let lastVpi = -1;
   let lastVci = -1;
-  let lastPayload: Uint8Array | null = null;
-  let lastNullCell = false;
   let cellCount = 0;
   const warnings: string[] = [];
 
@@ -470,6 +499,11 @@ function parseCells(reader: PacketReader, context: ParseContext, nni: boolean): 
     const isOamPti = pti === 4 || pti === 5;
     const payloadOffset = reader.absoluteOffset;
     const payloadLen = Math.min(48, reader.remaining);
+    if (payloadLen < 48) {
+      warnings.push(
+        "ATM cell #" + (cellCount + 1) + " payload truncated: " + payloadLen + "/48 bytes present (" + (48 - payloadLen) + " missing)",
+      );
+    }
     const payload = reader.readBytes(payloadLen);
     cellCount++;
 
@@ -508,20 +542,11 @@ function parseCells(reader: PacketReader, context: ParseContext, nni: boolean): 
     lastPti = pti;
     lastVpi = vpi;
     lastVci = vci;
-    lastPayload = payload;
-    // VPI=0/VCI=0 cells are Idle or Unassigned (Table 3): never user payload.
-    lastNullCell = vpi === 0 && vci === 0;
   }
 
-  // Single-cell VC-mux convenience: one user cell with a recognisable payload.
-  if (cellCount === 1 && lastPayload !== null && lastPayload.length > 0 && lastPti >= 0 && lastPti < 4 && !lastNullCell) {
-    const nibble = ((lastPayload[0] ?? 0) >> 4) & 0x0f;
-    if (nibble === 4) {
-      next = { ns: "ethertype", value: 0x0800 };
-    } else if (nibble === 6) {
-      next = { ns: "ethertype", value: 0x86dd };
-    }
-  }
+  // Cell layers do not expose a reassembled payload (payload is always null),
+  // so no nextProtocol may be advertised for a single-cell convenience path.
+  // Keeping next null avoids dangling IPv4/IPv6 declarations.
 
   const headerLength = reader.absoluteOffset - startOffset;
   const single = cellCount === 1;
@@ -574,15 +599,15 @@ export function parseATM(reader: PacketReader, context: ParseContext): ParsedLay
     return parseCells(reader, context, nni);
   }
   // 3. Recognisable AAL5 encapsulation without (yet) a reassembled trailer.
-  //    Minimum lengths: LLC/SNAP needs >= 8 bytes, PPPoA needs >= 6 bytes
-  //    (header + 2-byte PPP protocol); a 48-byte multiple is an AAL5
+  //    Minimum lengths: LLC/SNAP needs >= 8 bytes, PPPoA needs >= 5 bytes
+  //    (4-byte LLC/NLPID header + 1-byte compressed PPP protocol); a 48-byte multiple is an AAL5
   //    CPCS-PDU even when its trailer is missing/invalid. Shorter truncated
   //    prefixes (e.g. 5..7 bytes starting AA AA 03 or FE FE 03 CF) are NOT
   //    routed here so no LLC/SNAP or PPP Protocol field can overrun the raw
   //    packet; they fall through to the bounded cell-header parser.
   const isAal5WithoutTrailer =
     (isLlc(frame) && frame.length >= 8) ||
-    (isPppoaLlc(frame) && frame.length >= 6) ||
+    (isPppoaLlc(frame) && frame.length >= 5) ||
     (isPppoaVcMux(frame) && frame.length >= 6) ||
     frame.length % 48 === 0;
   if (isAal5WithoutTrailer) {

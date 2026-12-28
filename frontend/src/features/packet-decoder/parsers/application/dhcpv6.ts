@@ -39,8 +39,11 @@ const DHCPV6_OPTION_NAMES: Record<number, string> = {
   12: 'Server Unicast Address',
   13: 'Status Code',
   14: 'Rapid Commit',
+  15: 'User Class',
+  16: 'Vendor Class',
   17: 'Vendor-specific Information',
   18: 'Interface ID',
+  19: 'Reconfigure Message (Reconf Msg)',
   20: 'Reconfigure Accept',
   21: 'SIP Server Domain Name List',
   22: 'SIP Server IPv6 Address List',
@@ -54,6 +57,7 @@ const DHCPV6_OPTION_NAMES: Record<number, string> = {
   37: 'Remote-ID',
   38: 'Subscriber-ID',
   39: 'Client FQDN',
+  64: 'AFTR Name',
 };
 
 const DHCPV6_STATUS_CODES: Record<number, string> = {
@@ -71,16 +75,16 @@ function parseDUID(bytes: Uint8Array): string {
   if (bytes.length < 2) return bytesToHex(bytes);
   const type = ((bytes[0] ?? 0) << 8) | (bytes[1] ?? 0);
   if (type === 1 && bytes.length >= 8) {
-    return `DUID-LLT (HW type ${((bytes[2] ?? 0) << 8) | (bytes[3] ?? 0)}, time ${(((bytes[4] ?? 0) << 24) | ((bytes[5] ?? 0) << 16) | ((bytes[6] ?? 0) << 8) | (bytes[7] ?? 0)) >>> 0}, ${bytesToHex(bytes.subarray(8))}`;
+    return `DUID-LLT (HW type ${((bytes[2] ?? 0) << 8) | (bytes[3] ?? 0)}, time ${(((bytes[4] ?? 0) << 24) | ((bytes[5] ?? 0) << 16) | ((bytes[6] ?? 0) << 8) | (bytes[7] ?? 0)) >>> 0}, ${bytesToHex(bytes.subarray(8))})`;
   }
   if (type === 2 && bytes.length >= 6) {
-    return `DUID-EN (Enterprise ${(((bytes[2] ?? 0) << 24) | ((bytes[3] ?? 0) << 16) | ((bytes[4] ?? 0) << 8) | (bytes[5] ?? 0)) >>> 0}, ${bytesToHex(bytes.subarray(6))}`;
+    return `DUID-EN (Enterprise ${(((bytes[2] ?? 0) << 24) | ((bytes[3] ?? 0) << 16) | ((bytes[4] ?? 0) << 8) | (bytes[5] ?? 0)) >>> 0}, ${bytesToHex(bytes.subarray(6))})`;
   }
   if (type === 3 && bytes.length >= 4) {
-    return `DUID-LL (HW type ${((bytes[2] ?? 0) << 8) | (bytes[3] ?? 0)}, ${bytesToHex(bytes.subarray(4))}`;
+    return `DUID-LL (HW type ${((bytes[2] ?? 0) << 8) | (bytes[3] ?? 0)}, ${bytesToHex(bytes.subarray(4))})`;
   }
   if (type === 4 && bytes.length >= 18) {
-    return `DUID-UUID (${bytesToHex(bytes.subarray(2, 18))}`;
+    return `DUID-UUID (${bytesToHex(bytes.subarray(2, 18))})`;
   }
   return `DUID type ${type}: ${bytesToHex(bytes)}`;
 }
@@ -191,7 +195,7 @@ function parseOptionBody(code: number, body: PacketReader, base: number, depth: 
     const vendorOptions: ParsedField[] = [];
     let guard = 0;
     while (body.remaining >= 4 && guard++ < 32) {
-      const vOffset = base + 4 + (body.length - body.remaining);
+      const vOffset = base + (body.length - body.remaining);
       const vCode = body.readUint16();
       const vLen = body.readUint16();
       const vData = body.createSubReader(vLen).readRemaining();
@@ -212,8 +216,22 @@ function parseOptionBody(code: number, body: PacketReader, base: number, depth: 
       if (label.name !== '<root>') names.push(label.name);
     }
     children.push({ name: 'Domain Search List', value: names.length, displayValue: names.join(', '), offset: base, length: body.length });
+  } else if (code === 23) { // DNS Recursive Name Server (RFC 3646): list of 16-byte IPv6 addresses
+    let guard = 0;
+    while (body.remaining >= 16 && guard++ < 64) {
+      const addrOff = body.absoluteOffset;
+      const addrBytes = body.readBytes(16);
+      const addr = bytesToIPv6(addrBytes);
+      children.push({ name: `DNS Server ${children.length + 1}`, value: addr, displayValue: addr, offset: addrOff, length: 16 });
+    }
+    if (body.remaining > 0) {
+      const restOff = body.absoluteOffset;
+      const rest = body.readRemaining();
+      children.push({ name: 'Trailing Data', value: bytesToHex(rest), displayValue: `${rest.length} bytes: ${bytesToHex(rest)}`, offset: restOff, length: rest.length });
+    }
   } else if (code === 26) { // IAPREFIX
-    if (body.remaining >= 21) {
+    // Preferred(4) + Valid(4) + PrefixLength(1) + IPv6 Prefix(16) = 25 bytes minimum.
+    if (body.remaining >= 25) {
       const preferred = body.readUint32();
       const valid = body.readUint32();
       const prefixLen = body.readUint8();
@@ -234,6 +252,12 @@ function parseOptionBody(code: number, body: PacketReader, base: number, depth: 
       { name: 'Enterprise Number', value: enterprise, displayValue: `${enterprise}`, offset: base, length: 4 },
       { name: 'Remote ID', value: bytesToHex(remoteId), displayValue: bytesToString(remoteId) || bytesToHex(remoteId), offset: base + 4, length: remoteId.length },
     );
+  } else if (code === 38) { // Subscriber-ID (RFC 6607): opaque identifier
+    const subscriberId = body.readRemaining();
+    const text = bytesToString(subscriberId);
+    const printable = subscriberId.length > 0 && /^[\x20-\x7e]+$/.test(text);
+    const display = printable ? text : bytesToHex(subscriberId);
+    children.push({ name: 'Subscriber ID', value: display, displayValue: display, offset: base, length: subscriberId.length });
   } else if (code === 39 && body.remaining >= 1) { // Client FQDN
     const flags = body.readUint8();
     const fqdn = readLabels(body);

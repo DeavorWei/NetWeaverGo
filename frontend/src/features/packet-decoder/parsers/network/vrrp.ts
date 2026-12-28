@@ -12,12 +12,20 @@ import {
 
 export const VRRP_AUTH_TYPES: Record<number, string> = {
   0: 'No Authentication',
-  1: 'Simple Text Password',
-  2: 'IP Authentication Header',
+  1: 'Reserved',
+  2: 'Reserved',
 };
 
 export function parseVRRP(reader: PacketReader, context: ParseContext): ParsedLayer | null {
   if (reader.remaining < 8) return null;
+
+  // RFC 5798 §5.2.1: Type must be 1 (Advertisement); other types are discarded.
+  const peek = reader.peekUint8();
+  const peekVersion = peek >> 4;
+  const peekType = peek & 0x0f;
+  if ((peekVersion !== 2 && peekVersion !== 3) || peekType !== 1) {
+    return null;
+  }
 
   const startOffset = reader.absoluteOffset;
   const rawBytes = reader.peekBytes(reader.remaining);
@@ -25,9 +33,7 @@ export function parseVRRP(reader: PacketReader, context: ParseContext): ParsedLa
   const version = verType >> 4;
   const type = verType & 0x0f;
 
-  if (version !== 2 && version !== 3) {
-    return null;
-  }
+  const warnings: string[] = [];
 
   reader.customField(
     'Version & Type',
@@ -65,6 +71,14 @@ export function parseVRRP(reader: PacketReader, context: ParseContext): ParsedLa
     authType = reader.fieldUint8('Auth Type', {
       displayValue: val => `${VRRP_AUTH_TYPES[val] || 'Unknown'} (${val})`,
     });
+    if (authType !== 0 && authType !== 1 && authType !== 2) {
+      const authField = reader.fields[reader.fields.length - 1];
+      if (authField) {
+        authField.tags = [...(authField.tags ?? []), 'Unknown Auth Type'];
+        authField.isError = true;
+      }
+      warnings.push(`Unknown VRRPv2 Auth Type ${authType}`);
+    }
     const adverInt = reader.fieldUint8('Advertisement Interval', {
       displayValue: val => `${val} second(s)`,
     });
@@ -172,6 +186,7 @@ export function parseVRRP(reader: PacketReader, context: ParseContext): ParsedLa
     nextProtocol: null,
     color: '#e11d48',
     docKey: 'cd_feature_vrrp_message_format',
+    warnings: warnings.length > 0 ? warnings : undefined,
   };
 }
 

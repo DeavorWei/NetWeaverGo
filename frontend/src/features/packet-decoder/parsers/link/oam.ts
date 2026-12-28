@@ -58,19 +58,9 @@ const CCM_PERIODS: Record<number, string> = {
 };
 
 const AIS_PERIODS: Record<number, string> = {
-  0: 'Invalid (0)',
-  1: '1 second',
-  2: '1 minute',
-  3: '10 minutes',
-};
-
-const EFM_STATES: Record<number, string> = {
-  0x00: 'Liar (transmitting info other than actual state)',
-  0x01: 'Passive',
-  0x02: 'Active (partial)',
-  0x03: 'Active (full)',
-  0x04: 'Forwarding',
-  0x05: 'Loopback',
+  // AIS/LCK Flags bits 1-3 (3 bits): 100 = 1 second, 110 = 1 minute.
+  4: '1 second',
+  6: '1 minute',
 };
 
 const EFM_EVENT_NAMES: Record<number, string> = {
@@ -90,6 +80,7 @@ const CFM_TLV_NAMES: Record<number, string> = {
   7: 'LTM Egress Identifier TLV',
   8: 'LTR Egress Identifier TLV',
   31: 'Organization Specific TLV',
+  32: 'Test TLV',
 };
 
 const RELAY_ACTIONS: Record<number, string> = {
@@ -98,18 +89,49 @@ const RELAY_ACTIONS: Record<number, string> = {
   3: 'RlyBack (forwarded back towards the initiator)',
 };
 
-/** EFM OAM local state / configuration bit names. */
-function efmOamConfigBits(config: number): string[] {
-  const bits: string[] = [];
-  if ((config & 0x01) !== 0) bits.push('Remote Loopback supported');
-  if ((config & 0x02) !== 0) bits.push('Uni-Directional supported');
-  if ((config & 0x04) !== 0) bits.push('Link Events supported');
-  if ((config & 0x08) !== 0) bits.push('Variable Retrieval supported');
-  return bits;
+/** EFM OAM Configuration bit names (IEEE 802.3ah / Huawei doc order). */
+const EFM_OAM_CONFIG_BITS: { name: string; bit: number }[] = [
+  { name: 'OAM Mode (1 = Active)', bit: 0 },
+  { name: 'Unidirectional', bit: 1 },
+  { name: 'Loopback', bit: 2 },
+  { name: 'Link Events', bit: 3 },
+  { name: 'Variable Retrieval', bit: 4 },
+];
+
+/** EFM DTE State Parser Action / Multiplexer Action values (low bits). */
+const EFM_PARSER_ACTIONS: Record<number, string> = {
+  0: 'Forward non-OAMPDUs to higher sublayer',
+  1: 'Loopback non-OAMPDUs',
+  2: 'Discard non-OAMPDUs',
+};
+
+const EFM_MUX_ACTIONS: Record<number, string> = {
+  0: 'Forward non-OAMPDUs to lower sublayer',
+  1: 'Discard non-OAMPDUs',
+};
+
+/** Organization Specific TLV (Info/Event) body: OUI (3B) + vendor data. */
+function parseEfmOrgSpecificTlvBody(sub: PacketReader, fields: ParsedField[]): void {
+  if (sub.remaining >= 3) {
+    const ouiOffset = sub.absoluteOffset;
+    const ouiBytes = sub.readBytes(3);
+    const oui = bytesToHex(ouiBytes);
+    fields.push({ name: 'Organizationally Unique Identifier (OUI)', value: oui, displayValue: oui.slice(0, 2) + ':' + oui.slice(2, 4) + ':' + oui.slice(4, 6), offset: ouiOffset, length: 3 });
+  }
+  if (sub.remaining > 0) {
+    const off = sub.absoluteOffset;
+    const data = sub.readRemaining();
+    fields.push({ name: 'Vendor Specific Data', value: data, displayValue: bytesToHex(data), offset: off, length: data.length });
+  }
 }
 
 /** Parse one EFM Information TLV body (Local 0x01 / Remote 0x02). */
 function parseEfmInfoTlvBody(sub: PacketReader, _tlvStart: number, tlvType: number, fields: ParsedField[]): void {
+  if (tlvType === 0xfe) {
+    // Organization Specific Information TLV: OUI + vendor data only.
+    parseEfmOrgSpecificTlvBody(sub, fields);
+    return;
+  }
   const kindName = tlvType === 1 ? "Local" : tlvType === 2 ? "Remote" : "Unknown";
   if (sub.remaining >= 1) {
     const versionOffset = sub.absoluteOffset;
@@ -124,18 +146,47 @@ function parseEfmInfoTlvBody(sub: PacketReader, _tlvStart: number, tlvType: numb
   if (sub.remaining >= 1) {
     const stateOffset = sub.absoluteOffset;
     const state = sub.readUint8();
-    fields.push({ name: 'State', value: state, displayValue: (EFM_STATES[state] ?? 'State ' + state) + ' (' + toHex(state, 2) + ')', offset: stateOffset, length: 1 });
+    const parserAction = state & 0x03;
+    const muxAction = (state >> 2) & 0x01;
+    const parserName = EFM_PARSER_ACTIONS[parserAction] ?? `Reserved (${parserAction})`;
+    const muxName = EFM_MUX_ACTIONS[muxAction] ?? `Reserved (${muxAction})`;
+    fields.push({
+      name: 'DTE State',
+      value: state,
+      displayValue: `Parser Action: ${parserName}, Multiplexer Action: ${muxName} (${toHex(state, 2)})`,
+      offset: stateOffset,
+      length: 1,
+      children: [
+        { name: 'Parser Action', value: parserAction, displayValue: `${parserAction} (${parserName})`, offset: stateOffset, length: 1, bitOffset: 6, bitLength: 2 },
+        { name: 'Multiplexer Action', value: muxAction, displayValue: `${muxAction} (${muxName})`, offset: stateOffset, length: 1, bitOffset: 5, bitLength: 1 },
+        { name: 'Reserved', value: (state >> 3) & 0x1f, displayValue: String((state >> 3) & 0x1f), offset: stateOffset, length: 1, bitOffset: 0, bitLength: 5 },
+      ],
+    });
   }
-  if (sub.remaining >= 2) {
+  if (sub.remaining >= 1) {
     const cfgOffset = sub.absoluteOffset;
-    const config = sub.readUint16();
-    const bits = efmOamConfigBits(config);
-    fields.push({ name: 'OAM Config', value: config, displayValue: toHex(config, 4) + (bits.length > 0 ? ' (' + bits.join(', ') + ')' : ''), offset: cfgOffset, length: 2 });
+    const config = sub.readUint8();
+    fields.push({
+      name: 'OAM Configuration',
+      value: config,
+      displayValue: toHex(config, 2) + ' (' + EFM_OAM_CONFIG_BITS.map((b) => `${b.name}: ${(config >> b.bit) & 1}`).join(', ') + ')',
+      offset: cfgOffset,
+      length: 1,
+      children: EFM_OAM_CONFIG_BITS.map((b) => ({
+        name: b.name,
+        value: (config >> b.bit) & 1,
+        displayValue: String((config >> b.bit) & 1),
+        offset: cfgOffset,
+        length: 1,
+        bitOffset: 7 - b.bit,
+        bitLength: 1,
+      })),
+    });
   }
   if (sub.remaining >= 2) {
     const pduCfgOffset = sub.absoluteOffset;
     const pduConfig = sub.readUint16();
-    fields.push({ name: 'OAMPDU Config / Max PDU Size', value: pduConfig, displayValue: pduConfig + ' bytes', offset: pduCfgOffset, length: 2 });
+    fields.push({ name: 'OAMPDU Configuration (Max PDU Size)', value: pduConfig, displayValue: pduConfig + ' bytes', offset: pduCfgOffset, length: 2 });
   }
   if (sub.remaining >= 3) {
     const ouiOffset = sub.absoluteOffset;
@@ -160,88 +211,53 @@ function parseEfmInfoTlvBody(sub: PacketReader, _tlvStart: number, tlvType: numb
   }
 }
 
-/** Parse one EFM Event Notification TLV body (types 1-4). */
+/** Parse one EFM Event Notification TLV body (types 1-4, 0xFE). */
 function parseEfmEventTlvBody(sub: PacketReader, _tlvStart: number, tlvType: number, fields: ParsedField[]): void {
-  let totalsDone = false;
-  if (sub.remaining >= 1) {
-    const vOffset = sub.absoluteOffset;
-    const version = sub.readUint8();
-    fields.push({ name: 'Version', value: version, displayValue: toHex(version, 2), offset: vOffset, length: 1 });
+  if (tlvType === 0xfe) {
+    // Organization Specific Event TLV: OUI + vendor data only (no timestamp).
+    parseEfmOrgSpecificTlvBody(sub, fields);
+    return;
   }
   if (sub.remaining >= 2) {
     const tsOffset = sub.absoluteOffset;
     const timestamp = sub.readUint16();
-    fields.push({ name: 'Timestamp', value: timestamp, displayValue: timestamp + ' ms', offset: tsOffset, length: 2 });
+    fields.push({ name: 'Event Time Stamp', value: timestamp, displayValue: timestamp + ' (100 ms units)', offset: tsOffset, length: 2 });
   }
-  if (tlvType === 1 || tlvType === 2) {
-    // Window (8B) + Threshold (8B) + Count (8B) + Running Totals (4B + 2B).
-    if (sub.remaining >= 8) {
-      const wOffset = sub.absoluteOffset;
-      const w = sub.readUint64();
-      fields.push({ name: tlvType === 1 ? 'Errored Symbol Period Window' : 'Errored Frame Window', value: w, displayValue: String(w), offset: wOffset, length: 8 });
-    }
-    if (sub.remaining >= 8) {
-      const thOffset = sub.absoluteOffset;
-      const th = sub.readUint64();
-      fields.push({ name: 'Threshold', value: th, displayValue: String(th), offset: thOffset, length: 8 });
-    }
-    if (sub.remaining >= 8) {
-      const cOffset = sub.absoluteOffset;
-      const count = sub.readUint64();
-      fields.push({ name: tlvType === 1 ? 'Errored Symbol Period' : 'Errored Frames', value: count, displayValue: String(count), offset: cOffset, length: 8 });
-    }
+
+  // Field widths from IEEE 802.3ah Table 57-11 (and cd_feature_eth-oam_efm).
+  // Type 1: Window 8 / Threshold 8 / Errors 8; Type 2: 2 / 4 / 4;
+  // Type 3: 4 / 4 / 4; Type 4: 2 / 2 / 2. Error Running Total is 8 octets,
+  // Event Running Total is 4 octets for every event type.
+  const readUnsigned = (name: string, width: number, unit: string): void => {
+    if (sub.remaining < width) return;
+    const off = sub.absoluteOffset;
+    let value: bigint | number;
+    if (width === 8) value = sub.readUint64();
+    else if (width === 4) value = sub.readUint32();
+    else value = sub.readUint16();
+    fields.push({ name, value, displayValue: `${String(value)}${unit ? ' ' + unit : ''}`, offset: off, length: width });
+  };
+
+  if (tlvType === 1) {
+    readUnsigned('Errored Symbol Period Window', 8, 'symbols');
+    readUnsigned('Errored Symbol Period Threshold', 8, 'symbols');
+    readUnsigned('Errored Symbols', 8, 'symbols');
+  } else if (tlvType === 2) {
+    readUnsigned('Errored Frame Window', 2, 'x 100 ms');
+    readUnsigned('Errored Frame Threshold', 4, 'frames');
+    readUnsigned('Errored Frames', 4, 'frames');
   } else if (tlvType === 3) {
-    // FIX (IEEE 802.3ah Section 57.5.3.2): the Errored Frame Period Event TLV
-    // carries Window (4B) + Threshold (4B) + Errored Frames (4B), then the
-    // 8-byte Error Running Total and the 4-byte Event Running Total.
-    if (sub.remaining >= 4) {
-      const wOffset = sub.absoluteOffset;
-      const w = sub.readUint32();
-      fields.push({ name: 'Errored Frame Period Window', value: w, displayValue: `${w} frames`, offset: wOffset, length: 4 });
-    }
-    if (sub.remaining >= 4) {
-      const thOffset = sub.absoluteOffset;
-      const th = sub.readUint32();
-      fields.push({ name: 'Errored Frame Period Threshold', value: th, displayValue: `${th} frames`, offset: thOffset, length: 4 });
-    }
-    if (sub.remaining >= 4) {
-      const cOffset = sub.absoluteOffset;
-      const count = sub.readUint32();
-      fields.push({ name: 'Errored Frames (period)', value: count, displayValue: String(count), offset: cOffset, length: 4 });
-    }
-    if (sub.remaining >= 8) {
-      const rtOffset = sub.absoluteOffset;
-      const runningTotal = sub.readUint64();
-      fields.push({ name: 'Error Running Total', value: runningTotal, displayValue: String(runningTotal), offset: rtOffset, length: 8 });
-    }
-    if (sub.remaining >= 4) {
-      const ertOffset = sub.absoluteOffset;
-      const eventTotal = sub.readUint32();
-      fields.push({ name: 'Event Running Total', value: eventTotal, displayValue: String(eventTotal), offset: ertOffset, length: 4 });
-    }
-    totalsDone = true;
+    readUnsigned('Errored Frame Period Window', 4, 'frames');
+    readUnsigned('Errored Frame Period Threshold', 4, 'frames');
+    readUnsigned('Errored Frames (period)', 4, 'frames');
+  } else if (tlvType === 4) {
+    readUnsigned('Errored Frame Seconds Summary Window', 2, 'x 100 ms');
+    readUnsigned('Errored Frame Seconds Threshold', 2, 'seconds');
+    readUnsigned('Errored Frame Seconds Summary', 2, 'seconds');
   }
-  if (tlvType === 4) {
-    if (sub.remaining >= 2) {
-      const thOffset = sub.absoluteOffset;
-      const th = sub.readUint16();
-      fields.push({ name: 'Errored Frame Seconds Threshold', value: th, displayValue: String(th) + ' seconds', offset: thOffset, length: 2 });
-    }
-    if (sub.remaining >= 4) {
-      const cOffset = sub.absoluteOffset;
-      const count = sub.readUint32();
-      fields.push({ name: 'Errored Frame Seconds Summary', value: count, displayValue: String(count) + ' seconds', offset: cOffset, length: 4 });
-    }
-  }
-  if (!totalsDone && sub.remaining >= 4) {
-    const rtOffset = sub.absoluteOffset;
-    const runningTotal = sub.readUint32();
-    fields.push({ name: 'Error Running Total', value: runningTotal, displayValue: String(runningTotal), offset: rtOffset, length: 4 });
-  }
-  if (!totalsDone && sub.remaining >= 2) {
-    const ertOffset = sub.absoluteOffset;
-    const eventTotal = sub.readUint16();
-    fields.push({ name: 'Event Running Total', value: eventTotal, displayValue: String(eventTotal), offset: ertOffset, length: 2 });
+  if (tlvType >= 1 && tlvType <= 4) {
+    readUnsigned('Error Running Total', 8, '');
+    readUnsigned('Event Running Total', 4, '');
   }
   if (sub.remaining > 0) {
     const rest = sub.readRemaining();
@@ -285,8 +301,11 @@ function parseEfmTlvs(reader: PacketReader, fields: ParsedField[], eventMode: bo
       parseEfmInfoTlvBody(sub, tlvStart, tlvType, children);
     }
 
+    const tlvTitle = eventMode
+      ? (EFM_EVENT_NAMES[tlvType] ?? (tlvType === 0xfe ? 'Organization Specific Event TLV' : 'Event TLV'))
+      : (tlvType === 1 ? 'Local Information TLV' : tlvType === 2 ? 'Remote Information TLV' : tlvType === 0xfe ? 'Organization Specific Information TLV' : 'Information TLV');
     fields.push({
-      name: (EFM_EVENT_NAMES[tlvType] ?? 'Information TLV') + (tlvType === 1 ? ' (Local)' : tlvType === 2 ? ' (Remote)' : ''),
+      name: tlvTitle,
       value: tlvType,
       displayValue: tlvLen + ' bytes',
       offset: tlvStart,
@@ -314,6 +333,7 @@ function parseEfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
   // Flags (2 octets): Link Fault / Dying Gasp / Critical Event / local &
   // remote OAM discovery state.
   const flagsOffset = reader.absoluteOffset;
+  const flagsAvail = Math.min(2, reader.remaining);
   const flags = reader.readUint16();
   const remoteStable = (flags >> 6) & 0x01;
   const remoteEval = (flags >> 5) & 0x01;
@@ -328,22 +348,23 @@ function parseEfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
     displayValue: toHex(flags, 4) + (linkFault ? " [Link Fault]" : "") + (dyingGasp ? " [Dying Gasp]" : "") + (criticalEvent ? " [Critical Event]" : ""),
     description: 'EFM OAM link state flags (Clause 57.4.2.1)',
     offset: flagsOffset,
-    length: 2,
+    length: flagsAvail,
     children: [
-      { name: 'Remote Stable', value: remoteStable, displayValue: String(remoteStable), offset: flagsOffset, length: 2, bitOffset: 9, bitLength: 1 },
-      { name: 'Remote Evaluating', value: remoteEval, displayValue: String(remoteEval), offset: flagsOffset, length: 2, bitOffset: 10, bitLength: 1 },
-      { name: 'Local Stable', value: localStable, displayValue: String(localStable), offset: flagsOffset, length: 2, bitOffset: 11, bitLength: 1 },
-      { name: 'Local Evaluating', value: localEval, displayValue: String(localEval), offset: flagsOffset, length: 2, bitOffset: 12, bitLength: 1 },
-      { name: 'Critical Event', value: criticalEvent, displayValue: String(criticalEvent), offset: flagsOffset, length: 2, bitOffset: 13, bitLength: 1 },
-      { name: 'Dying Gasp', value: dyingGasp, displayValue: String(dyingGasp), offset: flagsOffset, length: 2, bitOffset: 14, bitLength: 1 },
-      { name: 'Link Fault', value: linkFault, displayValue: String(linkFault), offset: flagsOffset, length: 2, bitOffset: 15, bitLength: 1 },
+      { name: 'Remote Stable', value: remoteStable, displayValue: String(remoteStable), offset: flagsOffset, length: flagsAvail, bitOffset: 9, bitLength: 1 },
+      { name: 'Remote Evaluating', value: remoteEval, displayValue: String(remoteEval), offset: flagsOffset, length: flagsAvail, bitOffset: 10, bitLength: 1 },
+      { name: 'Local Stable', value: localStable, displayValue: String(localStable), offset: flagsOffset, length: flagsAvail, bitOffset: 11, bitLength: 1 },
+      { name: 'Local Evaluating', value: localEval, displayValue: String(localEval), offset: flagsOffset, length: flagsAvail, bitOffset: 12, bitLength: 1 },
+      { name: 'Critical Event', value: criticalEvent, displayValue: String(criticalEvent), offset: flagsOffset, length: flagsAvail, bitOffset: 13, bitLength: 1 },
+      { name: 'Dying Gasp', value: dyingGasp, displayValue: String(dyingGasp), offset: flagsOffset, length: flagsAvail, bitOffset: 14, bitLength: 1 },
+      { name: 'Link Fault', value: linkFault, displayValue: String(linkFault), offset: flagsOffset, length: flagsAvail, bitOffset: 15, bitLength: 1 },
     ],
   });
 
   const codeOffset = reader.absoluteOffset;
+  const codeAvail = Math.min(1, reader.remaining);
   const code = reader.readUint8();
   const codeName = EFM_CODES[code] ?? 'Unknown Code (' + toHex(code, 2) + ')';
-  fields.push({ name: 'OAMPDU Code', value: code, displayValue: codeName + ' (' + toHex(code, 2) + ')', offset: codeOffset, length: 1 });
+  fields.push({ name: 'OAMPDU Code', value: code, displayValue: codeName + ' (' + toHex(code, 2) + ')', offset: codeOffset, length: codeAvail });
   context.metadata["efmOamCode"] = code;
 
   switch (code) {
@@ -362,38 +383,94 @@ function parseEfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
     }
     case 0x02:
     case 0x03:
-      // Variable Request / Response: Variable Descriptor TLVs.
-      while (reader.remaining >= 2) {
-        const tlvStart = reader.absoluteOffset;
-        const tlvType = reader.peekUint8(0);
-        if (tlvType === 0x00) {
-          reader.skip(1);
-          fields.push({ name: 'End of TLV Marker', value: 0, displayValue: '0x00 (End of EFM TLVs)', offset: tlvStart, length: 1 });
-          break;
+      // EFM Variable Request (Code 0x02) / Response (Code 0x03): the Data/Pad
+      // field is a sequence of Variable Descriptors (Branch 1B + Leaf 2B) or
+      // Variable Containers (Branch 1B + Leaf 2B + Width 1B + Value).
+      // There is no outer Type/Length wrapper (IEEE 802.3ah 57.4.3.1/2).
+      {
+        const isResponse = code === 0x03;
+        let idx = 0;
+        while (reader.remaining >= (isResponse ? 4 : 3)) {
+          // Trailing zero padding (Ethernet minimum-frame padding) is not a
+          // descriptor: stop when every remaining byte is zero.
+          const remainingBytes = reader.peekBytes(reader.remaining);
+          if (remainingBytes.length > 0 && remainingBytes.every((b) => b === 0)) {
+            const padOffset = reader.absoluteOffset;
+            const pad = reader.readRemaining();
+            fields.push({ name: 'Padding', value: pad, displayValue: bytesToHex(pad), offset: padOffset, length: pad.length });
+            break;
+          }
+          idx++;
+          const descStart = reader.absoluteOffset;
+          const branch = reader.readUint8();
+          const branchOff = reader.absoluteOffset - 1;
+          const leaf = reader.readUint16();
+          const leafOff = reader.absoluteOffset - 2;
+          const children: ParsedField[] = [
+            { name: 'Branch', value: branch, displayValue: toHex(branch, 2), offset: branchOff, length: 1 },
+            { name: 'Leaf', value: leaf, displayValue: String(leaf) + ' (' + toHex(leaf, 4) + ')', offset: leafOff, length: 2 },
+          ];
+          let display = `Branch: ${toHex(branch, 2)}, Leaf: ${toHex(leaf, 4)}`;
+          if (isResponse) {
+            if (reader.remaining < 1) {
+              children.push({
+                name: 'Width',
+                value: 0,
+                displayValue: 'missing (truncated)',
+                offset: reader.absoluteOffset,
+                length: 0,
+                isError: true,
+                tags: ['Truncated'],
+              });
+            } else {
+              const widthOff = reader.absoluteOffset;
+              const width = reader.readUint8();
+              const isIndication = (width & 0x80) !== 0;
+              const widthDisplay = isIndication
+                ? `${toHex(width, 2)} (Indication)`
+                : `${width} bytes`;
+              children.push({
+                name: 'Width',
+                value: width,
+                displayValue: widthDisplay,
+                description: isIndication ? 'Width 0x80..0xFF is an indication code; no Value octets follow' : 'Width of the Value field in octets',
+                offset: widthOff,
+                length: 1,
+                tags: isIndication ? ['Indication'] : undefined,
+              });
+              display += `, Width: ${widthDisplay}`;
+              if (!isIndication) {
+                const actualValLen = Math.min(width, reader.remaining);
+                if (actualValLen > 0) {
+                  const valOff = reader.absoluteOffset;
+                  const val = reader.readBytes(actualValLen);
+                  children.push({ name: 'Value', value: val, displayValue: bytesToHex(val), offset: valOff, length: val.length });
+                  display += `, Value: ${bytesToHex(val.subarray(0, Math.min(val.length, 8)))}${val.length > 8 ? '...' : ''}`;
+                }
+                if (actualValLen < width) {
+                  const last = children[children.length - 1];
+                  if (last) {
+                    last.isError = true;
+                    last.tags = [...(last.tags ?? []), 'Truncated'];
+                  }
+                }
+              }
+            }
+          }
+          fields.push({
+            name: isResponse ? `Variable Container #${idx}` : `Variable Descriptor #${idx}`,
+            value: leaf,
+            displayValue: display,
+            offset: descStart,
+            length: reader.absoluteOffset - descStart,
+            children,
+          });
         }
-        const tlvLen = reader.peekUint8(1);
-        if (tlvLen < 2 || tlvLen > reader.remaining) break;
-        reader.skip(2);
-        const sub = reader.createSubReader(tlvLen - 2);
-        const children: ParsedField[] = [
-          { name: 'Type', value: tlvType, displayValue: String(tlvType), offset: tlvStart, length: 1 },
-          { name: 'Length', value: tlvLen, displayValue: tlvLen + ' bytes', offset: tlvStart + 1, length: 1 },
-        ];
-        if (sub.remaining >= 1) {
-          const branchOffset = sub.absoluteOffset;
-          const branch = sub.readUint8();
-          children.push({ name: 'Branch', value: branch, displayValue: toHex(branch, 2), offset: branchOffset, length: 1 });
+        if (reader.remaining > 0) {
+          const restOff = reader.absoluteOffset;
+          const rest = reader.readRemaining();
+          fields.push({ name: 'Trailing / Padding', value: rest, displayValue: bytesToHex(rest), offset: restOff, length: rest.length });
         }
-        if (sub.remaining >= 1) {
-          const leafOffset = sub.absoluteOffset;
-          const leaf = sub.readUint8();
-          children.push({ name: 'Leaf', value: leaf, displayValue: String(leaf), offset: leafOffset, length: 1 });
-        }
-        if (sub.remaining > 0) {
-          const rest = sub.readRemaining();
-          children.push({ name: 'Data', value: rest, displayValue: bytesToHex(rest), offset: sub.absoluteOffset - rest.length, length: rest.length });
-        }
-        fields.push({ name: 'Variable Descriptor TLV (Type ' + tlvType + ')', value: tlvType, displayValue: tlvLen + ' bytes', offset: tlvStart, length: tlvLen, children });
       }
       break;
     case 0x04:
@@ -447,53 +524,165 @@ function parseEfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
 /** Decode one CFM TLV body into `children`. */
 function parseCfmTlvBody(sub: PacketReader, tlvType: number, children: ParsedField[]): void {
   if (tlvType === 1 && sub.remaining >= 1) {
-    // Sender ID: chassis ID subtype + chassis ID + optional management domain
-    // and management address.
-    const subTypeOffset = sub.absoluteOffset;
-    const chassisSubType = sub.readUint8();
-    const chassisNames: Record<number, string> = { 1: 'Chassis component', 2: 'Interface alias', 3: 'Port component', 4: 'MAC address', 5: 'Network address' };
-    children.push({ name: 'Chassis ID Subtype', value: chassisSubType, displayValue: (chassisNames[chassisSubType] ?? 'Subtype ' + chassisSubType), offset: subTypeOffset, length: 1 });
-    if (chassisSubType === 4 && sub.remaining >= 6) {
-      const macOffset = sub.absoluteOffset;
-      const macBytes = sub.readBytes(6);
-      children.push({ name: 'Chassis ID', value: macBytes, displayValue: bytesToMac(macBytes), offset: macOffset, length: 6 });
-    } else if (chassisSubType === 5 && sub.remaining >= 1) {
-      const afOffset = sub.absoluteOffset;
-      const af = sub.readUint8();
-      if (af === 1 && sub.remaining >= 4) {
-        const ipBytes = sub.readBytes(4);
-        children.push({ name: 'Chassis ID (Network Address)', value: ipBytes, displayValue: 'AFI 1 (IPv4): ' + bytesToIPv4(ipBytes), offset: afOffset, length: 5 });
-      } else if (af === 2 && sub.remaining >= 16) {
-        const ipBytes = sub.readBytes(16);
-        children.push({ name: 'Chassis ID (Network Address)', value: ipBytes, displayValue: 'AFI 2 (IPv6): ' + bytesToIPv6(ipBytes), offset: afOffset, length: 17 });
+    // Sender ID TLV (802.1ag 21.5.2): Chassis ID Length(1) -> Chassis ID
+    // Subtype(1) -> Chassis ID (Chassis ID Length octets) -> Management Address
+    // Domain Length(1) + Domain -> Management Address Length(1) + Address.
+    const chassisLenOffset = sub.absoluteOffset;
+    const chassisLen = sub.readUint8();
+    children.push({ name: 'Chassis ID Length', value: chassisLen, displayValue: `${chassisLen} bytes`, offset: chassisLenOffset, length: 1 });
+
+    if (sub.remaining >= 1) {
+      const subTypeOffset = sub.absoluteOffset;
+      const chassisSubType = sub.readUint8();
+      const chassisNames: Record<number, string> = {
+        1: 'Chassis component', 2: 'Interface alias', 3: 'Port component',
+        4: 'MAC address', 5: 'Network address', 6: 'Interface name', 7: 'Locally assigned',
+      };
+      children.push({ name: 'Chassis ID Subtype', value: chassisSubType, displayValue: (chassisNames[chassisSubType] ?? 'Subtype ' + chassisSubType), offset: subTypeOffset, length: 1 });
+      const idLen = Math.min(chassisLen, sub.remaining);
+      const idOffset = sub.absoluteOffset;
+      const idBytes = sub.readBytes(idLen);
+      let idDisplay = bytesToHex(idBytes);
+      if (chassisSubType === 4 && idBytes.length >= 6) {
+        idDisplay = bytesToMac(idBytes.subarray(0, 6));
+      } else if (chassisSubType === 5 && idBytes.length >= 1) {
+        const af = idBytes[0] ?? 0;
+        const addr = idBytes.subarray(1);
+        if (af === 1 && addr.length === 4) idDisplay = 'AFI 1 (IPv4): ' + bytesToIPv4(addr);
+        else if (af === 2 && addr.length === 16) idDisplay = 'AFI 2 (IPv6): ' + bytesToIPv6(addr);
+        else idDisplay = `AFI ${af}: ${bytesToHex(addr)}`;
+      } else if (chassisSubType === 1 || chassisSubType === 2 || chassisSubType === 3 || chassisSubType === 6 || chassisSubType === 7) {
+        idDisplay = bytesToString(idBytes);
+      }
+      children.push({ name: 'Chassis ID', value: idBytes, displayValue: idDisplay, offset: idOffset, length: idLen });
+    }
+
+    if (sub.remaining >= 1) {
+      const domainLenOffset = sub.absoluteOffset;
+      const domainLen = sub.readUint8();
+      children.push({ name: 'Management Address Domain Length', value: domainLen, displayValue: `${domainLen} bytes`, offset: domainLenOffset, length: 1 });
+      if (domainLen > 0) {
+        const actualDomainLen = Math.min(domainLen, sub.remaining);
+        const domainOffset = sub.absoluteOffset;
+        const domain = sub.readBytes(actualDomainLen);
+        children.push({ name: 'Management Address Domain', value: domain, displayValue: bytesToHex(domain), offset: domainOffset, length: actualDomainLen });
+      }
+    }
+
+    if (sub.remaining >= 1) {
+      const addrLenOffset = sub.absoluteOffset;
+      const addrLen = sub.readUint8();
+      children.push({ name: 'Management Address Length', value: addrLen, displayValue: `${addrLen} bytes`, offset: addrLenOffset, length: 1 });
+      if (addrLen > 0) {
+        const actualAddrLen = Math.min(addrLen, sub.remaining);
+        const addrOffset = sub.absoluteOffset;
+        const addr = sub.readBytes(actualAddrLen);
+        let addrDisplay = bytesToHex(addr);
+        if (addr.length === 4) addrDisplay = bytesToIPv4(addr);
+        else if (addr.length === 16) addrDisplay = bytesToIPv6(addr);
+        else if (addr.length === 6) addrDisplay = bytesToMac(addr);
+        children.push({ name: 'Management Address', value: addr, displayValue: addrDisplay, offset: addrOffset, length: actualAddrLen });
       }
     }
   } else if (tlvType === 2 && sub.remaining >= 1) {
     const vOffset = sub.absoluteOffset;
     const value = sub.readUint8();
-    const portNames: Record<number, string> = { 1: "Blocked (not forwarding)", 2: "Up (forwarding)" };
+    // IEEE 802.1ag / cd_feature_eth-oam_cfm: 0 = psUp, 1 = psBlocked.
+    const portNames: Record<number, string> = { 0: 'psUp (Up)', 1: 'psBlocked (Blocked)' };
     children.push({ name: 'Port Status', value: value, displayValue: (portNames[value] ?? 'Value ' + value), offset: vOffset, length: 1 });
+  } else if (tlvType === 3) {
+    // Data TLV: opaque data octets.
+    if (sub.remaining > 0) {
+      const dataOffset = sub.absoluteOffset;
+      const data = sub.readRemaining();
+      children.push({ name: 'Data', value: data, displayValue: bytesToHex(data), offset: dataOffset, length: data.length });
+    }
   } else if (tlvType === 4 && sub.remaining >= 1) {
     const vOffset = sub.absoluteOffset;
     const value = sub.readUint8();
     const ifNames: Record<number, string> = {
-      1: 'up', 2: 'down', 3: 'testing', 4: 'unknown', 5: 'dormant', 6: 'notPresent', 7: 'lowerLayerDown',
+      1: 'isUp', 2: 'isDown', 3: 'isTesting', 4: 'isUnknown', 5: 'isDormant', 6: 'isNotPresent', 7: 'isLowerLayerDown',
     };
     children.push({ name: 'Interface Status', value: value, displayValue: (ifNames[value] ?? 'Value ' + value), offset: vOffset, length: 1 });
   } else if ((tlvType === 5 || tlvType === 6) && sub.remaining >= 1) {
     const aOffset = sub.absoluteOffset;
     const action = sub.readUint8();
-    children.push({ name: tlvType === 5 ? 'Ingress Action' : 'Egress Action', value: action, displayValue: String(action), offset: aOffset, length: 1 });
-    if (action === 1 && sub.remaining >= 6) {
+    const actionNames: Record<number, string> = tlvType === 5
+      ? { 1: 'IngOK', 2: 'IngDown', 3: 'IngBlocked', 4: 'IngVID' }
+      : { 1: 'EgrOK', 2: 'EgrDown', 3: 'EgrBlocked', 4: 'EgrVID' };
+    children.push({ name: tlvType === 5 ? 'Ingress Action' : 'Egress Action', value: action, displayValue: (actionNames[action] ?? 'Value ' + action) + ' (' + action + ')', offset: aOffset, length: 1 });
+    if (sub.remaining >= 6) {
       const macOffset = sub.absoluteOffset;
       const macBytes = sub.readBytes(6);
       children.push({ name: 'MAC Address', value: macBytes, displayValue: bytesToMac(macBytes), offset: macOffset, length: 6 });
     }
-  } else if (tlvType === 31 && sub.remaining >= 3) {
+    if (sub.remaining >= 1) {
+      const portLenOffset = sub.absoluteOffset;
+      const portLen = sub.readUint8();
+      children.push({ name: 'Port ID Length', value: portLen, displayValue: `${portLen} bytes`, offset: portLenOffset, length: 1 });
+      if (sub.remaining >= 1) {
+        const portSubOffset = sub.absoluteOffset;
+        const portSubtype = sub.readUint8();
+        const portNames: Record<number, string> = {
+          1: 'Interface alias', 2: 'Port component', 3: 'MAC address',
+          4: 'Network address', 5: 'Interface name', 6: 'Agent circuit ID', 7: 'Locally assigned',
+        };
+        children.push({ name: 'Port ID Subtype', value: portSubtype, displayValue: (portNames[portSubtype] ?? 'Subtype ' + portSubtype) + ' (' + portSubtype + ')', offset: portSubOffset, length: 1 });
+        const actualPortLen = Math.min(portLen, sub.remaining);
+        if (actualPortLen > 0) {
+          const portOffset = sub.absoluteOffset;
+          const portBytes = sub.readBytes(actualPortLen);
+          let portDisplay = bytesToHex(portBytes);
+          if (portSubtype === 3 && portBytes.length >= 6) portDisplay = bytesToMac(portBytes.subarray(0, 6));
+          else if (portSubtype === 4 && portBytes.length >= 1) {
+            const af = portBytes[0] ?? 0;
+            const addr = portBytes.subarray(1);
+            if (af === 1 && addr.length === 4) portDisplay = 'AFI 1 (IPv4): ' + bytesToIPv4(addr);
+            else if (af === 2 && addr.length === 16) portDisplay = 'AFI 2 (IPv6): ' + bytesToIPv6(addr);
+            else portDisplay = `AFI ${af}: ${bytesToHex(addr)}`;
+          } else if (portSubtype === 1 || portSubtype === 2 || portSubtype === 5 || portSubtype === 6 || portSubtype === 7) {
+            portDisplay = bytesToString(portBytes);
+          }
+          children.push({ name: 'Port ID', value: portBytes, displayValue: portDisplay, offset: portOffset, length: actualPortLen });
+        }
+      }
+    }
+  } else if (tlvType === 7) {
+    // LTM Egress Identifier TLV: Egress Identifier (8 octets).
+    if (sub.remaining >= 8) {
+      const idOffset = sub.absoluteOffset;
+      const idBytes = sub.readBytes(8);
+      // Egress Identifier (8 octets): Unique Identifier (2) + MAC address (6).
+      const uniqueId = (((idBytes[0] ?? 0) << 8) | (idBytes[1] ?? 0)) >>> 0;
+      const mac = bytesToMac(idBytes.subarray(2, 8));
+      children.push({ name: 'Egress Identifier', value: idBytes, displayValue: `${mac} / Unique ID ${uniqueId}`, offset: idOffset, length: 8 });
+    }
+  } else if (tlvType === 8) {
+    // LTR Egress Identifier TLV: Last Egress Identifier (8 octets) +
+    // Next Egress Identifier (8 octets).
+    const readEgressId = (name: string): void => {
+      if (sub.remaining < 8) return;
+      const idOffset = sub.absoluteOffset;
+      const idBytes = sub.readBytes(8);
+      const uniqueId = (((idBytes[0] ?? 0) << 8) | (idBytes[1] ?? 0)) >>> 0;
+      const mac = bytesToMac(idBytes.subarray(2, 8));
+      children.push({ name, value: idBytes, displayValue: `${mac} / Unique ID ${uniqueId}`, offset: idOffset, length: 8 });
+    };
+    readEgressId('Last Egress Identifier');
+    readEgressId('Next Egress Identifier');
+  } else if (tlvType === 31 && sub.remaining >= 4) {
     const ouiOffset = sub.absoluteOffset;
     const ouiBytes = sub.readBytes(3);
     const oui = bytesToHex(ouiBytes);
     children.push({ name: 'OUI', value: oui, displayValue: oui.slice(0, 2) + ':' + oui.slice(2, 4) + ':' + oui.slice(4, 6), offset: ouiOffset, length: 3 });
+    const subTypeOffset = sub.absoluteOffset;
+    const subType = sub.readUint8();
+    children.push({ name: 'Sub-Type', value: subType, displayValue: String(subType), offset: subTypeOffset, length: 1 });
+    if (sub.remaining > 0) {
+      const valOffset = sub.absoluteOffset;
+      const val = sub.readRemaining();
+      children.push({ name: 'Value', value: val, displayValue: bytesToHex(val), offset: valOffset, length: val.length });
+    }
   }
   if (sub.remaining > 0) {
     const rest = sub.readRemaining();
@@ -502,8 +691,8 @@ function parseCfmTlvBody(sub: PacketReader, tlvType: number, children: ParsedFie
 }
 
 /** Decode the MAID (Maintenance Association ID) 48-byte field. */
-function decodeMaid(maid: Uint8Array): { mdFormat: number; mdName: string; maFormat: number; maName: string } {
-  if (maid.length < 2) return { mdFormat: -1, mdName: "", maFormat: -1, maName: "" };
+function decodeMaid(maid: Uint8Array): { mdFormat: number; mdName: string; maFormat: number; maName: string; maFormatOffset: number } {
+  if (maid.length < 2) return { mdFormat: -1, mdName: "", maFormat: -1, maName: "", maFormatOffset: -1 };
   let idx = 0;
   const mdFormat = maid[idx] ?? 0;
   idx++;
@@ -517,10 +706,11 @@ function decodeMaid(maid: Uint8Array): { mdFormat: number; mdName: string; maFor
     mdName = mdFormat === 2 && mdLen === 6 ? bytesToMac(mdBytes) : bytesToString(mdBytes);
   }
   idx += mdLen;
-  if (idx >= maid.length) return { mdFormat, mdName, maFormat: -1, maName: "" };
+  if (idx >= maid.length) return { mdFormat, mdName, maFormat: -1, maName: "", maFormatOffset: -1 };
+  const maFormatOffset = idx;
   const maFormat = maid[idx] ?? 0;
   idx++;
-  if (idx >= maid.length) return { mdFormat, mdName, maFormat, maName: "" };
+  if (idx >= maid.length) return { mdFormat, mdName, maFormat, maName: "", maFormatOffset };
   const maLen = maid[idx] ?? 0;
   idx++;
   let maName = "";
@@ -530,13 +720,19 @@ function decodeMaid(maid: Uint8Array): { mdFormat: number; mdName: string; maFor
       ? String((((maBytes[0] ?? 0) << 8) | (maBytes[1] ?? 0)) >>> 0)
       : bytesToString(maBytes);
   }
-  return { mdFormat, mdName, maFormat, maName };
+  return { mdFormat, mdName, maFormat, maName, maFormatOffset };
 }
 
 /** CFM OAM (IEEE 802.1ag / ITU-T Y.1731) parser. */
 function parseCfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
   const startOffset = reader.absoluteOffset;
   const fields: ParsedField[] = [];
+  let cfmTruncated = false;
+  const cfmWarnings: string[] = [];
+  const markCfmTruncated = (message: string): void => {
+    cfmTruncated = true;
+    if (!cfmWarnings.includes(message)) cfmWarnings.push(message);
+  };
 
   // Byte 0: MD Level (3 bits) + Version (5 bits).
   const b0Offset = reader.absoluteOffset;
@@ -576,9 +772,11 @@ function parseCfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
     flagsChildren.push({ name: 'RDI (Remote Defect Indication)', value: rdi, displayValue: String(rdi), offset: flagsOffset, length: 1, bitOffset: 0, bitLength: 1 });
     flagsChildren.push({ name: 'CCM Interval / Period', value: period, displayValue: CCM_PERIODS[period] ?? String(period), offset: flagsOffset, length: 1, bitOffset: 5, bitLength: 3 });
   } else if (opcode === 33 || opcode === 35) {
-    const period = (flags >> 5) & 0x03;
-    flagsDisplay = 'Period: ' + (AIS_PERIODS[period] ?? String(period));
-    flagsChildren.push({ name: 'Period', value: period, displayValue: AIS_PERIODS[period] ?? String(period), offset: flagsOffset, length: 1, bitOffset: 5, bitLength: 2 });
+    // AIS/LCK Flags: bits 1-3 (MSB-0 offset 5, length 3): 100=1s, 110=1min.
+    const period = (flags >> 5) & 0x07;
+    const periodName = AIS_PERIODS[period] ?? `Invalid (${period})`;
+    flagsDisplay = 'Period: ' + periodName;
+    flagsChildren.push({ name: 'Period', value: period, displayValue: periodName, offset: flagsOffset, length: 1, bitOffset: 5, bitLength: 3 });
     flagsChildren.push({ name: 'Reserved', value: flags & 0x1f, displayValue: String(flags & 0x1f), offset: flagsOffset, length: 1, bitOffset: 3, bitLength: 5 });
   } else {
     flagsChildren.length = 0;
@@ -598,7 +796,11 @@ function parseCfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
   // Fixed PDU body: First TLV Offset counts bytes AFTER the 4-byte common
   // header (802.1ag/Y.1731 semantics; CCM body = 70, R-APS body = 32).
   const bodyLength = Math.max(0, firstTlvOffset);
-  const body = reader.createSubReader(Math.min(bodyLength, reader.remaining));
+  const bodyAvailable = reader.remaining;
+  if (bodyLength > bodyAvailable) {
+    markCfmTruncated(`CFM PDU body truncated: First TLV Offset ${firstTlvOffset} exceeds the ${bodyAvailable} remaining bytes`);
+  }
+  const body = reader.createSubReader(Math.min(bodyLength, bodyAvailable));
 
   const parseCounter = (name: string): void => {
     if (body.remaining >= 4) {
@@ -606,6 +808,33 @@ function parseCfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
       const v = body.readUint32();
       fields.push({ name, value: v, displayValue: String(v) + " (" + toHex(v, 8) + ")", offset: off, length: 4 });
     }
+  };
+
+  /** Y.1731 / 802.1ag 8-octet timestamp: 4-octet seconds + 4-octet nanoseconds. */
+  const readTimestamp8 = (name: string): void => {
+    if (body.remaining < 8) return;
+    const off = body.absoluteOffset;
+    const seconds = body.readUint32();
+    const nanoseconds = body.readUint32();
+    const fraction = String(nanoseconds).padStart(9, '0');
+    fields.push({
+      name,
+      value: `${seconds}.${fraction}`,
+      displayValue: `${seconds}s ${nanoseconds}ns (${seconds}.${fraction} s)`,
+      offset: off,
+      length: 8,
+      children: [
+        { name: 'Seconds', value: seconds, displayValue: String(seconds), offset: off, length: 4 },
+        { name: 'Nanoseconds', value: nanoseconds, displayValue: String(nanoseconds), offset: off + 4, length: 4 },
+      ],
+    });
+  };
+
+  const readReserved = (name: string, length: number): void => {
+    if (body.remaining <= 0 || length <= 0) return;
+    const off = body.absoluteOffset;
+    const bytes = body.readBytes(Math.min(length, body.remaining));
+    fields.push({ name, value: bytes, displayValue: bytesToHex(bytes), offset: off, length: bytes.length });
   };
 
   switch (opcode) {
@@ -635,7 +864,7 @@ function parseCfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
           length: 48,
           children: [
             { name: 'MD Name Format', value: parsed.mdFormat, displayValue: parsed.mdFormat <= 1 ? parsed.mdFormat + ' (no MD name)' : String(parsed.mdFormat), offset: maidOffset, length: 1 },
-            { name: 'MA Name Format', value: parsed.maFormat, displayValue: String(parsed.maFormat), offset: maidOffset + 1, length: 1 },
+            { name: 'MA Name Format', value: parsed.maFormat, displayValue: String(parsed.maFormat), offset: maidOffset + (parsed.maFormatOffset >= 0 ? parsed.maFormatOffset : 1), length: 1 },
             { name: 'MAID Bytes', value: maid, displayValue: bytesToHex(maid), offset: maidOffset, length: 48 },
           ],
         });
@@ -701,17 +930,112 @@ function parseCfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
       }
       break;
     }
+    case 37: {
+      // TST (IEEE 802.1ag / ITU-T Y.1731): Sequence Number (4B) + Test TLV.
+      parseCounter('Sequence Number');
+      if (body.remaining > 0) {
+        const testOffset = body.absoluteOffset;
+        const testTlv = body.readRemaining();
+        fields.push({
+          name: 'Test TLV',
+          value: testTlv,
+          displayValue: bytesToHex(testTlv),
+          offset: testOffset,
+          length: testTlv.length,
+        });
+      }
+      break;
+    }
+    case 39: {
+      // APS (G.8031 APS PDU): 4-byte APS-specific information:
+      // Request/State (4b) + Protection Type (4b), Requested Signal Number
+      // (1B), Bridged Signal Number (1B), Reserved (1B).
+      const apsOffset = body.absoluteOffset;
+      if (body.remaining >= 4) {
+        const reqProt = body.readUint8();
+        const requestState = (reqProt >> 4) & 0x0f;
+        const protectionType = reqProt & 0x0f;
+        const requestedSignal = body.readUint8();
+        const bridgedSignal = body.readUint8();
+        const apsReserved = body.readUint8();
+        fields.push({
+          name: 'APS Specific Information',
+          value: reqProt,
+          displayValue:
+            `Request/State: ${requestState}, Protection Type: ${protectionType}, ` +
+            `Requested Signal: ${requestedSignal}, Bridged Signal: ${bridgedSignal}, Reserved: ${apsReserved}`,
+          description: 'G.8031 APS-specific information (4 bytes)',
+          offset: apsOffset,
+          length: 4,
+          children: [
+            { name: 'Request/State', value: requestState, displayValue: String(requestState), offset: apsOffset, length: 1, bitOffset: 0, bitLength: 4 },
+            { name: 'Protection Type', value: protectionType, displayValue: String(protectionType), offset: apsOffset, length: 1, bitOffset: 4, bitLength: 4 },
+            { name: 'Requested Signal Number', value: requestedSignal, displayValue: String(requestedSignal), offset: apsOffset + 1, length: 1 },
+            { name: 'Bridged Signal Number', value: bridgedSignal, displayValue: String(bridgedSignal), offset: apsOffset + 2, length: 1 },
+            { name: 'Reserved', value: apsReserved, displayValue: String(apsReserved), offset: apsOffset + 3, length: 1 },
+          ],
+        });
+      } else if (body.remaining > 0) {
+        const apsBytes = body.readRemaining();
+        fields.push({
+          name: 'APS Specific Information (truncated)',
+          value: apsBytes,
+          displayValue: bytesToHex(apsBytes),
+          offset: apsOffset,
+          length: apsBytes.length,
+          isError: true,
+          tags: ['Truncated'],
+        });
+      }
+      break;
+    }
+    case 41: {
+      // MCC (Y.1731 Maintenance Communication Channel): OUI (3B) +
+      // SubOpCode (1B) + optional MCC Data.
+      if (body.remaining >= 4) {
+        const ouiOffset = body.absoluteOffset;
+        const ouiBytes = body.readBytes(3);
+        const oui = bytesToHex(ouiBytes);
+        fields.push({ name: 'OUI', value: oui, displayValue: `${oui.slice(0, 2)}:${oui.slice(2, 4)}:${oui.slice(4, 6)}`, offset: ouiOffset, length: 3 });
+        const subOpOffset = body.absoluteOffset;
+        const subOpCode = body.readUint8();
+        fields.push({ name: 'SubOpCode', value: subOpCode, displayValue: String(subOpCode), offset: subOpOffset, length: 1 });
+        if (body.remaining > 0) {
+          const dataOffset = body.absoluteOffset;
+          const data = body.readRemaining();
+          fields.push({ name: 'MCC Data', value: data, displayValue: bytesToHex(data), offset: dataOffset, length: data.length });
+        }
+      } else if (body.remaining > 0) {
+        const mccOffset = body.absoluteOffset;
+        const mccBytes = body.readRemaining();
+        fields.push({
+          name: 'MCC (truncated)',
+          value: mccBytes,
+          displayValue: bytesToHex(mccBytes),
+          offset: mccOffset,
+          length: mccBytes.length,
+          isError: true,
+          tags: ['Truncated'],
+        });
+      }
+      break;
+    }
     case 45:
-      parseCounter("TxTimeStampf (Transmit Timestamp, forward)");
+      readTimestamp8("TxTimeStampf (Transmit Timestamp, forward)");
+      readReserved("Reserved", 8);
       break;
     case 46:
     case 47: {
-      // DMM carries TxTimeStampf; DMR echoes it and adds the other timestamps.
-      parseCounter("TxTimeStampf (Transmit Timestamp, forward)");
+      // DMM: TxTimeStampf (8B) + Reserved (remaining).
+      // DMR: TxTimeStampf + RxTimeStampf + TxTimeStampb (8B each) + Reserved 8B.
+      // Each timestamp is 4-octet seconds + 4-octet nanoseconds (802.1ag/Y.1731).
+      readTimestamp8("TxTimeStampf (Transmit Timestamp, forward)");
       if (opcode === 46) {
-        parseCounter("RxTimeStampf (Receive Timestamp, forward)");
-        parseCounter("TxTimeStampb (Transmit Timestamp, backward)");
-        parseCounter("RxTimeStampb (Receive Timestamp, backward)");
+        readTimestamp8("RxTimeStampf (Receive Timestamp, forward)");
+        readTimestamp8("TxTimeStampb (Transmit Timestamp, backward)");
+        readReserved("Reserved", 8);
+      } else {
+        readReserved("Reserved", body.remaining);
       }
       break;
     }
@@ -797,8 +1121,12 @@ function parseCfmOam(reader: PacketReader, context: ParseContext): ParsedLayer {
     payload: null,
     docKey: 'cd_feature_eth-oam_cfm',
     color: '#0284c7',
-    truncated: reader.truncated ? true : undefined,
-    warnings: reader.truncated ? ["CFM PDU truncated"] : undefined,
+    truncated: cfmTruncated || reader.truncated ? true : undefined,
+    warnings: cfmWarnings.length > 0
+      ? cfmWarnings
+      : reader.truncated
+        ? ["CFM PDU truncated"]
+        : undefined,
   };
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"math/bits"
 )
 
@@ -224,8 +225,12 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 		linkType int
 		tsResol  uint8
 		snapLen  int
+		tsOffset int64
 	}
 	var ifaces []pcapngIface
+	// 仅当顶层尚未记录首个接口时设置 result.LinkType/LinkTypeName，
+	// 避免后续 SHB 节的 IDB 覆盖首节链路类型。
+	hasPrimaryLinkType := false
 	littleEndian := true
 	off := 0
 	for off < len(data) {
@@ -268,6 +273,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 				lt := int(order.Uint16(data[off+8 : off+10]))
 				snapLen := int(order.Uint32(data[off+12 : off+16]))
 				resol := uint8(6) // 默认微秒 (10^-6)
+				tsOffset := int64(0)
 				optEnd := off + blockLen - 4
 				optOff := off + 16
 				for optOff+4 <= optEnd {
@@ -276,29 +282,37 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 					if code == 0 {
 						break
 					}
-					if code == 9 && optLen >= 1 && optOff+4+optLen <= optEnd {
-						resol = data[optOff+4]
+					if optOff+4+optLen <= optEnd {
+						switch code {
+						case 9: // if_tsresol
+							if optLen >= 1 {
+								resol = data[optOff+4]
+							}
+						case 14: // if_tsoffset：8 字节有符号秒偏移（按块字节序）
+							if optLen >= 8 {
+								tsOffset = int64(order.Uint64(data[optOff+4 : optOff+12]))
+							}
+						}
 					}
 					optOff += 4 + ((optLen + 3) &^ 3)
 				}
-				ifaces = append(ifaces, pcapngIface{linkType: lt, tsResol: resol, snapLen: snapLen})
-				if len(ifaces) == 1 {
+				ifaces = append(ifaces, pcapngIface{linkType: lt, tsResol: resol, snapLen: snapLen, tsOffset: tsOffset})
+				if !hasPrimaryLinkType {
 					result.LinkType = lt
 					result.LinkTypeName = LinkTypeName(lt)
+					hasPrimaryLinkType = true
 				}
 			}
 		case blockEPB:
 			ifaceID := int(order.Uint32(data[off+8 : off+12]))
-			lt := result.LinkType
-			resol := uint8(6)
-			if ifaceID >= 0 && ifaceID < len(ifaces) {
-				lt = ifaces[ifaceID].linkType
-				resol = ifaces[ifaceID].tsResol
-			} else if len(ifaces) > 0 {
-				lt = ifaces[0].linkType
-				resol = ifaces[0].tsResol
+			if ifaceID < 0 || ifaceID >= len(ifaces) {
+				// 引用当前节未声明的接口：不静默回退到 ifaces[0]，按异常块跳过并标记截断。
+				result.Truncated = true
+				result.TotalFrames++
+				break
 			}
-			frame, err := epbFrame(data[off:off+blockLen], order, resol, lt)
+			iface := ifaces[ifaceID]
+			frame, err := epbFrame(data[off:off+blockLen], order, iface.tsResol, iface.linkType, iface.tsOffset)
 			if err != nil {
 				if errors.Is(err, errPcapFrameTooLarge) {
 					// 单帧捕获长度超限：按截断帧优雅跳过，保留帧数统计。
@@ -315,13 +329,15 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 				result.Frames = append(result.Frames, frame)
 			}
 		case blockSPB:
-			lt := result.LinkType
-			snapLen := 0
-			if len(ifaces) > 0 {
-				lt = ifaces[0].linkType
-				snapLen = ifaces[0].snapLen
+			if len(ifaces) == 0 {
+				// 当前节未声明任何接口：SPB 隐式引用 interface 0，无法确定链路类型，
+				// 按异常块跳过并标记截断，不回退到过期的 result.LinkType。
+				result.Truncated = true
+				result.TotalFrames++
+				break
 			}
-			frame, err := spbFrame(data[off:off+blockLen], order, lt, snapLen)
+			iface := ifaces[0]
+			frame, err := spbFrame(data[off:off+blockLen], order, iface.linkType, iface.snapLen)
 			if err != nil {
 				if errors.Is(err, errPcapFrameTooLarge) {
 					// 实际捕获数据超过单帧上限：按截断帧优雅跳过，保留帧数统计。
@@ -348,7 +364,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 }
 
 // epbFrame 解析增强分组块（Enhanced Packet Block）。
-func epbFrame(block []byte, order binary.ByteOrder, tsResol uint8, linkType int) (PcapFrame, error) {
+func epbFrame(block []byte, order binary.ByteOrder, tsResol uint8, linkType int, tsOffset int64) (PcapFrame, error) {
 	const fixedLen = 28
 	if len(block) < fixedLen {
 		return PcapFrame{}, errors.New("pcapng EPB 过短")
@@ -365,6 +381,8 @@ func epbFrame(block []byte, order binary.ByteOrder, tsResol uint8, linkType int)
 	}
 	ts := tsHigh<<32 | tsLow
 	sec, nsec := splitTimestamp(ts, tsResol)
+	// if_tsoffset 为 IDB 声明的秒级偏移（可正可负），带饱和保护防止 int64 上下溢。
+	sec = addInt64Sat(sec, tsOffset)
 	frameBytes := block[fixedLen : fixedLen+capLen]
 	return PcapFrame{
 		Sec:          sec,
@@ -418,32 +436,103 @@ func spbFrame(block []byte, order binary.ByteOrder, linkType int, snapLen int) (
 }
 
 // splitTimestamp 按 PCAPNG if_tsresol（MSB=0 为 10^-n，MSB=1 为 2^-n）拆分秒+纳秒。
+// 对 n=19 与 shift=63 使用精确整数单位；n>=20 或 shift>=64 时秒数恒为 0（单位超过
+// uint64 最大值），改用 math/big 精确计算 floor(ts*1e9/单位)，不再钳位分辨率导致秒数放大。
 func splitTimestamp(ts uint64, resol uint8) (int64, int64) {
-	div := uint64(1000000) // 默认微秒 (resol=6)
 	if resol&0x80 == 0 {
 		n := int(resol & 0x7f)
-		if n > 18 {
-			n = 18
+		switch {
+		case n == 0:
+			// 1 秒分辨率：秒数即 ts，需防止 int64 溢出为负。
+			return clampTimestampSec(ts), 0
+		case n <= 19:
+			div := pow10Uint64(n)
+			sec := ts / div
+			frac := ts % div
+			return clampTimestampSec(sec), int64(scaleFractionToNsec(frac, div))
+		default:
+			// uint64 最大值约 1.84e19 < 10^20，n>=20 时 sec 恒为 0。
+			nsec := bigFloorMulDiv(ts, 1_000_000_000, pow10Big(n))
+			return 0, clampNsec(nsec)
 		}
-		div = uint64(math.Pow(10, float64(n)))
-	} else {
-		shift := resol & 0x7f
-		if shift > 62 {
-			shift = 62
-		}
-		div = uint64(1) << shift
 	}
-	if div == 0 {
-		div = 1000000
+	shift := resol & 0x7f
+	switch {
+	case shift == 0:
+		return clampTimestampSec(ts), 0
+	case shift <= 63:
+		div := uint64(1) << shift
+		sec := ts / div
+		frac := ts % div
+		return clampTimestampSec(sec), int64(scaleFractionToNsec(frac, div))
+	default:
+		// shift>=64 时 2^shift 超过 uint64 最大值，sec 恒为 0。
+		denom := new(big.Int).Lsh(big.NewInt(1), uint(shift))
+		nsec := bigFloorMulDiv(ts, 1_000_000_000, denom)
+		return 0, clampNsec(nsec)
 	}
-	sec := ts / div
-	frac := ts % div
+}
+
+// addInt64Sat 饱和加法，防止时间戳秒数加 if_tsoffset 时 int64 向上/向下溢出。
+func addInt64Sat(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
+// clampTimestampSec 防止 uint64 秒数转 int64 时溢出为负。
+func clampTimestampSec(sec uint64) int64 {
+	if sec > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(sec)
+}
+
+// clampNsec 确保纳秒值落在 [0, 1e9)。
+func clampNsec(nsec uint64) int64 {
+	if nsec >= 1_000_000_000 {
+		return 999_999_999
+	}
+	return int64(nsec)
+}
+
+// pow10Uint64 精确计算 10^n（调用方保证 n <= 19，结果可放入 uint64）。
+func pow10Uint64(n int) uint64 {
+	v := uint64(1)
+	for i := 0; i < n; i++ {
+		v *= 10
+	}
+	return v
+}
+
+// pow10Big 精确计算 10^n（用于 n >= 20，超出 uint64 范围）。
+func pow10Big(n int) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+}
+
+// scaleFractionToNsec 精确计算 floor(frac*1e9/div)，调用方保证 0 <= frac < div。
+func scaleFractionToNsec(frac, div uint64) uint64 {
 	// Integer-exact nanosecond conversion: avoid float64 truncation (e.g.
 	// 65 µs via float64 used to yield 64999 ns instead of 65000 ns).
 	hi, lo := bits.Mul64(frac, 1_000_000_000)
 	nsec, _ := bits.Div64(hi, lo, div)
-	if nsec >= 1000000000 {
-		nsec = 999999999
+	if nsec >= 1_000_000_000 {
+		nsec = 999_999_999
 	}
-	return int64(sec), int64(nsec)
+	return nsec
+}
+
+// bigFloorMulDiv 用 math/big 精确计算 floor(ts*mul/denom)，结果转 uint64（纳秒）。
+func bigFloorMulDiv(ts, mul uint64, denom *big.Int) uint64 {
+	num := new(big.Int).SetUint64(ts)
+	num.Mul(num, new(big.Int).SetUint64(mul))
+	q := new(big.Int).Quo(num, denom)
+	if !q.IsUint64() {
+		return math.MaxUint64
+	}
+	return q.Uint64()
 }

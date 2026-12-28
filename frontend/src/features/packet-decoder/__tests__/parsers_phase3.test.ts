@@ -215,7 +215,7 @@ describe('Phase 3 Core Routing & Management parsers', () => {
 
     const decUpd = decodePacket(bytesToHex(buildIPv4(6, buildTCP(50000, 179, updMsg))));
     assertPacketInvariants(decUpd);
-    expect(decUpd.layers[2]?.docKey).toBe('cd_feature_bgp_message_Update');
+    expect(decUpd.layers[2]?.docKey).toBe('cd_feature_evpn_message_Route2');
     expect(findField(decUpd.layers[2]!.fields, (f) => f.displayValue?.includes('10.0.0.9') ?? false)).toBeDefined();
     expect(findField(decUpd.layers[2]!.fields, (f) => f.displayValue?.includes('192.168.10.5') ?? false)).toBeDefined();
   });
@@ -348,7 +348,8 @@ describe('Phase 3 Core Routing & Management parsers', () => {
       v3ExtBody,
     );
     const v3LsuBody = concatBytes(u32be(2), v3RtrLsa, v3ExtLsa);
-    const authTrailer = concatBytes(u16be(2), u16be(1), new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), new Uint8Array(16).fill(0xaa));
+    // RFC 7166 §2.3 Authentication Trailer (32B): AuthType(2)=1, AuthDataLen(2)=32, Reserved(2)=0, SA_ID(2)=7, Seq(8)=1, HMAC(16)
+    const authTrailer = concatBytes(u16be(1), u16be(32), u16be(0), u16be(7), new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), new Uint8Array(16).fill(0xaa));
     const v3Lsu = concatBytes(
       new Uint8Array([3, 4]), u16be(16 + v3LsuBody.length),
       new Uint8Array([1, 1, 1, 1, 0, 0, 0, 0]),

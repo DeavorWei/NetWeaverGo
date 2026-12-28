@@ -193,12 +193,12 @@ function parseDataRecord(fields: FieldSpec[], data: PacketReader, base: number):
       const firstLen = data.readUint8();
       let varLen = firstLen;
       if (firstLen === 255) {
-        if (data.remaining < 3) break;
-        data.readUint8(); // zero byte of the 3-byte length
+        // RFC 7011 Section 7: 0xFF is followed by a 2-byte length (3 bytes total).
+        if (data.remaining < 2) break;
         varLen = data.readUint16();
       }
       const val = data.createSubReader(varLen).readRemaining();
-      children.push({ name: ieName(spec.type, spec.enterprise), value: bytesToHex(val), displayValue: `${val.length} bytes (variable)`, offset, length: (firstLen === 255 ? 4 : 1) + val.length });
+      children.push({ name: ieName(spec.type, spec.enterprise), value: bytesToHex(val), displayValue: `${val.length} bytes (variable)`, offset, length: (firstLen === 255 ? 3 : 1) + val.length });
       continue;
     }
     if (data.remaining < spec.length) {
@@ -219,11 +219,12 @@ function parseDataRecord(fields: FieldSpec[], data: PacketReader, base: number):
 }
 
 /** Parse a v9 Template FlowSet (Set ID 0). */
-function parseV9Templates(set: PacketReader, templates: Map<number, FieldSpec[]>, setStart: number): ParsedField[] {
+function parseV9Templates(set: PacketReader, templates: Map<number, FieldSpec[]>): ParsedField[] {
   const templateFields: ParsedField[] = [];
   let guard = 0;
   // FIX: stop when fewer than 4 bytes remain or the template id is 0 (4-byte padding).
   while (set.remaining >= 4 && guard++ < 64) {
+    const templateStart = set.absoluteOffset;
     const templateId = set.readUint16();
     if (templateId === 0) { set.skip(set.remaining); break; }
     const fieldCount = set.readUint16();
@@ -238,12 +239,13 @@ function parseV9Templates(set: PacketReader, templates: Map<number, FieldSpec[]>
       children.push({ name: `Field ${i + 1}`, value: spec.type, displayValue: `${ieName(spec.type, null)} (IE ${spec.type}, ${spec.length} bytes)`, offset: fOff, length: 4 });
     }
     templates.set(templateId, fields);
+    const templateSpan = set.absoluteOffset - templateStart;
     templateFields.push({
       name: `Template ${templateId}`,
       value: templateId,
       displayValue: `Template ${templateId}: ${fields.length} field(s)`,
-      offset: setStart,
-      length: 4 + children.reduce((acc, c) => acc + c.length, 0),
+      offset: templateStart,
+      length: templateSpan,
       children: children.length > 0 ? children : undefined,
     });
   }
@@ -251,10 +253,11 @@ function parseV9Templates(set: PacketReader, templates: Map<number, FieldSpec[]>
 }
 
 /** Parse a v9 Options Template FlowSet (Set ID 1). */
-function parseV9OptionsTemplates(set: PacketReader, templates: Map<number, FieldSpec[]>, setStart: number): ParsedField[] {
+function parseV9OptionsTemplates(set: PacketReader, templates: Map<number, FieldSpec[]>): ParsedField[] {
   const templateFields: ParsedField[] = [];
   let guard = 0;
   while (set.remaining >= 6 && guard++ < 32) {
+    const templateStart = set.absoluteOffset;
     const templateId = set.readUint16();
     if (templateId === 0) { set.skip(set.remaining); break; }
     const scopeLen = set.readUint16();
@@ -279,12 +282,13 @@ function parseV9OptionsTemplates(set: PacketReader, templates: Map<number, Field
       children.push({ name: `Option Field ${i + 1}`, value: spec.type, displayValue: `${ieName(spec.type, null)} (IE ${spec.type}, ${spec.length} bytes)`, offset: fOff, length: 4 });
     }
     templates.set(templateId, fields);
+    const templateSpan = set.absoluteOffset - templateStart;
     templateFields.push({
       name: `Options Template ${templateId}`,
       value: templateId,
       displayValue: `Options Template ${templateId}: ${scopeCount} scope + ${optionCount} option field(s)`,
-      offset: setStart,
-      length: 6 + children.reduce((acc, c) => acc + c.length, 0),
+      offset: templateStart,
+      length: templateSpan,
       children: children.length > 0 ? children : undefined,
     });
   }
@@ -292,10 +296,11 @@ function parseV9OptionsTemplates(set: PacketReader, templates: Map<number, Field
 }
 
 /** Parse a v10 IPFIX Template Set (Set ID 2), each template bounded by its own span. */
-function parseIpfixTemplates(set: PacketReader, templates: Map<number, FieldSpec[]>, setStart: number): ParsedField[] {
+function parseIpfixTemplates(set: PacketReader, templates: Map<number, FieldSpec[]>): ParsedField[] {
   const templateFields: ParsedField[] = [];
   let guard = 0;
   while (set.remaining >= 4 && guard++ < 64) {
+    const templateStart = set.absoluteOffset;
     const templateId = set.readUint16();
     if (templateId < 256) { set.skip(set.remaining); break; }
     const fieldCount = set.readUint16();
@@ -310,13 +315,13 @@ function parseIpfixTemplates(set: PacketReader, templates: Map<number, FieldSpec
       children.push({ name: `Field ${i + 1}`, value: spec.type, displayValue: `${ieName(spec.type, spec.enterprise)} (IE ${spec.type}, ${spec.length} bytes${spec.enterprise !== null ? `, enterprise ${spec.enterprise}` : ''})`, offset: fOff, length: spec.enterprise !== null ? 8 : 4 });
     }
     // Each template records ONLY its own byte span (fixes multi-template length bug).
-    const span = 4 + children.reduce((acc, c) => acc + c.length, 0);
+    const span = set.absoluteOffset - templateStart;
     templates.set(templateId, fields);
     templateFields.push({
       name: `Template ${templateId}`,
       value: templateId,
       displayValue: `Template ${templateId}: ${fields.length} field(s), ${span} bytes`,
-      offset: setStart,
+      offset: templateStart,
       length: span,
       children: children.length > 0 ? children : undefined,
     });
@@ -325,10 +330,11 @@ function parseIpfixTemplates(set: PacketReader, templates: Map<number, FieldSpec
 }
 
 /** Parse a v10 IPFIX Options Template Set (Set ID 3). */
-function parseIpfixOptionsTemplates(set: PacketReader, templates: Map<number, FieldSpec[]>, setStart: number): ParsedField[] {
+function parseIpfixOptionsTemplates(set: PacketReader, templates: Map<number, FieldSpec[]>): ParsedField[] {
   const templateFields: ParsedField[] = [];
   let guard = 0;
   while (set.remaining >= 6 && guard++ < 32) {
+    const templateStart = set.absoluteOffset;
     const templateId = set.readUint16();
     if (templateId < 256) { set.skip(set.remaining); break; }
     const fieldCount = set.readUint16();
@@ -343,13 +349,13 @@ function parseIpfixOptionsTemplates(set: PacketReader, templates: Map<number, Fi
       fields.push(spec);
       children.push({ name: i < scopeFieldCount ? `Scope Field ${i + 1}` : `Option Field ${i - scopeFieldCount + 1}`, value: spec.type, displayValue: `${ieName(spec.type, spec.enterprise)} (IE ${spec.type}, ${spec.length} bytes${spec.enterprise !== null ? `, enterprise ${spec.enterprise}` : ''})`, offset: fOff, length: spec.enterprise !== null ? 8 : 4 });
     }
-    const span = 6 + children.reduce((acc, c) => acc + c.length, 0);
+    const span = set.absoluteOffset - templateStart;
     templates.set(templateId, fields);
     templateFields.push({
       name: `Options Template ${templateId}`,
       value: templateId,
       displayValue: `Options Template ${templateId}: ${scopeFieldCount} scope + ${fieldCount - scopeFieldCount} option field(s)`,
-      offset: setStart,
+      offset: templateStart,
       length: span,
       children: children.length > 0 ? children : undefined,
     });
@@ -430,8 +436,8 @@ function parseV5(reader: PacketReader, start: number): ParsedLayer {
   // Truncated prefixes shorter than the 24-byte v5 header must not emit a
   // phantom Sampling field beyond the available bytes.
   if (samplingAvail > 0) {
-    reader.customField('Sampling Mode / Interval', samplingWord, `${samplingMode === 0 ? 'No sampling' : samplingMode === 1 ? 'Determined by IP header' : samplingMode === 2 ? 'Count-based sampling' : 'Interval-based sampling'} (mode ${samplingMode}), Interval ${samplingInterval}`, samplingOff, samplingAvail, {
-      description: '2-bit 采样模式 + 14-bit 采样间隔 (NetFlow v5)',
+    reader.customField('Reserved (Sampling Mode/Interval)', samplingWord, `${toHex(samplingWord, 4)} - Reserved per Huawei v5 doc; interpreted as mode ${samplingMode} (${samplingMode === 0 ? 'No sampling' : samplingMode === 1 ? 'Determined by IP header' : samplingMode === 2 ? 'Count-based sampling' : 'Interval-based sampling'}), interval ${samplingInterval}`, samplingOff, samplingAvail, {
+      description: 'Huawei docs label these 2 bytes Reserved (all 0); interpreted as 2-bit Sampling Mode + 14-bit Sampling Interval',
       children: [
         { name: 'Sampling Mode', value: samplingMode, displayValue: `${samplingMode}`, offset: samplingOff, length: samplingAvail, bitOffset: 0, bitLength: 2 },
         { name: 'Sampling Interval', value: samplingInterval, displayValue: `${samplingInterval}`, offset: samplingOff, length: samplingAvail, bitOffset: 2, bitLength: 14 },
@@ -456,61 +462,123 @@ function parseV5(reader: PacketReader, start: number): ParsedLayer {
   };
 }
 
-/** Decode one v8 aggregation record by (method, version) schema (best-effort). */
+/** Fixed v8 aggregation record sizes (NetFlow v8 / NetStream v8 schemas 1-5, 9-13). */
+const V8_RECORD_SIZES: Record<number, number> = {
+  1: 28, 2: 28, 3: 32, 4: 32, 5: 40, 9: 32, 10: 32, 11: 32, 12: 32, 13: 40,
+};
+
+/** Decode one v8 aggregation record following the standard NetFlow v8 schemas. */
 function parseV8Record(method: number, reader: PacketReader, recStart: number, recLen: number): ParsedField {
-  const children: ParsedField[] = [];
-  let summary = `${recLen} bytes`;
-  const f32 = (): number => reader.readUint32();
-  if (method === 1 && recLen === 32 && reader.remaining >= 32) {
-    const dstAs = reader.readUint16();
-    const srcAs = reader.readUint16();
-    const nextHop = bytesToIPv4(reader.readBytes(4));
-    const inIf = reader.readUint16();
-    const outIf = reader.readUint16();
-    const octets = reader.readUint32();
-    const packets = reader.readUint32();
-    reader.readUint32(); // pad
-    const first = reader.readUint32();
-    const last = reader.readUint32();
-    summary = `AS ${srcAs} -> AS ${dstAs}, ${packets} pkts / ${octets} bytes`;
-    children.push(
-      { name: 'Source AS', value: srcAs, displayValue: `AS ${srcAs}`, offset: recStart, length: 2 },
-      { name: 'Destination AS', value: dstAs, displayValue: `AS ${dstAs}`, offset: recStart + 2, length: 2 },
-      { name: 'Next Hop', value: nextHop, displayValue: nextHop, offset: recStart + 4, length: 4 },
-      { name: 'Input Interface', value: inIf, displayValue: `${inIf}`, offset: recStart + 8, length: 2 },
-      { name: 'Output Interface', value: outIf, displayValue: `${outIf}`, offset: recStart + 10, length: 2 },
-      { name: 'Byte Count', value: octets, displayValue: `${octets}`, offset: recStart + 12, length: 4 },
-      { name: 'Packet Count', value: packets, displayValue: `${packets}`, offset: recStart + 16, length: 4 },
-      { name: 'First Switched', value: first, displayValue: `${first} ms`, offset: recStart + 24, length: 4 },
-      { name: 'Last Switched', value: last, displayValue: `${last} ms`, offset: recStart + 28, length: 4 },
-    );
-  } else if (method === 2 && recLen === 24 && reader.remaining >= 24) {
-    const proto = reader.readUint8();
-    reader.readUint8(); // pad
-    const tcpFlags = reader.readUint8();
-    reader.readUint8(); // pad
-    const srcPort = reader.readUint16();
-    const dstPort = reader.readUint16();
-    const octets = f32();
-    const packets = f32();
-    const first = f32();
-    const last = f32();
-    summary = `Proto ${proto} ${srcPort} -> ${dstPort}, ${packets} pkts / ${octets} bytes`;
-    children.push(
-      { name: 'Protocol', value: proto, displayValue: `${proto}`, offset: recStart, length: 1 },
-      { name: 'TCP Flags', value: tcpFlags, displayValue: toHex(tcpFlags, 2), offset: recStart + 2, length: 1 },
-      { name: 'Source Port', value: srcPort, displayValue: `${srcPort}`, offset: recStart + 4, length: 2 },
-      { name: 'Destination Port', value: dstPort, displayValue: `${dstPort}`, offset: recStart + 6, length: 2 },
-      { name: 'Byte Count', value: octets, displayValue: `${octets}`, offset: recStart + 8, length: 4 },
-      { name: 'Packet Count', value: packets, displayValue: `${packets}`, offset: recStart + 12, length: 4 },
-      { name: 'First Switched', value: first, displayValue: `${first} ms`, offset: recStart + 16, length: 4 },
-      { name: 'Last Switched', value: last, displayValue: `${last} ms`, offset: recStart + 20, length: 4 },
-    );
+  // Common prefix for every v8 aggregation record: Total Flows, Pkts, Octets,
+  // First Switched, Last Switched (20 bytes).
+  const totalFlows = reader.fieldUint32('Total Flows', { displayValue: (v) => `${v} flow(s)` });
+  const packets = reader.fieldUint32('Packet Count', { displayValue: (v) => `${v}` });
+  const octets = reader.fieldUint32('Byte Count', { displayValue: (v) => `${v}` });
+  reader.fieldUint32('First Switched', { displayValue: (v) => `${v} ms` });
+  reader.fieldUint32('Last Switched', { displayValue: (v) => `${v} ms` });
+  let summary = `${totalFlows} flow(s), ${packets} pkts / ${octets} bytes`;
+  const u8 = (name: string, display?: (v: number) => string): number =>
+    reader.fieldUint8(name, display ? { displayValue: display } : undefined);
+  const u16 = (name: string, display?: (v: number) => string): number =>
+    reader.fieldUint16(name, display ? { displayValue: display } : undefined);
+  const ip4 = (name: string): string => reader.fieldIPv4(name);
+  if (method === 1) {
+    const srcAs = u16('Source AS', (v) => `AS ${v}`);
+    const dstAs = u16('Destination AS', (v) => `AS ${v}`);
+    const inIf = u16('Input Interface');
+    const outIf = u16('Output Interface');
+    summary += `, AS ${srcAs} -> AS ${dstAs}, In ${inIf} / Out ${outIf}`;
+  } else if (method === 9) {
+    const srcAs = u16('Source AS', (v) => `AS ${v}`);
+    const dstAs = u16('Destination AS', (v) => `AS ${v}`);
+    const inIf = u16('Input Interface');
+    const outIf = u16('Output Interface');
+    const tos = u8('TOS', (v) => toHex(v, 2));
+    u8('Padding');
+    u16('Reserved');
+    summary += `, AS ${srcAs} -> AS ${dstAs}, TOS ${toHex(tos, 2)}, In ${inIf} / Out ${outIf}`;
+  } else if (method === 2) {
+    const proto = u8('Protocol');
+    u8('Padding');
+    u16('Reserved');
+    const srcPort = u16('Source Port');
+    const dstPort = u16('Destination Port');
+    summary = `Proto ${proto} ${srcPort} -> ${dstPort}, ${totalFlows} flow(s), ${packets} pkts / ${octets} bytes`;
+  } else if (method === 10) {
+    const proto = u8('Protocol');
+    const tos = u8('TOS', (v) => toHex(v, 2));
+    u16('Reserved');
+    const srcPort = u16('Source Port');
+    const dstPort = u16('Destination Port');
+    const inIf = u16('Input Interface');
+    const outIf = u16('Output Interface');
+    summary = `Proto ${proto}, TOS ${toHex(tos, 2)}, ${srcPort} -> ${dstPort}, In ${inIf} / Out ${outIf}, ${totalFlows} flow(s)`;
+  } else if (method === 3) {
+    const prefix = ip4('Source Prefix');
+    const mask = u8('Source Mask', (v) => `/${v}`);
+    u8('Padding');
+    const srcAs = u16('Source AS', (v) => `AS ${v}`);
+    const inIf = u16('Input Interface');
+    u16('Reserved');
+    summary = `${prefix}/${mask}, AS ${srcAs}, In ${inIf}, ${totalFlows} flow(s)`;
+  } else if (method === 4) {
+    const prefix = ip4('Destination Prefix');
+    const mask = u8('Destination Mask', (v) => `/${v}`);
+    u8('Padding');
+    const dstAs = u16('Destination AS', (v) => `AS ${v}`);
+    const outIf = u16('Output Interface');
+    u16('Reserved');
+    summary = `${prefix}/${mask}, AS ${dstAs}, Out ${outIf}, ${totalFlows} flow(s)`;
+  } else if (method === 11) {
+    const prefix = ip4('Source Prefix');
+    const mask = u8('Source Mask', (v) => `/${v}`);
+    const tos = u8('TOS', (v) => toHex(v, 2));
+    const srcAs = u16('Source AS', (v) => `AS ${v}`);
+    const inIf = u16('Input Interface');
+    u16('Reserved');
+    summary = `${prefix}/${mask}, TOS ${toHex(tos, 2)}, AS ${srcAs}, In ${inIf}, ${totalFlows} flow(s)`;
+  } else if (method === 12) {
+    const prefix = ip4('Destination Prefix');
+    const mask = u8('Destination Mask', (v) => `/${v}`);
+    const tos = u8('TOS', (v) => toHex(v, 2));
+    const dstAs = u16('Destination AS', (v) => `AS ${v}`);
+    const outIf = u16('Output Interface');
+    u16('Reserved');
+    summary = `${prefix}/${mask}, TOS ${toHex(tos, 2)}, AS ${dstAs}, Out ${outIf}, ${totalFlows} flow(s)`;
+  } else if (method === 5) {
+    const srcPrefix = ip4('Source Prefix');
+    const dstPrefix = ip4('Destination Prefix');
+    const dstMask = u8('Destination Mask', (v) => `/${v}`);
+    const srcMask = u8('Source Mask', (v) => `/${v}`);
+    u16('Reserved');
+    const srcAs = u16('Source AS', (v) => `AS ${v}`);
+    const dstAs = u16('Destination AS', (v) => `AS ${v}`);
+    const inIf = u16('Input Interface');
+    const outIf = u16('Output Interface');
+    summary = `${srcPrefix}/${srcMask} -> ${dstPrefix}/${dstMask}, AS ${srcAs} -> AS ${dstAs}, In ${inIf} / Out ${outIf}, ${totalFlows} flow(s)`;
+  } else if (method === 13) {
+    const srcPrefix = ip4('Source Prefix');
+    const dstPrefix = ip4('Destination Prefix');
+    const dstMask = u8('Destination Mask', (v) => `/${v}`);
+    const srcMask = u8('Source Mask', (v) => `/${v}`);
+    const tos = u8('TOS', (v) => toHex(v, 2));
+    u8('Padding');
+    const srcAs = u16('Source AS', (v) => `AS ${v}`);
+    const dstAs = u16('Destination AS', (v) => `AS ${v}`);
+    const inIf = u16('Input Interface');
+    const outIf = u16('Output Interface');
+    summary = `${srcPrefix}/${srcMask} -> ${dstPrefix}/${dstMask}, TOS ${toHex(tos, 2)}, AS ${srcAs} -> AS ${dstAs}, In ${inIf} / Out ${outIf}, ${totalFlows} flow(s)`;
+  } else if (reader.remaining > 0) {
+    const rest = reader.readRemaining();
+    reader.addField({ name: 'Record Data', value: bytesToHex(rest), displayValue: bytesToHex(rest), offset: reader.absoluteOffset - rest.length, length: rest.length });
+    summary = `${recLen} bytes (aggregation method ${method} not covered by the Huawei v8 table)`;
   }
   if (reader.remaining > 0) {
+    const off = reader.absoluteOffset;
     const rest = reader.readRemaining();
-    children.push({ name: 'Record Data', value: bytesToHex(rest), displayValue: bytesToHex(rest), offset: recStart + (recLen - rest.length), length: rest.length });
+    reader.addField({ name: 'Record Padding', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: off, length: rest.length });
   }
+  const children = [...reader.fields];
   return { name: 'Aggregation Flow Record', value: recLen, displayValue: summary, offset: recStart, length: recLen, children: children.length > 0 ? children : undefined };
 }
 
@@ -525,13 +593,16 @@ function parseV8(reader: PacketReader, start: number): ParsedLayer | null {
   reader.fieldUint8('Engine ID', { displayValue: (v) => `${v}` });
   const aggMethod = reader.fieldUint8('Aggregation Method', { displayValue: (v) => `${V8_AGG_METHODS[v] ?? v} (${v})`, description: '1-14: AS / Proto-Port / Src-Prefix / Dst-Prefix / Prefix / Dst-Only / Src-Dst / Full-Flow / TOS-AS / TOS-Proto-Port / TOS-Src-Prefix / TOS-Dst-Prefix / TOS-Prefix / Prefix-Port' });
   const aggVersion = reader.fieldUint8('Aggregation Version', { displayValue: (v) => `schema v${v}` });
-  reader.readUint32(); // reserved
+  reader.fieldUint16('Sampling Interval', { displayValue: (v) => `${v}` });
+  reader.fieldUint16('Reserved', { displayValue: (v) => `${toHex(v, 4)} (must be 0)` });
   const records: ParsedField[] = [];
+  const recSize = V8_RECORD_SIZES[aggMethod];
   let guard = 0;
   while (reader.remaining > 0 && records.length < count && guard++ < 256) {
-    const recStart = start + 28 + (reader.length - reader.remaining);
-    // v8 record sizes are fixed per schema; consume the remaining bytes evenly.
-    const recLen = records.length === count - 1 ? reader.remaining : Math.min(reader.remaining, Math.max(4, Math.floor(reader.remaining / Math.max(1, count - records.length))));
+    const recStart = reader.absoluteOffset;
+    const recLen = recSize !== undefined
+      ? Math.min(recSize, reader.remaining)
+      : (records.length === count - 1 ? reader.remaining : Math.min(reader.remaining, Math.max(4, Math.floor(reader.remaining / Math.max(1, count - records.length)))));
     const body = reader.createSubReader(recLen);
     records.push(parseV8Record(aggMethod, body, recStart, recLen));
   }
@@ -556,6 +627,7 @@ function parseV8(reader: PacketReader, start: number): ParsedLayer | null {
 function parseFlowSets(reader: PacketReader, start: number, version: 9 | 10, headerLen: number): ParsedLayer | null {
   const templates = new Map<number, FieldSpec[]>();
   const setFields: ParsedField[] = [];
+  let truncated = false;
   let guard = 0;
   while (reader.remaining >= 4 && guard++ < 64) {
     const setId = reader.peekUint16(0);
@@ -565,27 +637,41 @@ function parseFlowSets(reader: PacketReader, start: number, version: 9 | 10, hea
     if (setId === 0 && setLen === 0) { reader.skip(4); continue; }
     if (setId < 2 && version === 10) { reader.skip(reader.remaining); break; }
     const setStart = reader.absoluteOffset;
+    const setTruncated = setLen > reader.remaining;
     const bounded = Math.min(setLen, reader.remaining);
     if (bounded < 4) break;
+    if (setTruncated) truncated = true;
     const set = reader.createSubReader(bounded);
     set.readUint16(); // Set ID (already peeked above)
     set.readUint16(); // Set Length (already peeked above)
     const body = set.createSubReader(set.remaining);
-    const bodyStart = setStart + 4;
     let children: ParsedField[];
     let title = `FlowSet ${setId}`;
     if (setId === 0 && version === 9) {
       title = 'Template FlowSet (ID 0)';
-      children = parseV9Templates(body, templates, bodyStart);
+      children = parseV9Templates(body, templates);
     } else if (setId === 1 && version === 9) {
       title = 'Options Template FlowSet (ID 1)';
-      children = parseV9OptionsTemplates(body, templates, bodyStart);
+      children = parseV9OptionsTemplates(body, templates);
     } else if (setId === 2 && version === 10) {
       title = 'Template Set (ID 2)';
-      children = parseIpfixTemplates(body, templates, bodyStart);
+      children = parseIpfixTemplates(body, templates);
     } else if (setId === 3 && version === 10) {
       title = 'Options Template Set (ID 3)';
-      children = parseIpfixOptionsTemplates(body, templates, bodyStart);
+      children = parseIpfixOptionsTemplates(body, templates);
+    } else if (version === 9 && setId >= 2 && setId <= 255) {
+      // Huawei v9 documents FlowSet IDs 0..255 for Template FlowSets, while
+      // RFC 3954 reserves 2..255. Decode template-shaped bodies (valid
+      // Template ID >= 256) as Huawei Template-range FlowSets, otherwise keep
+      // the reserved-set annotation.
+      const looksLikeTemplate = body.remaining >= 4 && body.peekUint16(0) >= 256;
+      if (looksLikeTemplate) {
+        title = `Huawei Template FlowSet (ID ${setId})`;
+        children = parseV9Templates(body, templates);
+      } else {
+        body.skip(body.remaining);
+        children = [{ name: 'Reserved Set', value: setId, displayValue: `Set ID ${setId} (Huawei Template-range / RFC 3954 reserved FlowSet)`, offset: setStart, length: bounded }];
+      }
     } else if (setId >= 256) {
       const spec = templates.get(setId);
       const recordChildren: ParsedField[] = [];
@@ -598,7 +684,19 @@ function parseFlowSets(reader: PacketReader, start: number, version: 9 | 10, hea
           (acc, s) => acc + (s.length === 0xffff || s.length === 0 ? 1 : s.length),
           0,
         );
+        const hasVariableField = spec.some((s) => s.length === 0xffff || s.length === 0);
         while (body.remaining >= minRecordSize && rGuard++ < 256) {
+          // RFC 7011 FlowSet padding is 0..3 zero bytes to 4-byte alignment.
+          // With variable-length fields the minimum record size can be 1 byte,
+          // so a short all-zero tail must be treated as padding, not as a bogus
+          // zero-length data record.
+          if (hasVariableField && body.remaining < 4) {
+            let allZero = true;
+            for (let i = 0; i < body.remaining; i++) {
+              if (body.peekUint8(i) !== 0) { allZero = false; break; }
+            }
+            if (allZero) break;
+          }
           const recOffset = body.absoluteOffset;
           // FIX: parse a FORK of the remaining data, not a createSubReader()
           // copy. createSubReader() advances the parent cursor to EOF, which
@@ -635,13 +733,15 @@ function parseFlowSets(reader: PacketReader, start: number, version: 9 | 10, hea
     setFields.push({
       name: title,
       value: setId,
-      displayValue: `${title}, ${setLen} bytes, ${children.length} record(s)/template(s)`,
+      displayValue: `${title}, ${setLen} bytes${setTruncated ? ` (truncated: only ${bounded} bytes present)` : ''}, ${children.length} record(s)/template(s)`,
       offset: setStart,
       // FIX: report the bytes actually consumed for this FlowSet. set.length is
       // already min(setLen, reader.remaining), so the old "+ 4" could push the
       // field past the end of a truncated capture.
       length: set.length,
       children: children.length > 0 ? children : undefined,
+      tags: setTruncated ? ['Truncated'] : undefined,
+      isError: setTruncated || undefined,
     });
   }
   if (reader.remaining > 0) reader.skip(reader.remaining);
@@ -660,7 +760,7 @@ function parseFlowSets(reader: PacketReader, start: number, version: 9 | 10, hea
     nextProtocol: null,
     docKey: version === 10 ? 'cd_feature_netstream_message_format_ipfix' : 'cd_feature_netstream_message_format_v9',
     color: '#06b6d4',
-    truncated: reader.truncated ? true : undefined,
+    truncated: truncated || reader.truncated ? true : undefined,
   };
 }
 
@@ -669,24 +769,13 @@ function parseFlowSets(reader: PacketReader, start: number, version: 9 | 10, hea
  * TCP 4739, SCTP PPID 0 / port 4739).
  */
 export function parseNetStream(reader: PacketReader, context: ParseContext): ParsedLayer | null {
-  if (reader.remaining < 4) return null;
+  if (reader.remaining < 2) return null;
   void context; // exporter payloads carry no context dependencies
 
   const start = reader.absoluteOffset;
-  const version = reader.readUint16();
-  if (version === 5) return parseV5(reader, start);
-  if (version === 8) return parseV8(reader, start);
-  if (version === 9) {
-    reader.fieldUint16('Count', { displayValue: (v) => `${v} FlowSet(s)` });
-    reader.fieldUint32('SysUptime', { displayValue: (v) => `${v} ms` });
-    reader.fieldUint32('Unix Secs', { displayValue: (v) => `${bytesToUnixTime(v)} (${v})` });
-    reader.fieldUint32('Unix Nanoseconds', { displayValue: (v) => `${v} ns` });
-    reader.fieldUint32('Flow Sequence', { displayValue: (v) => `${v}` });
-    reader.fieldUint32('Source ID / Reserved', { displayValue: (v) => `${v}` });
-    const layer = parseFlowSets(reader, start, 9, 24);
-    return layer;
-  }
-  if (version === 10) {
+  // IPFIX v10 has no NS_ID prefix: the first 16-bit field is the version (0x000A).
+  if (reader.peekUint8(0) === 0x00 && reader.peekUint8(1) === 0x0a) {
+    reader.fieldUint16('Version', { displayValue: (v) => `${v} (IPFIX v10)` });
     const totalLen = reader.fieldUint16('Total Length', { displayValue: (v) => `${v} bytes (header + sets)` });
     reader.fieldUint32('Export Time', { displayValue: (v) => `${bytesToUnixTime(v)} (${v})` });
     reader.fieldUint32('Flow Sequence', { displayValue: (v) => `${v}` });
@@ -700,6 +789,28 @@ export function parseNetStream(reader: PacketReader, context: ParseContext): Par
       return { ...layer, fields: [...reader.fields, ...layer.fields] };
     }
     return null;
+  }
+  // NetStream v5/v8/v9: first byte NS_ID (0x00 Ingress / 0x80 Egress),
+  // second byte Version (5 / 8 / 9). Never reject NS_ID=0x80.
+  const versionByte = reader.peekUint8(1);
+  if (versionByte !== 5 && versionByte !== 8 && versionByte !== 9) return null;
+  reader.fieldUint8('NS_ID', {
+    displayValue: (v) =>
+      v === 0x00 ? '0x00 (Ingress)' : v === 0x80 ? '0x80 (Egress)' : `${toHex(v, 2)} (unknown)`,
+  });
+  reader.fieldUint8('Version', { displayValue: (v) => `${toHex(v, 2)} (v${v})` });
+  if (versionByte === 5) return parseV5(reader, start);
+  if (versionByte === 8) return parseV8(reader, start);
+  if (versionByte === 9) {
+    // Huawei v9 header is 20 bytes: NS_ID(1) Version(1) Count(2) SysUptime(4)
+    // Unix_Secs(4) Flow_Sequence(4) Source_ID(4). There is NO Unix_Nsecs field.
+    reader.fieldUint16('Count', { displayValue: (v) => `${v} FlowSet(s)` });
+    reader.fieldUint32('SysUptime', { displayValue: (v) => `${v} ms` });
+    reader.fieldUint32('Unix Secs', { displayValue: (v) => `${bytesToUnixTime(v)} (${v})` });
+    reader.fieldUint32('Flow Sequence', { displayValue: (v) => `${v}` });
+    reader.fieldUint32('Source ID', { displayValue: (v) => `${v}` });
+    const layer = parseFlowSets(reader, start, 9, 20);
+    return layer;
   }
   return null;
 }

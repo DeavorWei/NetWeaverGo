@@ -17,7 +17,9 @@ export const HDLC_PROTO_NAMES: Record<number, string> = {
   0x0806: 'ARP (Address Resolution Protocol)',
   0x2000: 'CDP (Cisco Discovery Protocol)',
   0x8035: 'SLARP (Serial Line Address Resolution Protocol)',
+  0xfefe: 'IS-IS (Intermediate System to Intermediate System)',
   0x86dd: 'IPv6 (Internet Protocol version 6)',
+  0x88cc: 'LLDP (Link Layer Discovery Protocol)',
   0x8847: 'MPLS Unicast',
   0x8848: 'MPLS Multicast',
 };
@@ -181,7 +183,13 @@ export function parseHDLC(reader: PacketReader, context: ParseContext): ParsedLa
     payload = reader.readRemaining();
   } else {
     // Broad dispatch: any EtherType value resolves through the registry.
-    nextProtocol = { ns: 'ethertype', value: protocol };
+    if (protocol === 0xfefe) {
+      nextProtocol = 'isis';
+    } else if (protocol === 0x88cc) {
+      nextProtocol = 'lldp';
+    } else {
+      nextProtocol = { ns: 'ethertype', value: protocol };
+    }
     headerLength = reader.cursor - initialCursor;
     payloadOffset = reader.absoluteOffset;
     payload = reader.readRemaining();

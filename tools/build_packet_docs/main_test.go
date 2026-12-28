@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/NetWeaverGo/core/internal/packetdoc"
+	nethtml "golang.org/x/net/html"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -523,5 +525,493 @@ func TestMissingDocFails(t *testing.T) {
 	}
 	if _, _, _, err := buildBundle(src); err == nil {
 		t.Fatal("缺少 message 文件时必须报错")
+	}
+}
+
+// parseTestBody 解析 HTML 并返回 body 节点。
+func parseTestBody(t *testing.T, src string) *nethtml.Node {
+	t.Helper()
+	doc, err := nethtml.Parse(strings.NewReader(src))
+	if err != nil {
+		t.Fatalf("解析 HTML 失败: %v", err)
+	}
+	body := findElement(doc, "body")
+	if body == nil {
+		t.Fatal("HTML 缺少 body")
+	}
+	return body
+}
+
+// renderTestNode 将节点序列化回 HTML（用于断言节点是否保留）。
+func renderTestNode(t *testing.T, n *nethtml.Node) string {
+	t.Helper()
+	var sb strings.Builder
+	if err := nethtml.Render(&sb, n); err != nil {
+		t.Fatalf("序列化 HTML 失败: %v", err)
+	}
+	return sb.String()
+}
+
+// 嵌套 sectionTab（作为 sectionTitleTab 子节点）必须保留标题后的后续兄弟与直接文本。
+func TestNestedSectionTabPreservesAllChildren(t *testing.T) {
+	const nestedHTML = `<!DOCTYPE html><html><head><title>嵌套</title></head><body>
+<div class="articleBoxWithoutHead"><h1 class="topicTitle-h1">嵌套</h1>
+<div><p>导语</p>
+<div class="sectionTitleTab"><ul><li>章节一</li></ul>
+<div class="sectionTab"><h4 class="sectiontitle">章节一</h4>
+<p id="np1">第一段</p><p id="np2">第二段</p>直接文本<span id="nspan">行内文本</span></div>
+</div></div></div></body></html>`
+	doc, _, err := convertDoc(docRef{Key: "nested_test", Title: "嵌套"}, gb18030Encode(t, nestedHTML), map[string]string{}, map[string]bool{})
+	if err != nil {
+		t.Fatalf("convertDoc: %v", err)
+	}
+	if len(doc.Sections) != 1 {
+		t.Fatalf("嵌套变体应生成 1 个章节: %+v", doc.Sections)
+	}
+	sec := doc.Sections[0]
+	if sec.Title != "章节一" {
+		t.Fatalf("章节标题 = %q, 期望 %q", sec.Title, "章节一")
+	}
+	for _, want := range []string{`id="np1"`, `id="np2"`, "直接文本", `id="nspan"`, "行内文本"} {
+		if !strings.Contains(sec.HTML, want) {
+			t.Errorf("嵌套 sectionTab 内容丢失 %q: %s", want, sec.HTML)
+		}
+	}
+}
+
+// removeChrome 只按精确 class token 识别脚手架，不得误伤 feedback-diagram 等正文 class。
+func TestRemoveChromeExactClassTokens(t *testing.T) {
+	body := parseTestBody(t, `<html><body>
+<div class="feedback-diagram" id="keep-diagram"><p>正文图示</p></div>
+<div class="keep feedback-extra" id="keep-extra">保留</div>
+<div class="feedback" id="drop-feedback">反馈</div>
+<div class="footerNavBar" id="drop-footer">页脚</div>
+<div class="copyrightBottomBar" id="drop-copy">版权所有 华为技术有限公司</div>
+<div class="copyrightBottomBar_responsive" id="drop-copy-r">版权所有 华为技术有限公司</div>
+<div class="bottomNavBtn" id="drop-bottom">上一节</div>
+<div id="divHead">头部</div>
+</body></html>`)
+	removeChrome(body)
+	out := renderTestNode(t, body)
+	for _, id := range []string{"keep-diagram", "keep-extra"} {
+		if !strings.Contains(out, `id="`+id+`"`) {
+			t.Errorf("正文 class 节点被误删: %s", id)
+		}
+	}
+	for _, id := range []string{"drop-feedback", "drop-footer", "drop-copy", "drop-copy-r", "drop-bottom", "divHead"} {
+		if strings.Contains(out, `id="`+id+`"`) {
+			t.Errorf("脚手架节点未删除: %s", id)
+		}
+	}
+}
+
+// removeCopyrightBlocks 仅删除短小、无正文结构的最内层版权声明节点，
+// 不误删长正文段落、含 table/标题的容器或混有其他正文的容器。
+func TestRemoveCopyrightBlocksPrecision(t *testing.T) {
+	longText := "版权所有 华为技术有限公司 " + strings.Repeat("正文说明", 80)
+	body := parseTestBody(t, fmt.Sprintf(`<html><body>
+<div id="container">
+<p id="copy-leaf">版权所有 &copy; 华为技术有限公司</p>
+<p id="copy-long">%s</p>
+<div id="copy-struct">版权所有 华为技术有限公司<table><tr><td>正文</td></tr></table><h4>小标题</h4></div>
+<div id="copy-inline"><span>版权所有</span><span>华为技术有限公司</span></div>
+<div id="mixed"><p id="inner-copy">版权所有 华为技术有限公司</p><p id="body-text">正文说明</p></div>
+</div></body></html>`, longText))
+	removeCopyrightBlocks(body)
+	out := renderTestNode(t, body)
+	for _, id := range []string{"container", "copy-long", "copy-struct", "mixed", "body-text"} {
+		if !strings.Contains(out, `id="`+id+`"`) {
+			t.Errorf("正文节点被误删: %s", id)
+		}
+	}
+	for _, id := range []string{"copy-leaf", "copy-inline", "inner-copy"} {
+		if strings.Contains(out, `id="`+id+`"`) {
+			t.Errorf("叶级版权声明节点未删除: %s", id)
+		}
+	}
+	if !strings.Contains(out, "<table") || !strings.Contains(out, "<h4") {
+		t.Error("含正文结构的版权容器内正文被误删")
+	}
+}
+
+// 白名单外媒体标签 svg/math 降级时保留安全文本并产生 warning，但不影响普通未知标签。
+func TestRenderMediaTagsEmitWarnings(t *testing.T) {
+	const mediaHTML = `<!DOCTYPE html><html><head><title>媒体</title></head><body>
+<div class="articleBoxWithoutHead"><h1 class="topicTitle-h1">媒体</h1>
+<div><p>前文</p><svg viewBox="0 0 10 10"><text>矢量文字</text></svg>
+<math><mi>x</mi></math><font>普通字体</font></div></div></body></html>`
+	doc, warns, err := convertDoc(docRef{Key: "media_test", Title: "媒体"}, gb18030Encode(t, mediaHTML), map[string]string{}, map[string]bool{})
+	if err != nil {
+		t.Fatalf("convertDoc: %v", err)
+	}
+	all := doc.IntroHTML
+	for _, sec := range doc.Sections {
+		all += "\n" + sec.HTML
+	}
+	for _, bad := range []string{"<svg", "<math"} {
+		if strings.Contains(all, bad) {
+			t.Errorf("媒体标签未从输出移除: %s", bad)
+		}
+	}
+	if !strings.Contains(all, "矢量文字") || !strings.Contains(all, "x") {
+		t.Errorf("媒体标签内文本未安全保留: %s", all)
+	}
+	hasSVG, hasMath := false, false
+	for _, w := range warns {
+		if strings.Contains(w, "<svg>") {
+			hasSVG = true
+		}
+		if strings.Contains(w, "<math>") {
+			hasMath = true
+		}
+		if strings.Contains(w, "<font>") {
+			t.Errorf("普通未知标签不应产生媒体降级 warning: %q", w)
+		}
+	}
+	if !hasSVG || !hasMath {
+		t.Fatalf("svg/math 降级未产生 warning: %v", warns)
+	}
+}
+
+// buildFigureIndex 返回显式索引（不再依赖包级全局变量），不同目录的索引互不污染且可并发使用。
+func TestFigureIndexExplicitAndConcurrent(t *testing.T) {
+	makeSrc := func(name, fileName string) string {
+		src := t.TempDir()
+		figDir := filepath.Join(src, "message", "figure")
+		if err := os.MkdirAll(figDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(figDir, fileName), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+	srcA := makeSrc("A", "CaseA.png")
+	srcB := makeSrc("B", "CaseB.png")
+	idxA, err := buildFigureIndex(filepath.Join(srcA, "message"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxB, err := buildFigureIndex(filepath.Join(srcB, "message"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := resolveFigureFile(idxA, "figure", "casea.png"); !ok || got != "CaseA.png" {
+		t.Fatalf("srcA 索引污染/解析错误: %q %v", got, ok)
+	}
+	if got, ok := resolveFigureFile(idxB, "figure", "caseb.png"); !ok || got != "CaseB.png" {
+		t.Fatalf("srcB 索引解析错误: %q %v", got, ok)
+	}
+	if _, ok := resolveFigureFile(idxA, "figure", "caseb.png"); ok {
+		t.Fatal("idxA 不应包含 srcB 的图片")
+	}
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				src, fileName, want := srcA, "casea.png", "CaseA.png"
+				if (id+i)%2 == 1 {
+					src, fileName, want = srcB, "caseb.png", "CaseB.png"
+				}
+				idx, err := buildFigureIndex(filepath.Join(src, "message"))
+				if err != nil {
+					t.Errorf("并发 buildFigureIndex: %v", err)
+					return
+				}
+				if got, ok := resolveFigureFile(idx, "figure", fileName); !ok || got != want {
+					t.Errorf("并发 resolveFigureFile: got=%q ok=%v want=%q", got, ok, want)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+// publishStaged：暂存产物缺失时必须在改动旧产物前失败；成功后完整替换旧产物。
+func TestPublishStagedReplacesAndPreservesOnFailure(t *testing.T) {
+	parent := t.TempDir()
+	out := filepath.Join(parent, "out")
+	mustWrite := func(p, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(filepath.Join(out, "figures", "old.png"), "OLD-FIG")
+	mustWrite(filepath.Join(out, "protocol_docs.json.gz"), "OLD-BUNDLE")
+	// 暂存目录缺少 protocol_docs.json.gz：发布必须失败且旧产物不变。
+	badStage := filepath.Join(parent, "bad-stage")
+	mustWrite(filepath.Join(badStage, "figures", "new.png"), "NEW-FIG")
+	if err := publishStaged(badStage, out); err == nil {
+		t.Fatal("暂存产物缺失时应失败")
+	}
+	if data, err := os.ReadFile(filepath.Join(out, "protocol_docs.json.gz")); err != nil || string(data) != "OLD-BUNDLE" {
+		t.Fatalf("失败后旧 bundle 被破坏: %q %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(out, "figures", "old.png")); err != nil || string(data) != "OLD-FIG" {
+		t.Fatalf("失败后旧 figures 被破坏: %q %v", data, err)
+	}
+	// 完整暂存：成功替换旧产物。
+	stage := filepath.Join(parent, "stage")
+	mustWrite(filepath.Join(stage, "figures", "new.png"), "NEW-FIG")
+	mustWrite(filepath.Join(stage, "protocol_docs.json.gz"), "NEW-BUNDLE")
+	if err := publishStaged(stage, out); err != nil {
+		t.Fatalf("publishStaged: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(out, "protocol_docs.json.gz")); string(data) != "NEW-BUNDLE" {
+		t.Fatalf("新 bundle 未发布: %q", data)
+	}
+	if _, err := os.Stat(filepath.Join(out, "figures", "old.png")); !os.IsNotExist(err) {
+		t.Fatalf("旧 figures 未清理: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(out, "figures", "new.png")); err != nil || string(data) != "NEW-FIG" {
+		t.Fatalf("新 figures 未发布: %q %v", data, err)
+	}
+}
+
+// 端到端构建：替换已有旧产物；构建失败时旧产物保持原样。
+func TestBuildReplacesOldArtifactsAndFailurePreservesThem(t *testing.T) {
+	out := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(out, "figures"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "figures", "stale.png"), []byte("STALE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "protocol_docs.json.gz"), []byte("STALE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, err := build(writeTestSrc(t), out)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if report.Docs != 5 || report.Figures != 3 || len(report.Warnings) != 0 {
+		t.Fatalf("构建统计错误: %+v", report)
+	}
+	if _, err := os.Stat(filepath.Join(out, "figures", "stale.png")); !os.IsNotExist(err) {
+		t.Fatal("旧 figures 产物未替换")
+	}
+	// 失败构建（缺少文档）不得破坏已有产物。
+	if err := os.WriteFile(filepath.Join(out, "figures", "sentinel.png"), []byte("SENTINEL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "message"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "navi.xml"), []byte(fixtureNavi), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := build(src, out); err == nil {
+		t.Fatal("缺少文档的构建应失败")
+	}
+	if data, err := os.ReadFile(filepath.Join(out, "figures", "sentinel.png")); err != nil || string(data) != "SENTINEL" {
+		t.Fatalf("失败构建破坏了旧 figures: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "protocol_docs.json.gz")); err != nil {
+		t.Fatalf("失败构建删除了旧 bundle: %v", err)
+	}
+}
+
+// 无配图文档也能完成暂存发布：figures 目录存在但为空。
+func TestBuildWithNoFiguresPublishes(t *testing.T) {
+	src := t.TempDir()
+	msgDir := filepath.Join(src, "message")
+	if err := os.MkdirAll(msgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "navi.xml"), []byte(`<topics><topic txt="纯文本" url="message/plain.html" id="ID_PLAIN"/></topics>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(msgDir, "plain.html"), gb18030Encode(t, `<!DOCTYPE html><html><head><title>纯文本</title></head><body><div class="articleBoxWithoutHead"><h1 class="topicTitle-h1">纯文本</h1><p>没有配图。</p></div></body></html>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	report, err := build(src, out)
+	if err != nil {
+		t.Fatalf("无配图构建失败: %v", err)
+	}
+	if report.Docs != 1 || report.Figures != 0 || len(report.Warnings) != 0 {
+		t.Fatalf("无配图构建统计错误: %+v", report)
+	}
+	info, err := os.Stat(filepath.Join(out, "figures"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("无配图时 figures 目录应存在: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "protocol_docs.json.gz")); err != nil {
+		t.Fatalf("bundle 未发布: %v", err)
+	}
+}
+
+// 只有最内层版权节点被删除，外层行内容器中的正文保留。
+func TestRemoveCopyrightBlocksNestedInlineSpan(t *testing.T) {
+	body := parseTestBody(t, `<html><body><span id="outer">正文 <span id="inner">版权所有 华为技术有限公司</span> 尾注</span></body></html>`)
+	removeCopyrightBlocks(body)
+	out := renderTestNode(t, body)
+	if strings.Contains(out, `id="inner"`) {
+		t.Errorf("最内层版权节点未删除: %s", out)
+	}
+	for _, want := range []string{"正文", "尾注"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("外层正文 %q 被误删: %s", want, out)
+		}
+	}
+}
+
+// 仅含行内内容的 body 即使包含版权文本也不得被整块删除。
+func TestRemoveCopyrightBlocksInlineOnlyBody(t *testing.T) {
+	body := parseTestBody(t, `<html><body>版权所有 华为技术有限公司<span id="trail"> 尾注</span></body></html>`)
+	removeCopyrightBlocks(body)
+	if body.Parent == nil {
+		t.Fatal("仅含行内内容的 body 被整块删除")
+	}
+	out := renderTestNode(t, body)
+	for _, want := range []string{"版权所有", "华为技术有限公司", "尾注"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("body 内容 %q 被误删: %s", want, out)
+		}
+	}
+}
+
+// sectionTitleTab 嵌套在带 class/id 的包装容器内时仍须拆分为章节，
+// 不得把整组 tab 并进 IntroHTML 导致零章节。
+func TestSplitTabbedNestedInClassedWrapper(t *testing.T) {
+	const wrappedHTML = `<!DOCTYPE html><html><head><title>包装</title></head><body>
+<div class="articleBoxWithoutHead"><h1 class="topicTitle-h1">包装</h1>
+<div class="wrapper-box" id="wrap"><p>导语文本</p>
+<div class="sectionTitleTab"><ul><li>章节一</li><li>章节二</li></ul></div>
+<div class="sectionTab"><div class="section"><h4>章节一</h4><p id="wrap1">内容一</p></div></div>
+<div class="sectionTab"><div class="section"><h4>章节二</h4><p id="wrap2">内容二</p></div></div>
+</div></div></body></html>`
+	doc, _, err := convertDoc(docRef{Key: "wrap_test", Title: "包装"}, gb18030Encode(t, wrappedHTML), map[string]string{}, map[string]bool{})
+	if err != nil {
+		t.Fatalf("convertDoc: %v", err)
+	}
+	if len(doc.Sections) != 2 {
+		t.Fatalf("包装容器内 tab 应拆出 2 个章节: %+v", doc.Sections)
+	}
+	if doc.Sections[0].Title != "章节一" || doc.Sections[1].Title != "章节二" {
+		t.Fatalf("章节标题错误: %+v", doc.Sections)
+	}
+	if !strings.Contains(doc.Sections[0].HTML, "内容一") || !strings.Contains(doc.Sections[1].HTML, "内容二") {
+		t.Fatalf("章节内容丢失: %+v", doc.Sections)
+	}
+	if strings.Contains(doc.IntroHTML, "sectionTitleTab") || strings.Contains(doc.IntroHTML, "内容一") {
+		t.Fatalf("tab 组被错误并入 IntroHTML: %s", doc.IntroHTML)
+	}
+	if !strings.Contains(doc.IntroHTML, "导语文本") {
+		t.Fatalf("包装容器内 intro 丢失: %s", doc.IntroHTML)
+	}
+}
+
+// sectionTab 直接持有 h4 标题与内容兄弟时必须作为单个章节提取，
+// 保留直接文本节点，不能按每个元素子节点拆成多个章节。
+func TestSplitTabbedDirectHeadingSectionTab(t *testing.T) {
+	const directHTML = `<!DOCTYPE html><html><head><title>直标题</title></head><body>
+<div class="articleBoxWithoutHead"><h1 class="topicTitle-h1">直标题</h1>
+<div>
+<div class="sectionTitleTab"><ul><li>第一节</li><li>第二节</li></ul></div>
+<div class="sectionTab"><h4>第一节</h4><p id="d1">直接内容一</p>直接文本一</div>
+<div class="sectionTab"><h4>第二节</h4><p id="d2">直接内容二</p>直接文本二</div>
+</div></div></body></html>`
+	doc, _, err := convertDoc(docRef{Key: "direct_test", Title: "直标题"}, gb18030Encode(t, directHTML), map[string]string{}, map[string]bool{})
+	if err != nil {
+		t.Fatalf("convertDoc: %v", err)
+	}
+	if len(doc.Sections) != 2 {
+		t.Fatalf("直接标题 sectionTab 应生成 2 个章节，实际 %d: %+v", len(doc.Sections), doc.Sections)
+	}
+	if doc.Sections[0].Title != "第一节" || doc.Sections[1].Title != "第二节" {
+		t.Fatalf("章节标题错误: %+v", doc.Sections)
+	}
+	for _, want := range []string{"直接内容一", "直接文本一"} {
+		if !strings.Contains(doc.Sections[0].HTML, want) {
+			t.Errorf("第一节内容丢失 %q: %s", want, doc.Sections[0].HTML)
+		}
+	}
+	if !strings.Contains(doc.Sections[1].HTML, "直接内容二") || !strings.Contains(doc.Sections[1].HTML, "直接文本二") {
+		t.Errorf("第二节内容丢失: %s", doc.Sections[1].HTML)
+	}
+}
+
+// 回滚失败时必须保留备份目录，并在错误中给出备份位置与回滚原因，避免旧产物丢失。
+func TestPublishStagedKeepsBackupWhenRollbackFails(t *testing.T) {
+	parent := t.TempDir()
+	out := filepath.Join(parent, "out")
+	mustWrite := func(p, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(filepath.Join(out, "figures", "old.png"), "OLD-FIG")
+	mustWrite(filepath.Join(out, "protocol_docs.json.gz"), "OLD-BUNDLE")
+	stage := filepath.Join(parent, "stage")
+	mustWrite(filepath.Join(stage, "figures", "new.png"), "NEW-FIG")
+	mustWrite(filepath.Join(stage, "protocol_docs.json.gz"), "NEW-BUNDLE")
+
+	// 调用顺序：1/2 备份旧产物，3 发布 figures，4 发布 bundle（注入失败），
+	// 5 恢复 bundle，6 恢复 figures（注入失败）→ 回滚失败，必须保留备份目录。
+	call := 0
+	rename := func(oldpath, newpath string) error {
+		call++
+		switch call {
+		case 4:
+			return fmt.Errorf("注入发布失败")
+		case 6:
+			return fmt.Errorf("注入恢复失败")
+		}
+		return os.Rename(oldpath, newpath)
+	}
+	err := publishStagedWithRename(stage, out, rename)
+	if err == nil {
+		t.Fatal("发布失败必须返回错误")
+	}
+	if !strings.Contains(err.Error(), "注入发布失败") || !strings.Contains(err.Error(), "注入恢复失败") {
+		t.Fatalf("错误未包含发布/回滚失败原因: %v", err)
+	}
+	matches, globErr := filepath.Glob(filepath.Join(parent, ".packet-docs-backup-*"))
+	if globErr != nil {
+		t.Fatal(globErr)
+	}
+	if len(matches) != 1 {
+		t.Fatalf("回滚失败时必须保留备份目录，实际: %v", matches)
+	}
+	if !strings.Contains(err.Error(), matches[0]) {
+		t.Fatalf("错误应包含保留的备份目录路径 %q: %v", matches[0], err)
+	}
+	if data, rerr := os.ReadFile(filepath.Join(matches[0], "figures", "old.png")); rerr != nil || string(data) != "OLD-FIG" {
+		t.Fatalf("备份目录未保留旧 figures: %q %v", data, rerr)
+	}
+}
+
+// 锚点映射跳过空白 id，并原样保留带前后空白的 id/name 作为键，与渲染 HTML 精确一致。
+func TestCollectRenderedAnchorsWhitespaceID(t *testing.T) {
+	anchors := map[string]string{}
+	rendered := `<p id="  spaced-id  ">a</p><a name="  spaced-name  ">b</a><p id="   ">c</p><a name=" "></a><p id="exact">d</p>`
+	collectRenderedAnchorsIn(rendered, "sec-1", anchors)
+	if got, ok := anchors["  spaced-id  "]; !ok || got != "sec-1" {
+		t.Errorf("带空白的 id 应以原样键收录，实际 %q (%v)", got, ok)
+	}
+	if _, ok := anchors["spaced-id"]; ok {
+		t.Error("不应收录 trim 后的 id 键")
+	}
+	if got, ok := anchors["  spaced-name  "]; !ok || got != "sec-1" {
+		t.Errorf("带空白的 name 应以原样键收录，实际 %q (%v)", got, ok)
+	}
+	if got, ok := anchors["exact"]; !ok || got != "sec-1" {
+		t.Errorf("普通 id 收录错误: %q (%v)", got, ok)
+	}
+	if len(anchors) != 3 {
+		t.Errorf("空白 id/name 不应收录，期望 3 个锚点，实际 %d: %v", len(anchors), anchors)
 	}
 }

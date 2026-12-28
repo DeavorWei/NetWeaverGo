@@ -53,7 +53,15 @@ const BGP_ERROR_CODES: Record<number, { name: string; subcodes: Record<number, s
     },
   },
   4: { name: 'Hold Timer Expired', subcodes: { 0: 'Unspecified' } },
-  5: { name: 'Finite State Machine Error', subcodes: { 0: 'Unspecified' } },
+  5: {
+    name: 'Finite State Machine Error',
+    subcodes: {
+      0: 'Unspecified',
+      1: 'Unexpected Message in OpenSent State',
+      2: 'Unexpected Message in OpenConfirm State',
+      3: 'Unexpected Message in Established State',
+    },
+  },
   6: {
     name: 'Cease',
     subcodes: {
@@ -65,6 +73,7 @@ const BGP_ERROR_CODES: Record<number, { name: string; subcodes: Record<number, s
       6: 'Other Configuration Change',
       7: 'Connection Collision Resolution',
       8: 'Out of Resources',
+      9: 'BFD Down',
     },
   },
 };
@@ -128,10 +137,12 @@ const PMSI_TUNNEL_TYPES: Record<number, string> = {
   5: 'BIDIR-PIM Tree (5)',
   6: 'Ingress Replication (6)',
   7: 'mLDP MP2MP LSP (7)',
-  8: 'mLDP In-band Signaling / Reserved (8)',
+  8: 'Transport Tunnel (8)',
   9: 'Reserved (9)',
-  10: 'BIER (10)',
-  11: 'Reserved (11)',
+  10: 'Assisted Replication (10)',
+  11: 'BIER (11)',
+  12: 'SR P2MP LSP (12)',
+  13: 'SR P2MP Policy (13)',
 };
 
 /** MCAST-VPN NLRI Route Types (RFC 6514 section 4.6, Huawei NG MVPN). */
@@ -218,9 +229,9 @@ function detectAsSize(val: Uint8Array): number {
 }
 
 /** Format AS_PATH / AS4_PATH with per-segment decode. */
-function formatAsPath(val: Uint8Array, list: ParsedField[], offset: number): string {
+function formatAsPath(val: Uint8Array, list: ParsedField[], offset: number, forcedAsSize?: number): string {
   if (val.length === 0) return 'Empty AS_PATH';
-  const asSize = detectAsSize(val);
+  const asSize = forcedAsSize ?? detectAsSize(val);
   const parts: string[] = [];
   let cur = 0;
   while (cur < val.length) {
@@ -269,21 +280,38 @@ function formatExtendedCommunities(val: Uint8Array, absBase: number, list: Parse
         display = `Sequence Number: ${u32At(v, 2)}`;
       } else if (lo === 0x01) {
         name = 'ESI Label';
-        const raw = ((v2 << 16) | (v3 << 8) | v4) >>> 0;
-        display = `ESI Label: ${raw >>> 4}, Flags: ${toHex((v0 << 8) | v1, 4)}`;
+        // RFC 7432 section 7.5: Flags (1B) + Reserved (1B) + Reserved (1B)
+        // + ESI Label (3B). The MPLS-style 20-bit label occupies value[3..5]
+        // (value[2] is Reserved, not part of the label).
+        const raw = ((v3 << 16) | (v4 << 8) | v5) >>> 0;
+        display = `ESI Label: ${raw >>> 4}, Flags: ${toHex(v0, 2)}, Reserved: ${toHex((v1 << 8) | v2, 4)}`;
       } else if (lo === 0x02) {
         name = 'ES-Import Route Target';
         display = bytesToMac(v.subarray(0, 6));
       } else if (lo === 0x03) {
         name = 'Routers MAC';
         display = bytesToMac(v.subarray(0, 6));
+      } else if (lo === 0x04) {
+        // RFC 8214 section 3.1: Control Flags (2B) + L2 MTU (2B) + Reserved (2B).
+        name = 'EVPN Layer 2 Attributes';
+        const controlFlags = (v0 << 8) | v1;
+        const l2Mtu = (v2 << 8) | v3;
+        const reserved = (v4 << 8) | v5;
+        const bits: string[] = [];
+        if ((controlFlags & 0x0001) !== 0) bits.push('B');
+        if ((controlFlags & 0x0002) !== 0) bits.push('P');
+        if ((controlFlags & 0x0004) !== 0) bits.push('C');
+        display = `Control Flags: ${toHex(controlFlags, 4)}${bits.length > 0 ? ` (${bits.join(', ')})` : ''}, L2 MTU: ${l2Mtu}, Reserved: ${toHex(reserved, 4)}`;
       }
     } else if (lo === 0x0b) {
       name = 'Color';
       display = `CO: ${(v0 & 0xc0) >>> 6}, Color: ${u32At(v, 2)}`;
     } else if (lo === 0x0c) {
       name = 'Encapsulation';
-      display = `Encap Type: ${ENCAP_NAMES[v0] ?? v0}`;
+      // RFC 9012 section 4.1: the last two octets of the value encode the
+      // Tunnel Type (value[4..5]); the preceding four octets are Reserved.
+      const tunnelType = (v4 << 8) | v5;
+      display = `Encap Type: ${ENCAP_NAMES[tunnelType] ?? tunnelType}`;
     }
     parts.push(`${name}: ${display}`);
     addField(list, name, display, `${name}: ${display}`, off, 6);
@@ -301,22 +329,91 @@ function formatPmsiTunnel(sub: PacketReader, list: ParsedField[]): string {
   const lblRaw = sub.readUint24();
   const label = lblRaw >>> 4;
   const tunIdOff = sub.absoluteOffset;
-  const tunId = sub.readBytes(sub.remaining);
   const tName = PMSI_TUNNEL_TYPES[tType] ?? `Tunnel Type ${tType}`;
-    addField(list, 'PMSI Flags', flags, `${toHex(flags, 2)} (Bit 0 - Leaf Info required: ${flags >>> 7})`, flagsOff, 1);
+  // RFC 6514 section 5: bit 0 (LSB) is the Leaf Information Required (L) bit.
+  const leafRequired = (flags & 0x01) !== 0 ? 1 : 0;
+  addField(list, 'PMSI Flags', flags, `${toHex(flags, 2)} (Bit 0 - Leaf Info required: ${leafRequired})`, flagsOff, 1);
   addField(list, 'Tunnel Type', tType, tName, flagsOff + 1, 1);
   addField(list, 'MPLS Label', label, `${label} (raw 24-bit: ${lblRaw})`, lblOff, 3);
-  if (tunId.length > 0) addField(list, 'Tunnel Identifier', bytesToHex(tunId), bytesToHex(tunId), tunIdOff, tunId.length);
-  return `${tName}, Label: ${label}`;
+  let summary = '';
+  const tunIdLen = sub.remaining;
+  if (tunIdLen > 0) {
+    const raw = sub.readBytes(tunIdLen);
+    addField(list, 'Tunnel Identifier', bytesToHex(raw), bytesToHex(raw), tunIdOff, raw.length);
+    const readU16 = (o: number): number => ((raw[o] ?? 0) << 8) | (raw[o + 1] ?? 0);
+    if (tType === 1 && raw.length >= 12) {
+      // RSVP-TE P2MP LSP: <Extended Tunnel ID (4), Reserved (2), Tunnel ID (2), P2MP ID (4)>.
+      const extId = bytesToIPv4(raw.subarray(0, 4));
+      const reserved = readU16(4);
+      const tunnelId = readU16(6);
+      const p2mpId = u32At(raw, 8);
+      addField(list, 'Extended Tunnel ID', extId, extId, tunIdOff, 4);
+      addField(list, 'Reserved', reserved, toHex(reserved, 4), tunIdOff + 4, 2);
+      addField(list, 'Tunnel ID', tunnelId, `${tunnelId} (${toHex(tunnelId, 4)})`, tunIdOff + 6, 2);
+      addField(list, 'P2MP ID', p2mpId, `0x${toHex(p2mpId, 8)}`, tunIdOff + 8, 4);
+      summary = `Ext ID: ${extId}, Tunnel ID: ${tunnelId}, P2MP ID: ${p2mpId}`;
+    } else if ((tType === 2 || tType === 7) && raw.length >= 2) {
+      // mLDP FEC Element (RFC 6388): FEC Type (1) + AF (1) + Root Node Address + Opaque Length (2) + Opaque.
+      const fecType = raw[0] ?? 0;
+      const af = raw[1] ?? 0;
+      const addrLen = af === 2 ? 16 : af === 1 ? 4 : 0;
+      let cur = 2;
+      let root = '';
+      if (addrLen > 0 && raw.length >= cur + addrLen) {
+        const addrBytes = raw.subarray(cur, cur + addrLen);
+        root = af === 2 ? bytesToIPv6(addrBytes) : bytesToIPv4(addrBytes);
+        addField(list, 'Root Node Address', root, root, tunIdOff + cur, addrLen);
+        cur += addrLen;
+      }
+      let opaqueLen = 0;
+      if (raw.length >= cur + 2) {
+        opaqueLen = readU16(cur);
+        addField(list, 'Opaque Length', opaqueLen, `${opaqueLen} bytes`, tunIdOff + cur, 2);
+        cur += 2;
+        if (raw.length > cur) {
+          const opaque = raw.subarray(cur);
+          addField(list, 'Opaque Value', bytesToHex(opaque), bytesToHex(opaque), tunIdOff + cur, opaque.length);
+        }
+      }
+      summary = `FEC Type: ${fecType}, Root: ${root || '(none)'}${opaqueLen > 0 ? `, Opaque Length: ${opaqueLen}` : ''}`;
+    } else if (tType === 6) {
+      // Ingress Replication: unicast tunnel endpoint IP address.
+      if (raw.length >= 16) {
+        const ip = bytesToIPv6(raw.subarray(0, 16));
+        addField(list, 'Tunnel Endpoint IP', ip, ip, tunIdOff, 16);
+        summary = `Endpoint IP: ${ip}`;
+      } else if (raw.length >= 4) {
+        const ip = bytesToIPv4(raw.subarray(0, 4));
+        addField(list, 'Tunnel Endpoint IP', ip, ip, tunIdOff, 4);
+        summary = `Endpoint IP: ${ip}`;
+      }
+    } else if ((tType === 3 || tType === 4 || tType === 5) && raw.length >= 8) {
+      // PIM tree: <Sender Address, P-Multicast Group>.
+      const sender = bytesToIPv4(raw.subarray(0, 4));
+      const group = bytesToIPv4(raw.subarray(4, 8));
+      addField(list, 'Sender Address', sender, sender, tunIdOff, 4);
+      addField(list, 'P-Multicast Group', group, group, tunIdOff + 4, 4);
+      summary = `Sender: ${sender}, Group: ${group}`;
+    }
+  }
+  return `${tName}, Label: ${label}${summary ? `, ${summary}` : ''}`;
+}
+
+/** Result of decoding the BGP-PREFIX-SID attribute (RFC 8669 / RFC 9252). */
+interface PrefixSidDecodeResult {
+  srv6: boolean;
+  /** SRv6 service TLV types seen (Legacy 4, L3 Service 5, L2 Service 6). */
+  serviceTlvTypes: number[];
 }
 
 /**
- * Decode BGP-PREFIX-SID (40, RFC 8669) including SRv6 L3/L2 Service TLVs
- * (RFC 9252) with SRv6 SID Information Sub-TLV and SRv6 SID Structure
- * Sub-Sub-TLV. Returns true when an SRv6 Service TLV was present.
+ * Decode BGP-PREFIX-SID (40, RFC 8669) including the legacy SRv6-VPN SID TLV
+ * (4) and the SRv6 L3/L2 Service TLVs (5/6, RFC 9252) with SRv6 SID
+ * Information Sub-TLV and SRv6 SID Structure Sub-Sub-TLV.
  */
-function parseBgpPrefixSid(sub: PacketReader, list: ParsedField[]): boolean {
+function parseBgpPrefixSid(sub: PacketReader, list: ParsedField[]): PrefixSidDecodeResult {
   let srv6 = false;
+  const serviceTlvTypes: number[] = [];
   while (sub.remaining >= 3) {
     const tlvStart = sub.absoluteOffset;
     const tlvType = sub.readUint8();
@@ -325,41 +422,74 @@ function parseBgpPrefixSid(sub: PacketReader, list: ParsedField[]): boolean {
     let display = bytesToHex(vSub.readBytes(vSub.remaining));
     vSub.seek(0);
     const children: ParsedField[] = [];
-    if (tlvType === 1 && vSub.remaining >= 4) {
-      const off = vSub.absoluteOffset;
+    if (tlvType === 1 && vSub.remaining >= 7) {
+      // RFC 8669 section 3.1: Reserved (1B) + Flags (2B) + Label Index (4B).
+      const rsvOff = vSub.absoluteOffset;
+      const reserved = vSub.readUint8();
+      addField(children, 'Reserved', reserved, toHex(reserved, 2), rsvOff, 1);
+      const flagsOff = vSub.absoluteOffset;
+      const flags = vSub.readUint16();
+      addField(children, 'Flags', flags, toHex(flags, 4), flagsOff, 2);
+      const idxOff = vSub.absoluteOffset;
       const index = vSub.readUint32();
-      addField(children, 'Label Index', index, `${index} (${toHex(index, 8)})`, off, 4);
-      display = `Label-Index: ${index}`;
+      addField(children, 'Label Index', index, `${index} (${toHex(index, 8)})`, idxOff, 4);
+      display = `Label-Index: ${index}${flags !== 0 ? `, Flags: ${toHex(flags, 4)}` : ''}`;
     } else if (tlvType === 3 && vSub.remaining >= 2) {
-      const off = vSub.absoluteOffset;
-      const flags = vSub.readUint8();
-      vSub.readUint8(); // reserved
-      addField(children, 'Flags', flags, `${toHex(flags, 2)}`, off, 1);
+      // Originator SRGB: Flags (2B) + zero or more 6-byte {Base (3B), Range (3B)} descriptors.
+      const flagsOff = vSub.absoluteOffset;
+      const flags = vSub.readUint16();
+      addField(children, 'Flags', flags, toHex(flags, 4), flagsOff, 2);
       const bases: string[] = [];
-      while (vSub.remaining >= 8) {
+      while (vSub.remaining >= 6) {
         const dOff = vSub.absoluteOffset;
-        const dLen = vSub.readUint16();
         const base = vSub.readUint24();
         const range = vSub.readUint24();
         bases.push(`Base: ${base}, Range: ${range}`);
-        // The parser consumes a fixed 8-byte descriptor; never report the
-        // unvalidated 2-byte declared length as the field extent.
-        addField(children, 'SRGB Descriptor', `Base ${base}, Range ${range}`, `Length: ${dLen}, Base: ${base}, Range: ${range}`, dOff, vSub.absoluteOffset - dOff);
+        addField(children, 'SRGB Descriptor', `Base ${base}, Range ${range}`, `Base: ${base}, Range: ${range}`, dOff, 6);
       }
       display = `Originator SRGB: ${bases.join('; ') || '(empty)'}`;
+    } else if (tlvType === 4 && vSub.remaining >= 19) {
+      // Legacy early-draft SRv6-VPN SID TLV (Huawei message_5):
+      // SID (16B) + Flags (1B) + Endpoint Behavior (2B). A 20-octet value
+      // (one leading Reserved octet) is also accepted defensively.
+      srv6 = true;
+      serviceTlvTypes.push(4);
+      if (vSub.remaining === 20) {
+        const rsvOff = vSub.absoluteOffset;
+        const reserved = vSub.readUint8();
+        addField(children, 'RESERVED', reserved, toHex(reserved, 2), rsvOff, 1);
+      }
+      const sidOff = vSub.absoluteOffset;
+      const sid = bytesToIPv6(vSub.readBytes(16));
+      addField(children, 'SRv6 SID', sid, sid, sidOff, 16);
+      const flagOff = vSub.absoluteOffset;
+      const flags = vSub.readUint8();
+      addField(children, 'Flags', flags, toHex(flags, 2), flagOff, 1);
+      const behOff = vSub.absoluteOffset;
+      const behavior = vSub.readUint16();
+      addField(children, 'Endpoint Behavior', behavior, toHex(behavior, 4), behOff, 2);
+      display = `SRv6-VPN SID TLV (legacy): SID: ${sid}, Flags: ${toHex(flags, 2)}, Endpoint Behavior: ${toHex(behavior, 4)}`;
     } else if (tlvType === 5 || tlvType === 6 || tlvType === 1088 || tlvType === 1089) {
       srv6 = true;
+      const normalizedType = tlvType === 1088 ? 5 : tlvType === 1089 ? 6 : tlvType;
+      if (normalizedType === 4 || normalizedType === 5 || normalizedType === 6) serviceTlvTypes.push(normalizedType);
       display = parseSrv6ServiceTlv(vSub, children, tlvType === 5 || tlvType === 1088 ? 'SRv6 L3 Service' : 'SRv6 L2 Service');
     } else {
       vSub.readBytes(vSub.remaining);
     }
     addField(list, `TLV ${tlvType}`, display, display, tlvStart, 3 + vSub.length, children);
   }
-  return srv6;
+  return { srv6, serviceTlvTypes };
 }
 
-/** SRv6 Service TLV (RFC 9252 section 9): SID Information Sub-TLV (1) + SID Structure Sub-Sub-TLV (1). */
+/** SRv6 Service TLV (RFC 9252 section 2): RESERVED (1B) + SID Information Sub-TLV (1) + SID Structure Sub-Sub-TLV (1). */
 function parseSrv6ServiceTlv(sub: PacketReader, list: ParsedField[], tlvName: string): string {
+  // RFC 9252 section 2: the first octet of the TLV Value is RESERVED.
+  if (sub.remaining >= 1) {
+    const rsvOff = sub.absoluteOffset;
+    const reserved = sub.readUint8();
+    addField(list, 'RESERVED', reserved, toHex(reserved, 2), rsvOff, 1);
+  }
   const sids: string[] = [];
   while (sub.remaining >= 3) {
     const stStart = sub.absoluteOffset;
@@ -369,19 +499,24 @@ function parseSrv6ServiceTlv(sub: PacketReader, list: ParsedField[], tlvName: st
     const children: ParsedField[] = [];
     let display = bytesToHex(vSub.readBytes(vSub.remaining));
     vSub.seek(0);
-    if (stType === 1 && vSub.remaining >= 19) {
-      // SRv6 SID Information Sub-TLV: SID (16B) + Flags (1B) + Endpoint Behavior (2B).
+    if (stType === 1 && vSub.remaining >= 21) {
+      // RFC 9252 section 3.1: RESERVED1 (1B) + SRv6 SID (16B) + Flags (1B)
+      // + Endpoint Behavior (2B) + RESERVED2 (1B) + Sub-Sub-TLVs.
+      const r1Off = vSub.absoluteOffset;
+      const reserved1 = vSub.readUint8();
+      addField(children, 'RESERVED1', reserved1, toHex(reserved1, 2), r1Off, 1);
       const sidOff = vSub.absoluteOffset;
       const sid = bytesToIPv6(vSub.readBytes(16));
       addField(children, 'SRv6 SID', sid, sid, sidOff, 16);
       const flagOff = vSub.absoluteOffset;
       const flags = vSub.readUint8();
-      addField(children, 'Flags', flags, `${toHex(flags, 2)}`, flagOff, 1);
+      addField(children, 'Flags', flags, toHex(flags, 2), flagOff, 1);
       const behOff = vSub.absoluteOffset;
       const behavior = vSub.readUint16();
-      addField(children, 'Endpoint Behavior', behavior, `${toHex(behavior, 4)}`, behOff, 2);
-      // Optional 2 reserved octets, then Sub-Sub-TLVs.
-      if (vSub.remaining >= 2 && vSub.peekUint8(0) === 0 && vSub.peekUint8(1) === 0) vSub.skip(2);
+      addField(children, 'Endpoint Behavior', behavior, toHex(behavior, 4), behOff, 2);
+      const r2Off = vSub.absoluteOffset;
+      const reserved2 = vSub.readUint8();
+      addField(children, 'RESERVED2', reserved2, toHex(reserved2, 2), r2Off, 1);
       let structureDisplay = '';
       while (vSub.remaining >= 3) {
         const sstStart = vSub.absoluteOffset;
@@ -389,7 +524,9 @@ function parseSrv6ServiceTlv(sub: PacketReader, list: ParsedField[], tlvName: st
         const sstLen = vSub.readUint16();
         const sSub = vSub.createSubReader(sstLen);
         if (sstType === 1 && sSub.remaining >= 6) {
-          // SRv6 SID Structure Sub-Sub-TLV (RFC 9252 section 9.1).
+          // SRv6 SID Structure Sub-Sub-TLV (RFC 9252 section 3.2.1):
+          // BL / NL / FL / AL / Transposition Len / Transposition Offset.
+          const base = sSub.absoluteOffset;
           const block = sSub.readUint8();
           const node = sSub.readUint8();
           const func = sSub.readUint8();
@@ -397,14 +534,14 @@ function parseSrv6ServiceTlv(sub: PacketReader, list: ParsedField[], tlvName: st
           const transLen = sSub.readUint8();
           const transOff = sSub.readUint8();
           structureDisplay = `Block: ${block}, Node: ${node}, Function: ${func}, Argument: ${arg}, Transposition: ${transLen}/${transOff}`;
-          addField(
-            children,
-            'SRv6 SID Structure',
-            structureDisplay,
-            structureDisplay,
-            sstStart,
-            3 + sSub.length,
-          );
+          const structureChildren: ParsedField[] = [];
+          addField(structureChildren, 'Block Length (BL)', block, `${block}`, base, 1);
+          addField(structureChildren, 'Node Length (NL)', node, `${node}`, base + 1, 1);
+          addField(structureChildren, 'Function Length (FL)', func, `${func}`, base + 2, 1);
+          addField(structureChildren, 'Argument Length (AL)', arg, `${arg}`, base + 3, 1);
+          addField(structureChildren, 'Transposition Length', transLen, `${transLen}`, base + 4, 1);
+          addField(structureChildren, 'Transposition Offset', transOff, `${transOff}`, base + 5, 1);
+          addField(children, 'SRv6 SID Structure', structureDisplay, structureDisplay, sstStart, 3 + sSub.length, structureChildren);
         } else {
           const raw = sSub.readBytes(sSub.remaining);
           addField(children, `Sub-Sub-TLV ${sstType}`, bytesToHex(raw), bytesToHex(raw), sstStart, 3 + sSub.length);
@@ -420,8 +557,25 @@ function parseSrv6ServiceTlv(sub: PacketReader, list: ParsedField[], tlvName: st
   return `${tlvName} TLV: ${sids.join('; ') || '(empty)'}`;
 }
 
+/** True when bytes parse completely as a sequence of BGP capability TLVs. */
+function capabilitiesConsumeExactly(bytes: Uint8Array, lengthSize: 1 | 2): boolean {
+  if (bytes.length === 0) return false;
+  let pos = 0;
+  let count = 0;
+  while (pos < bytes.length) {
+    if (pos + 1 + lengthSize > bytes.length) return false;
+    const hi = bytes[pos + 1] ?? 0;
+    const len = lengthSize === 1 ? hi : ((hi << 8) | (bytes[pos + 2] ?? 0));
+    const next = pos + 1 + lengthSize + len;
+    if (next > bytes.length) return false;
+    pos = next;
+    if (++count > 256) return false;
+  }
+  return pos === bytes.length;
+}
+
 /** Decode a BGP capability value (OPEN parameter type 2 / CAPABILITY message). */
-function formatCapability(code: number, sub: PacketReader, capStart: number, list: ParsedField[]): string {
+function formatCapability(code: number, sub: PacketReader, capStart: number, list: ParsedField[], headerLen = 2): string {
   const val = sub.readBytes(sub.remaining);
   let display = bytesToHex(val);
   let name = `Capability Code ${code}`;
@@ -438,6 +592,18 @@ function formatCapability(code: number, sub: PacketReader, capStart: number, lis
   } else if (code === 2) {
     name = 'Route Refresh (2)';
     display = 'Supported';
+  } else if (code === 5) {
+    // RFC 8950: Extended Next Hop Encoding, repeated 6-byte
+    // <NLRI AFI (2B), NLRI SAFI (2B), Nexthop AFI (2B)> tuples.
+    name = 'Extended Next Hop Encoding (5)';
+    const items: string[] = [];
+    for (let i = 0; i + 6 <= val.length; i += 6) {
+      const nlriAfi = ((val[i] ?? 0) << 8) | (val[i + 1] ?? 0);
+      const nlriSafi = ((val[i + 2] ?? 0) << 8) | (val[i + 3] ?? 0);
+      const nhAfi = ((val[i + 4] ?? 0) << 8) | (val[i + 5] ?? 0);
+      items.push(`NLRI AFI: ${AFI_NAMES[nlriAfi] ?? nlriAfi}, NLRI SAFI: ${nlriSafi}, Nexthop AFI: ${AFI_NAMES[nhAfi] ?? nhAfi}`);
+    }
+    display = items.join('; ') || '(empty)';
   } else if (code === 64 && val.length >= 2) {
     // RFC 4724 §3: 2B Restart Flags/Time + repeated [AFI (2B) + SAFI (1B) + Flags (1B)].
     name = 'Graceful Restart (64)';
@@ -469,7 +635,7 @@ function formatCapability(code: number, sub: PacketReader, capStart: number, lis
     name = 'Enhanced Route Refresh (70)';
     display = 'Supported';
   }
-  addField(list, name, display, `${name}: ${display}`, capStart, 2 + val.length);
+  addField(list, name, display, `${name}: ${display}`, capStart, headerLen + val.length);
   return display;
 }
 
@@ -481,9 +647,18 @@ function formatMpNextHop(bytes: Uint8Array, safi: number): string {
     return `RD ${bytesToHex(bytes.subarray(0, 8))} / ${bytesToIPv4(bytes.subarray(8, 12))}`;
   }
   if (bytes.length === 24) {
-    return `${bytesToIPv6(bytes.subarray(0, 16))} (Global), ${bytesToIPv6(bytes.subarray(16, 24))} (Link-Local)`;
+    // RFC 4364 / RFC 4659: for SAFI 128, 24 bytes = RD (8B) + IPv6 (16B).
+    if (safi === 128) {
+      return `RD ${bytesToHex(bytes.subarray(0, 8))} / ${bytesToIPv6(bytes.subarray(8, 24))}`;
+    }
+    return `${bytesToHex(bytes)}${safi === 4 ? ' (RD-qualified)' : ''}`;
   }
-  if (bytes.length === 48) {
+  if (bytes.length === 32) {
+    // RFC 2545: IPv6 global + link-local next hop.
+    return `${bytesToIPv6(bytes.subarray(0, 16))} (Global), ${bytesToIPv6(bytes.subarray(16, 32))} (Link-Local)`;
+  }
+  if (bytes.length === 40 && safi === 128) {
+    // RFC 4659: RD (8B) + IPv6 global (16B) + IPv6 link-local (16B).
     return `RD ${bytesToHex(bytes.subarray(0, 8))} / ${bytesToIPv6(bytes.subarray(8, 24))} (Global), ${bytesToIPv6(bytes.subarray(24, 40))} (Link-Local)`;
   }
   return `${bytesToHex(bytes)}${safi === 128 || safi === 4 ? ' (RD-qualified)' : ''}`;
@@ -530,17 +705,25 @@ function parseMcastVpnNlri(sub: PacketReader, afi: number): ParsedField | null {
       readFixed('Sender PE IP');
       break;
     case 4:
-      parseLeafAdRouteKey(rSub, children);
+      parseLeafAdRouteKey(rSub, children, afi);
       break;
     case 5:
+      // Source Active A-D route (RFC 6514 section 4.5):
+      // RD + Multicast Source + Multicast Group.
+      readLenPrefixedAddr(rSub, children, 'Multicast Source');
       readLenPrefixedAddr(rSub, children, 'Multicast Group');
-      readLenPrefixedAddr(rSub, children, 'Originating Router IP');
       break;
     case 6:
     case 7:
-      readLenPrefixedAddr(rSub, children, 'Multicast Group');
+      // Shared Tree Join / Source Tree Join route (RFC 6514 section 4.6):
+      // RD + Source AS (4B) + Multicast Source + Multicast Group.
+      if (rSub.remaining >= 4) {
+        const off = rSub.absoluteOffset;
+        const as = rSub.readUint32();
+        addField(children, 'Source AS', as, `AS ${as}`, off, 4);
+      }
       readLenPrefixedAddr(rSub, children, 'Multicast Source');
-      readLenPrefixedAddr(rSub, children, 'Originating Router IP');
+      readLenPrefixedAddr(rSub, children, 'Multicast Group');
       break;
     default:
       {
@@ -585,23 +768,73 @@ function readLenPrefixedAddr(sub: PacketReader, list: ParsedField[], name: strin
   addField(list, name, addr, `${addr}/${bitLen}`, off, 1 + bytes.length);
 }
 
-/** Leaf A-D route: Route Key (variable) + Originating Router (bit-length prefixed). */
-function parseLeafAdRouteKey(sub: PacketReader, list: ParsedField[]): void {
-  const restLen = sub.remaining;
-  if (restLen <= 0) return;
-  const peek = sub.peekBytes(restLen);
-  let keyLen = restLen;
-  for (let i = 0; i + 5 <= restLen; i++) {
-    const l = peek[i];
-    if ((l === 32 && restLen - i - 1 === 4) || (l === 128 && restLen - i - 1 === 16)) {
-      keyLen = i;
-      break;
+/** Decode optional RD + S-PMSI/I-PMSI subfields inside a Leaf A-D Route Key. */
+function decodeLeafRouteKeyChildren(keyBytes: Uint8Array, keyOff: number, afi: number): ParsedField[] | undefined {
+  if (keyBytes.length < 8) return undefined;
+  const rd = formatRouteDistinguisherBytes(keyBytes.subarray(0, 8));
+  // S-PMSI A-D Route Key: RD + length-prefixed Multicast Source + Multicast Group.
+  const trySPmsi = (): ParsedField[] | null => {
+    const fields: ParsedField[] = [];
+    let pos = 8;
+    for (const name of ['Multicast Source', 'Multicast Group'] as const) {
+      if (pos + 1 > keyBytes.length) return null;
+      const bitLen = keyBytes[pos] ?? 0;
+      const byteLen = Math.ceil(bitLen / 8);
+      if (bitLen > 128 || byteLen > (bitLen <= 32 ? 4 : 16)) return null;
+      if (pos + 1 + byteLen > keyBytes.length) return null;
+      if (byteLen === 0) {
+        fields.push({ name: `${name} Length`, value: 0, displayValue: '0 bits (wildcard)', offset: keyOff + pos, length: 1 });
+      } else {
+        const b = keyBytes.subarray(pos + 1, pos + 1 + byteLen);
+        const padded = new Uint8Array(bitLen <= 32 ? 4 : 16);
+        padded.set(b.subarray(0, padded.length));
+        const addr = bitLen <= 32 ? bytesToIPv4(padded) : bytesToIPv6(padded);
+        fields.push({ name, value: addr, displayValue: `${addr}/${bitLen}`, offset: keyOff + pos, length: 1 + byteLen });
+      }
+      pos += 1 + byteLen;
     }
+    if (pos !== keyBytes.length) return null;
+    return fields;
+  };
+  const spmsi = trySPmsi();
+  if (spmsi !== null) {
+    return [
+      { name: 'Route Distinguisher (RD)', value: rd, displayValue: rd, offset: keyOff, length: 8 },
+      ...spmsi,
+    ];
   }
+  // I-PMSI A-D Route Key: RD + fixed Originating Router IP (4B IPv4 / 16B IPv6).
+  const addrLen = afi === 2 ? 16 : 4;
+  if (keyBytes.length - 8 === addrLen) {
+    const ab = keyBytes.subarray(8);
+    const addr = afi === 2 ? bytesToIPv6(ab) : bytesToIPv4(ab);
+    return [
+      { name: 'Route Distinguisher (RD)', value: rd, displayValue: rd, offset: keyOff, length: 8 },
+      { name: 'Originating Router', value: addr, displayValue: addr, offset: keyOff + 8, length: addrLen },
+    ];
+  }
+  return undefined;
+}
+
+/** Leaf A-D route: Route Key (variable) + fixed Originating Router IP (RFC 6514 §4.4). */
+function parseLeafAdRouteKey(sub: PacketReader, list: ParsedField[], afi: number): void {
+  const addrLen = afi === 2 ? 16 : 4;
+  if (sub.remaining <= 0) return;
+  if (sub.remaining < addrLen) {
+    const rawOff = sub.absoluteOffset;
+    const raw = sub.readBytes(sub.remaining);
+    addField(list, 'Route Key (S-PMSI A-D NLRI)', bytesToHex(raw), bytesToHex(raw), rawOff, raw.length);
+    return;
+  }
+  const keyLen = sub.remaining - addrLen;
   const keyOff = sub.absoluteOffset;
-  const key = sub.readBytes(keyLen);
-  addField(list, 'Route Key (S-PMSI A-D NLRI)', bytesToHex(key), bytesToHex(key), keyOff, key.length);
-  readLenPrefixedAddr(sub, list, 'Originating Router IP');
+  const keyBytes = sub.readBytes(keyLen);
+  const keyChildren = decodeLeafRouteKeyChildren(keyBytes, keyOff, afi);
+  addField(list, 'Route Key (S-PMSI A-D NLRI)', bytesToHex(keyBytes), bytesToHex(keyBytes), keyOff, keyBytes.length, keyChildren);
+  const originOff = sub.absoluteOffset;
+  const originBytes = sub.readBytes(addrLen);
+  const origin = afi === 2 ? bytesToIPv6(originBytes) : bytesToIPv4(originBytes);
+  addField(list, 'Originating Router IP', origin, origin, originOff, addrLen);
 }
 
 /** MP_REACH_NLRI / MP_UNREACH_NLRI shared NLRI dispatch. */
@@ -611,12 +844,17 @@ interface MpNlriResult {
   ngMvpn: boolean;
   /** EVPN route types (1..8) found in AFI 25 / SAFI 70 NLRI, in order. */
   evpnRouteTypes: number[];
+  /** EVPN Type 5 IP family when a Type 5 route was present. */
+  evpnType5IpFamily: 'v4' | 'v6' | null;
+  afi: number;
+  safi: number;
 }
 
 function parseMpNlri(sub: PacketReader, afi: number, safi: number, withdrawn: boolean): MpNlriResult {
   const fields: ParsedField[] = [];
   let ngMvpn = false;
   const evpnRouteTypes: number[] = [];
+  let evpnType5IpFamily: 'v4' | 'v6' | null = null;
   let display: string;
   if (afi === 25 && safi === 70) {
     const entries = parseEVPNEntries(sub);
@@ -625,7 +863,16 @@ function parseMpNlri(sub: PacketReader, afi: number, safi: number, withdrawn: bo
       const tag = entry.tags?.find((t) => t.startsWith('EVPN Route Type '));
       if (tag) {
         const rt = Number(tag.slice('EVPN Route Type '.length));
-        if (Number.isFinite(rt)) evpnRouteTypes.push(rt);
+        if (Number.isFinite(rt)) {
+          evpnRouteTypes.push(rt);
+          if (rt === 5) {
+            const routeLenField = entry.children?.find((c) => c.name === 'Route Length');
+            const routeLen = Number(routeLenField?.value ?? 0);
+            const pLenField = entry.children?.find((c) => c.name === 'IP Prefix Length');
+            const pLen = Number(pLenField?.value ?? 0);
+            evpnType5IpFamily = routeLen === 58 || pLen > 32 ? 'v6' : 'v4';
+          }
+        }
       }
     }
     display = `${entries.length} EVPN route${entries.length === 1 ? '' : 's'}: ${entries.map((e) => e.displayValue ?? '').slice(0, 2).join('; ')}`;
@@ -640,22 +887,66 @@ function parseMpNlri(sub: PacketReader, afi: number, safi: number, withdrawn: bo
     fields.push(...entries);
     display = `${entries.length} NG MVPN route${entries.length === 1 ? '' : 's'}: ${entries.map((e) => e.displayValue ?? '').slice(0, 2).join('; ')}`;
   } else if (safi === 4 || safi === 128) {
+    // RFC 8277 labeled NLRI / RFC 4364 VPN NLRI:
+    // Length (1B, bits) + MPLS label stack (3B per label, BoS bit0) +
+    // [RD (8B) when SAFI 128] + prefix (ceil(remaining bits / 8) bytes).
     const entries: ParsedField[] = [];
-    while (sub.remaining >= 3) {
+    while (sub.remaining >= 2) {
       const entryStart = sub.absoluteOffset;
-      const lblRaw = sub.readUint24();
-      const label = lblRaw >>> 4;
+      const lenBits = sub.readUint8();
+      if (lenBits === 0) break;
+      const byteLen = Math.ceil(lenBits / 8);
+      const body = sub.createSubReader(byteLen);
+      const children: ParsedField[] = [];
+      const labels: number[] = [];
+      let labelBits = 0;
+      while (body.remaining >= 3 && labelBits + 24 <= lenBits) {
+        const lOff = body.absoluteOffset;
+        const raw = body.readUint24();
+        const label = raw >>> 4;
+        const bos = (raw & 0x01) === 1 ? 1 : 0;
+        labels.push(label);
+        addField(children, `MPLS Label ${labels.length}`, label, `Label: ${label} (raw 24-bit: ${toHex(raw, 6)}, BoS: ${bos})`, lOff, 3);
+        labelBits += 24;
+        // Bottom-of-Stack or the special withdraw label 0x800000 ends the stack.
+        if (bos === 1 || raw === 0x800000) break;
+      }
       let rdDisplay = '';
       if (safi === 128) {
-        if (sub.remaining < 8) break;
-        const rdOff = sub.absoluteOffset;
-        const rd = formatRouteDistinguisherBytes(sub.readBytes(8));
-        rdDisplay = `, RD: ${rd}`;
-        addField(entries, `RD ${rd}`, rd, `RD: ${rd}`, rdOff, 8);
+        if (lenBits >= labelBits + 64 && body.remaining >= 8) {
+          const rdOff = body.absoluteOffset;
+          const rd = formatRouteDistinguisherBytes(body.readBytes(8));
+          rdDisplay = `, RD: ${rd}`;
+          addField(children, `RD ${rd}`, rd, `RD: ${rd}`, rdOff, 8);
+        }
       }
-      const p = parseIpPrefix(sub, afi);
-      if (!p) break;
-      addField(entries, `${withdrawn ? 'Withdrawn' : 'Advertised'} Labeled Prefix`, p.prefix, `${p.prefix}${rdDisplay}, Label: ${label} (raw 24-bit: ${lblRaw})`, entryStart, sub.absoluteOffset - entryStart);
+      const rdBits = safi === 128 ? 64 : 0;
+      const prefixBits = Math.max(0, lenBits - labelBits - rdBits);
+      let prefixText: string;
+      if (prefixBits > 0 && body.remaining > 0) {
+        const pOff = body.absoluteOffset;
+        const bytes = body.readBytes(Math.ceil(prefixBits / 8));
+        const padded = new Uint8Array(afi === 2 ? 16 : 4);
+        padded.set(bytes.subarray(0, padded.length));
+        prefixText = `${afi === 2 ? bytesToIPv6(padded) : bytesToIPv4(padded)}/${prefixBits}`;
+        addField(children, 'Prefix', prefixText, prefixText, pOff, bytes.length);
+      } else if (prefixBits === 0) {
+        const padded = new Uint8Array(afi === 2 ? 16 : 4);
+        prefixText = `${afi === 2 ? bytesToIPv6(padded) : bytesToIPv4(padded)}/0`;
+        addField(children, 'Prefix', prefixText, prefixText, body.absoluteOffset, 0);
+      } else {
+        prefixText = '(truncated)';
+      }
+      const labelText = labels.length > 0 ? `, Label: ${labels.join('/')}` : '';
+      addField(
+        entries,
+        `${withdrawn ? 'Withdrawn' : 'Advertised'} Labeled Prefix`,
+        prefixText,
+        `${prefixText}${rdDisplay}${labelText}`,
+        entryStart,
+        sub.absoluteOffset - entryStart,
+        children,
+      );
     }
     fields.push(...entries);
     display = `${entries.length} labeled prefix${entries.length === 1 ? '' : 'es'}`;
@@ -669,7 +960,7 @@ function parseMpNlri(sub: PacketReader, afi: number, safi: number, withdrawn: bo
     fields.push(...entries);
     display = `${entries.length} prefix${entries.length === 1 ? '' : 'es'}`;
   }
-  return { fields, display, ngMvpn, evpnRouteTypes };
+  return { fields, display, ngMvpn, evpnRouteTypes, evpnType5IpFamily, afi, safi };
 }
 
 /** MP_REACH_NLRI (14, RFC 4760). */
@@ -690,12 +981,13 @@ function parseMpReach(vSub: PacketReader): MpNlriResult | null {
   // by one byte when the attribute ends right after the length octet.
   addField(children, 'Next Hop Network Address Length', nhLen, `${nhLen} bytes`, vSub.baseOffset + 3, 1);
   addField(children, 'Network Address of Next Hop', nhDisplay, nhDisplay, nhOff, nhSub.length);
+  const nlriStart = vSub.absoluteOffset;
   const nlri = parseMpNlri(vSub, afi, safi, false);
   if (nlri.fields.length > 0) {
-    addField(children, 'NLRI', nlri.display, nlri.display, vSub.absoluteOffset, vSub.length - vSub.cursor, nlri.fields);
+    addField(children, 'NLRI', nlri.display, nlri.display, nlriStart, vSub.absoluteOffset - nlriStart, nlri.fields);
   }
   const display = `AFI: ${AFI_NAMES[afi] ?? afi}, SAFI: ${SAFI_NAMES[safi] ?? safi}, Next Hop: ${nhDisplay}, ${nlri.display}`;
-  return { fields: [{ name: 'MP_REACH_NLRI (14)', value: display, displayValue: display, offset: vSub.baseOffset, length: vSub.length, children }], display, ngMvpn: nlri.ngMvpn, evpnRouteTypes: nlri.evpnRouteTypes };
+  return { fields: [{ name: 'MP_REACH_NLRI (14)', value: display, displayValue: display, offset: vSub.baseOffset, length: vSub.length, children }], display, ngMvpn: nlri.ngMvpn, evpnRouteTypes: nlri.evpnRouteTypes, evpnType5IpFamily: nlri.evpnType5IpFamily, afi: nlri.afi, safi: nlri.safi };
 }
 
 /** MP_UNREACH_NLRI (15, RFC 4760). */
@@ -706,12 +998,13 @@ function parseMpUnreach(vSub: PacketReader): MpNlriResult | null {
   const children: ParsedField[] = [];
   addField(children, 'AFI', afi, AFI_NAMES[afi] ?? String(afi), vSub.baseOffset, 2);
   addField(children, 'SAFI', safi, SAFI_NAMES[safi] ?? String(safi), vSub.baseOffset + 2, 1);
+  const nlriStart = vSub.absoluteOffset;
   const nlri = parseMpNlri(vSub, afi, safi, true);
   if (nlri.fields.length > 0) {
-    addField(children, 'Withdrawn Routes', nlri.display, nlri.display, vSub.absoluteOffset, vSub.length - vSub.cursor, nlri.fields);
+    addField(children, 'Withdrawn Routes', nlri.display, nlri.display, nlriStart, vSub.absoluteOffset - nlriStart, nlri.fields);
   }
   const display = `AFI: ${AFI_NAMES[afi] ?? afi}, SAFI: ${SAFI_NAMES[safi] ?? safi}, ${nlri.display}`;
-  return { fields: [{ name: 'MP_UNREACH_NLRI (15)', value: display, displayValue: display, offset: vSub.baseOffset, length: vSub.length, children }], display, ngMvpn: nlri.ngMvpn, evpnRouteTypes: nlri.evpnRouteTypes };
+  return { fields: [{ name: 'MP_UNREACH_NLRI (15)', value: display, displayValue: display, offset: vSub.baseOffset, length: vSub.length, children }], display, ngMvpn: nlri.ngMvpn, evpnRouteTypes: nlri.evpnRouteTypes, evpnType5IpFamily: nlri.evpnType5IpFamily, afi: nlri.afi, safi: nlri.safi };
 }
 
 /** OPEN (Type 1): RFC 9072 extended optional parameters + full capability loop. */
@@ -743,7 +1036,7 @@ function parseBgpOpen(body: PacketReader, msgFields: ParsedField[]): string {
   // optLen sentinel (which would truncate extended lists longer than 255B).
   let paramsArea: PacketReader;
   let extended = false;
-  if (optLen > 0 && body.remaining >= 3 && body.peekUint8(0) === 0xff) {
+  if (optLen !== 0 && body.remaining >= 3 && body.peekUint8(0) === 0xff) {
     const markerOff = body.absoluteOffset;
     body.readUint8(); // Non-Ext OP Type = 0xFF (Extended Length marker)
     const extLen = body.readUint16();
@@ -792,13 +1085,28 @@ function parseBgpOpen(body: PacketReader, msgFields: ParsedField[]): string {
     addField(paramChildren, 'Parameter Type', pType, pType === 2 ? 'Capabilities (2)' : `Type ${pType}`, pStart, 1);
     addField(paramChildren, 'Parameter Length', pLen, pLenActual < lenFieldSize ? `${pLen} bytes (length field truncated: ${pLenActual}/${lenFieldSize} bytes captured)` : `${pLen} bytes`, lenFieldStart, pLenActual);
     if (pType === 2) {
-      // Loop ALL capabilities inside each parameter, not just the first.
-      while (vSub.remaining >= 2) {
-        const capStart = vSub.absoluteOffset;
-        const capCode = vSub.readUint8();
-        const capLen = vSub.readUint8();
-        const capSub = vSub.createSubReader(capLen);
-        formatCapability(capCode, capSub, capStart, paramChildren);
+      // Loop ALL capabilities inside each parameter. RFC 9072 keeps the 1B
+      // Capability Length while the Huawei extended OPEN layout uses a 2B
+      // Capability Length; select the length size that parses the parameter
+      // value completely.
+      const capAreaOffset = vSub.absoluteOffset;
+      const capBytes = vSub.readBytes(vSub.remaining);
+      const capLenSize: 1 | 2 = extended && capabilitiesConsumeExactly(capBytes, 2) ? 2 : 1;
+      let capPos = 0;
+      while (capPos < capBytes.length) {
+        if (capPos + 1 + capLenSize > capBytes.length) break;
+        const capStart = capAreaOffset + capPos;
+        const capCode = capBytes[capPos] ?? 0;
+        let capLen = capLenSize === 1
+          ? (capBytes[capPos + 1] ?? 0)
+          : (((capBytes[capPos + 1] ?? 0) << 8) | (capBytes[capPos + 2] ?? 0));
+        const valStart = capPos + 1 + capLenSize;
+        const avail = capBytes.length - valStart;
+        if (capLen > avail) capLen = avail;
+        const capSub = new PacketReader(capBytes.subarray(valStart, valStart + capLen), capAreaOffset + valStart);
+        formatCapability(capCode, capSub, capStart, paramChildren, 1 + capLenSize);
+        if (capLen === 0 && valStart >= capBytes.length) break;
+        capPos = valStart + capLen;
       }
     } else {
       const raw = vSub.readBytes(vSub.remaining);
@@ -814,10 +1122,16 @@ function parseBgpOpen(body: PacketReader, msgFields: ParsedField[]): string {
 interface BgpDecodeState {
   ngMvpn: boolean;
   srv6: boolean;
+  /** SRv6 service TLV types seen in BGP-PREFIX-SID (4 legacy / 5 L3 / 6 L2). */
+  srv6ServiceTlvTypes: number[];
+  /** AFI/SAFI pairs seen in MP_REACH_NLRI / MP_UNREACH_NLRI. */
+  mpAfiSafis: { afi: number; safi: number }[];
   /** EVPN route types (1..8) seen in MP_REACH/MP_UNREACH NLRI (AFI 25 / SAFI 70). */
   evpnRouteTypes: number[];
-  /** True when the UPDATE also carries IPv4-unicast context (NEXT_HOP / AGGREGATOR / IPv4 NLRI). */
-  ipv4Context: boolean;
+  /** IP family of the last EVPN Type 5 (IP Prefix) route seen. */
+  evpnType5IpFamily: 'v4' | 'v6' | null;
+  /** True when an IPv4-unicast NLRI (body NLRI or MP AFI 1 / SAFI 1) was present. */
+  hasIpv4UnicastNlri: boolean;
 }
 
 function parseBgpUpdate(body: PacketReader, msgFields: ParsedField[], state: BgpDecodeState): string {
@@ -834,7 +1148,7 @@ function parseBgpUpdate(body: PacketReader, msgFields: ParsedField[], state: Bgp
     }
     addField(msgFields, 'Withdrawn Routes Length', wLen, `${wLen} bytes (${withdrawn.length} routes)`, wLenOff, 2);
     if (withdrawn.length > 0) {
-      state.ipv4Context = true;
+      state.hasIpv4UnicastNlri = true;
       addField(msgFields, 'Withdrawn Routes', withdrawn.map((f) => String(f.value)).join(', '), `${withdrawn.length} routes: ${withdrawn.map((f) => String(f.value)).slice(0, 3).join(', ')}`, wLenOff + 2, wSub.length, withdrawn);
     }
   }
@@ -899,7 +1213,6 @@ function parseBgpUpdate(body: PacketReader, msgFields: ParsedField[], state: Bgp
       const headerActual = lenFieldStart - aStart + lenActual;
       const headerComplete = lenActual === lenFieldSize;
       const aTypeName = BGP_ATTR_TYPES[aType] ?? `Attribute Type ${aType}`;
-      if (headerComplete && (aType === 3 || aType === 7 || aType === 18)) state.ipv4Context = true;
       const itemChildren: ParsedField[] = [];
       addField(itemChildren, 'Flags', aFlags, `${toHex(aFlags, 2)} (Opt:${(aFlags >>> 7) & 1}, Trans:${(aFlags >>> 6) & 1}, Partial:${(aFlags >>> 5) & 1}, Ext:${isExtended ? 1 : 0})`, aStart, 1);
       addField(itemChildren, 'Type Code', aType, `${aTypeName} (${aType})`, aStart + 1, 1);
@@ -916,10 +1229,15 @@ function parseBgpUpdate(body: PacketReader, msgFields: ParsedField[], state: Bgp
           }
           break;
         }
-        case 2:
-        case 17: {
+        case 2: {
           const val = vSub.readBytes(vSub.remaining);
           attrDisplay = formatAsPath(val, itemChildren, aValStart);
+          break;
+        }
+        case 17: {
+          // AS4_PATH always encodes 4-octet AS numbers (RFC 6793).
+          const val = vSub.readBytes(vSub.remaining);
+          attrDisplay = formatAsPath(val, itemChildren, aValStart, 4);
           break;
         }
         case 3: {
@@ -1000,8 +1318,12 @@ function parseBgpUpdate(body: PacketReader, msgFields: ParsedField[], state: Bgp
           const result = parseMpReach(vSub);
           if (result) {
             attrDisplay = result.display;
+            itemChildren.push(...result.fields);
             if (result.ngMvpn) state.ngMvpn = true;
             if (result.evpnRouteTypes.length > 0) state.evpnRouteTypes.push(...result.evpnRouteTypes);
+            if (result.evpnType5IpFamily) state.evpnType5IpFamily = result.evpnType5IpFamily;
+            state.mpAfiSafis.push({ afi: result.afi, safi: result.safi });
+            if (result.afi === 1 && result.safi === 1) state.hasIpv4UnicastNlri = true;
           }
           break;
         }
@@ -1009,8 +1331,12 @@ function parseBgpUpdate(body: PacketReader, msgFields: ParsedField[], state: Bgp
           const result = parseMpUnreach(vSub);
           if (result) {
             attrDisplay = result.display;
+            itemChildren.push(...result.fields);
             if (result.ngMvpn) state.ngMvpn = true;
             if (result.evpnRouteTypes.length > 0) state.evpnRouteTypes.push(...result.evpnRouteTypes);
+            if (result.evpnType5IpFamily) state.evpnType5IpFamily = result.evpnType5IpFamily;
+            state.mpAfiSafis.push({ afi: result.afi, safi: result.safi });
+            if (result.afi === 1 && result.safi === 1) state.hasIpv4UnicastNlri = true;
           }
           break;
         }
@@ -1044,7 +1370,11 @@ function parseBgpUpdate(body: PacketReader, msgFields: ParsedField[], state: Bgp
           break;
         }
         case 40: {
-          state.srv6 = parseBgpPrefixSid(vSub, itemChildren) || state.srv6;
+          const sidResult = parseBgpPrefixSid(vSub, itemChildren);
+          if (sidResult.srv6) state.srv6 = true;
+          for (const t of sidResult.serviceTlvTypes) {
+            if (!state.srv6ServiceTlvTypes.includes(t)) state.srv6ServiceTlvTypes.push(t);
+          }
           attrDisplay = 'BGP-PREFIX-SID TLVs';
           break;
         }
@@ -1087,7 +1417,7 @@ function parseBgpUpdate(body: PacketReader, msgFields: ParsedField[], state: Bgp
       addField(prefixes, 'NLRI Prefix', p.prefix, p.prefix, p.offset, p.lengthBytes);
     }
     if (prefixes.length > 0) {
-      state.ipv4Context = true;
+      state.hasIpv4UnicastNlri = true;
       addField(msgFields, 'NLRI (Advertised Routes)', prefixes.map((f) => String(f.value)).join(', '), `${prefixes.length} routes: ${prefixes.map((f) => String(f.value)).slice(0, 5).join(', ')}`, nlriStart, body.absoluteOffset - nlriStart, prefixes);
     }
   }
@@ -1150,14 +1480,27 @@ function parseBgpCapability(body: PacketReader, msgFields: ParsedField[]): strin
   const flags = body.readUint8();
   const seqOff = body.absoluteOffset;
   const seq = body.readUint32();
-  addField(msgFields, 'Flags', flags, `${toHex(flags, 2)}`, flagOff, 1);
+  // Dynamic Capability Flags (draft-ietf-idr-dynamic-cap):
+  // bit 7 Init/Ack, bit 6 Ack Request, bits 5..1 Reserved, bit 0 Action.
+  const initAck = (flags >>> 7) & 1;
+  const ackRequest = (flags >>> 6) & 1;
+  const reservedFlags = (flags >>> 1) & 0x1f;
+  const action = flags & 1;
+  const flagChildren: ParsedField[] = [
+    { name: 'Init/Ack', value: initAck, displayValue: initAck === 1 ? 'Ack (1)' : 'Init (0)', offset: flagOff, length: 1, bitOffset: 0, bitLength: 1 },
+    { name: 'Ack Request', value: ackRequest, displayValue: `${ackRequest}`, offset: flagOff, length: 1, bitOffset: 1, bitLength: 1 },
+    { name: 'Reserved', value: reservedFlags, displayValue: toHex(reservedFlags, 2), offset: flagOff, length: 1, bitOffset: 2, bitLength: 5 },
+    { name: 'Action', value: action, displayValue: action === 1 ? 'Remove a capability (1)' : 'Advertise a capability (0)', offset: flagOff, length: 1, bitOffset: 7, bitLength: 1 },
+  ];
+  addField(msgFields, 'Flags', flags, `${toHex(flags, 2)} (Init/Ack:${initAck}, Ack Request:${ackRequest}, Reserved:${toHex(reservedFlags, 2)}, Action:${action})`, flagOff, 1, flagChildren);
   addField(msgFields, 'Sequence Number', seq, toHex(seq, 8), seqOff, 4);
   while (body.remaining >= 3) {
     const capStart = body.absoluteOffset;
     const capCode = body.readUint8();
     const capLen = body.readUint16();
     const capSub = body.createSubReader(capLen);
-    formatCapability(capCode, capSub, capStart, msgFields);
+    // CAPABILITY message capabilities have a 3-byte header (Code 1B + Length 2B).
+    formatCapability(capCode, capSub, capStart, msgFields, 3);
   }
   return 'CAPABILITY (Dynamic Capability)';
 }
@@ -1201,7 +1544,15 @@ export function parseBGP(reader: PacketReader, context: ParseContext): ParsedLay
   const startOffset = reader.absoluteOffset;
   const fields: ParsedField[] = [];
   const summaries: string[] = [];
-  const state: BgpDecodeState = { ngMvpn: false, srv6: false, evpnRouteTypes: [], ipv4Context: false };
+  const state: BgpDecodeState = {
+    ngMvpn: false,
+    srv6: false,
+    srv6ServiceTlvTypes: [],
+    mpAfiSafis: [],
+    evpnRouteTypes: [],
+    evpnType5IpFamily: null,
+    hasIpv4UnicastNlri: false,
+  };
   let firstMsgType = -1;
   let messageCount = 0;
 
@@ -1239,14 +1590,13 @@ export function parseBGP(reader: PacketReader, context: ParseContext): ParsedLay
   if (messageCount === 0) return null;
 
   const totalLen = reader.absoluteOffset - startOffset;
-  // EVPN route docKey: only for an "EVPN-only" UPDATE - it carries EVPN
-  // NLRI (AFI 25 / SAFI 70) and no IPv4-unicast context (no NEXT_HOP /
-  // AGGREGATOR attribute, no IPv4 NLRI or withdrawn routes). A mixed UPDATE
-  // that also advertises IPv4 unicast stays on the generic UPDATE doc.
-  // A single route type 1..5 selects the route-specific doc; several distinct
-  // route types (or types 6..8) fall back to the generic EVPN doc.
+  // EVPN route docKey: any EVPN NLRI in the stream selects the EVPN route
+  // document, regardless of trailing attributes (AGGREGATOR / NEXT_HOP) or a
+  // multi-message stream (e.g. OPEN + UPDATE). A single route type 1..5 selects
+  // the route-specific doc; several distinct route types (or types 6..8) fall
+  // back to the generic EVPN doc.
   let evpnDocKey: string | null = null;
-  if (firstMsgType === 2 && state.evpnRouteTypes.length > 0 && !state.ipv4Context) {
+  if (state.evpnRouteTypes.length > 0) {
     const uniqueTypes = [...new Set(state.evpnRouteTypes)];
     const only = uniqueTypes[0];
     if (uniqueTypes.length === 1 && only !== undefined && only >= 1 && only <= 5) {
@@ -1255,9 +1605,33 @@ export function parseBGP(reader: PacketReader, context: ParseContext): ParsedLay
       evpnDocKey = 'cd_feature_evpn_message';
     }
   }
+  // BGP over SRv6 scenario documents (cd_feature_segment_routing_ipv6_message_3..9).
+  let srv6DocKey: string | null = null;
+  if (state.srv6) {
+    const hasEvpnRoute = (rt: number): boolean => state.evpnRouteTypes.includes(rt);
+    const hasL2ServiceTlv = state.srv6ServiceTlvTypes.includes(6);
+    const hasAfiSafi = (afi: number, safi: number): boolean => state.mpAfiSafis.some((p) => p.afi === afi && p.safi === safi);
+    if (hasEvpnRoute(5)) {
+      if (state.evpnType5IpFamily === 'v6') srv6DocKey = 'cd_feature_segment_routing_ipv6_message_4';
+      else if (state.evpnType5IpFamily === 'v4') srv6DocKey = 'cd_feature_segment_routing_ipv6_message_3';
+      else srv6DocKey = 'cd_feature_segment_routing_ipv6_message_2';
+    } else if (hasAfiSafi(1, 128)) {
+      srv6DocKey = 'cd_feature_segment_routing_ipv6_message_5';
+    } else if (hasEvpnRoute(1) && hasL2ServiceTlv) {
+      srv6DocKey = 'cd_feature_segment_routing_ipv6_message_8';
+    } else if ((hasEvpnRoute(2) || hasEvpnRoute(3)) && hasL2ServiceTlv) {
+      srv6DocKey = 'cd_feature_segment_routing_ipv6_message_9';
+    } else if (hasAfiSafi(1, 1) || state.hasIpv4UnicastNlri) {
+      srv6DocKey = 'cd_feature_segment_routing_ipv6_message_6';
+    } else if (hasAfiSafi(2, 1)) {
+      srv6DocKey = 'cd_feature_segment_routing_ipv6_message_7';
+    } else {
+      srv6DocKey = 'cd_feature_segment_routing_ipv6_message_2';
+    }
+  }
   let docKey: string;
   if (state.ngMvpn) docKey = 'cd_feature_ngmvpn_message';
-  else if (state.srv6) docKey = 'cd_feature_segment_routing_ipv6_message_2';
+  else if (state.srv6) docKey = srv6DocKey ?? 'cd_feature_segment_routing_ipv6_message_2';
   else if (evpnDocKey) docKey = evpnDocKey;
   else docKey = BGP_DOCKEY_BY_TYPE[firstMsgType] ?? 'cd_feature_bgp_message_general';
   context.metadata['bgp'] = { messages: messageCount, type: firstMsgType };

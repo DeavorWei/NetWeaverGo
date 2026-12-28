@@ -1,5 +1,5 @@
 // frontend/src/features/packet-decoder/parsers/application/ptp.ts
-// IEEE 1588v2 (PTPv2) - Huawei eDeskPro doc keys cd_feature_1588v2_format_*.
+// IEEE 1588v2 (PTPv2) - Huawei eDeskPro doc keys cd_feature_1588v2_format-*.
 //
 // Header is exactly 34 bytes; the whole message body is bounded via
 // createSubReader(messageLength - 34) so Ethernet 0x00 padding can never
@@ -73,6 +73,16 @@ const MANAGEMENT_ACTIONS: Record<number, string> = {
   0x4: 'ACKNOWLEDGE',
 };
 
+const MANAGEMENT_ERROR_IDS: Record<number, string> = {
+  0x0000: 'RESPONSE_TOO_BIG',
+  0x0001: 'NO_SUCH_ID',
+  0x0002: 'WRONG_LENGTH',
+  0x0003: 'WRONG_VALUE',
+  0x0004: 'NOT_SETABLE',
+  0x0005: 'NOT_SUPPORTED',
+  0x0006: 'GENERAL_ERROR',
+};
+
 /**
  * IEEE 1588v2 message flag bits, standard MSB-0 numbering.
  * For each flag, `octet` is 0 / 1 inside the 2-byte flagField, `bit` is the
@@ -89,6 +99,7 @@ interface PtpFlagDef {
 }
 
 const PTP_FLAGS: PtpFlagDef[] = [
+  { name: 'Security / Reserved', octet: 0, bit: 0, mask: 0x8000, set: 'Set (1)', clear: 'Not set (0)' },
   { name: 'Alternate Master Flag', octet: 0, bit: 7, mask: 0x0100, set: 'Set (1)', clear: 'Not set (0)' },
   { name: 'Two Step Flag', octet: 0, bit: 6, mask: 0x0200, set: 'Two-step mode (1)', clear: 'One-step mode (0)' },
   { name: 'Unicast Flag', octet: 0, bit: 5, mask: 0x0400, set: 'Unicast (1)', clear: 'Multicast (0)' },
@@ -324,21 +335,34 @@ function parsePtpBody(sub: PacketReader, messageType: number, fields: ParsedFiel
       }
       if (sub.remaining >= 1) {
         const off = sub.absoluteOffset;
-        const action = sub.readUint8();
+        const actionByte = sub.readUint8();
+        const reserved4 = (actionByte >> 4) & 0x0f;
+        const action = actionByte & 0x0f;
         const actionName = MANAGEMENT_ACTIONS[action] || toHex(action, 2);
+        fields.push({
+          name: 'Reserved4',
+          value: reserved4,
+          displayValue: toHex(reserved4, 1),
+          offset: off,
+          length: 1,
+          bitOffset: 0,
+          bitLength: 4,
+        });
         fields.push({
           name: 'Action Field',
           value: actionName,
           displayValue: `${actionName} (${action})`,
           offset: off,
           length: 1,
+          bitOffset: 4,
+          bitLength: 4,
         });
       }
       if (sub.remaining >= 1) {
         const off = sub.absoluteOffset;
         const res = sub.readUint8();
         fields.push({
-          name: 'Reserved',
+          name: 'Reserved5',
           value: res,
           displayValue: toHex(res, 2),
           offset: off,
@@ -376,22 +400,22 @@ function parsePtpTlvValue(val: PacketReader, tlvType: number): { display: string
     }
     display = `${idx - 1} node(s): ${ids.join(' > ')}`;
   } else if (tlvType === 0x0003) {
-    // Organization Extension: 3B organization ID + 1B sub-type + vendor data.
+    // Organization Extension: 3B organization ID + 3B sub-type + vendor data.
     val.seek(0);
-    if (val.remaining >= 4) {
+    if (val.remaining >= 6) {
       const off = val.absoluteOffset;
       const orgId = bytesToHex(val.readBytes(3));
-      const subType = val.readUint8();
+      const subType = val.readUint24();
       const data = bytesToHex(val.readRemaining());
-      display = `Org ${orgId}, Sub-Type ${toHex(subType, 2)}, ${data.length / 2}B data`;
+      display = `Org ${orgId}, Sub-Type ${toHex(subType, 6)}, ${data.length / 2}B data`;
       children.push(
         { name: 'Organization ID', value: orgId, displayValue: orgId, offset: off, length: 3 },
-        { name: 'Organization Sub-Type', value: subType, displayValue: toHex(subType, 2), offset: off + 3, length: 1 },
-        { name: 'Organization-Specific Data', value: data, displayValue: data, offset: off + 4, length: Math.max(0, data.length / 2) },
+        { name: 'Organization Sub-Type', value: subType, displayValue: toHex(subType, 6), offset: off + 3, length: 3 },
+        { name: 'Organization-Specific Data', value: data, displayValue: data, offset: off + 6, length: Math.max(0, data.length / 2) },
       );
     }
-  } else if (tlvType === 0x0001 || tlvType === 0x0002) {
-    // Management / Management Error Status: managementId (2B) + data.
+  } else if (tlvType === 0x0001) {
+    // Management: managementId (2B) + dataField.
     val.seek(0);
     if (val.remaining >= 2) {
       const off = val.absoluteOffset;
@@ -402,6 +426,46 @@ function parsePtpTlvValue(val: PacketReader, tlvType: number): { display: string
         { name: 'Management ID', value: mgmtId, displayValue: `${mgmtId} (${toHex(mgmtId, 4)})`, offset: off, length: 2 },
         { name: 'Management Data', value: data, displayValue: data, offset: off + 2, length: Math.max(0, data.length / 2) },
       );
+    }
+  } else if (tlvType === 0x0002) {
+    // Management Error Status: managementErrorId (2B) + managementId (2B) + reserved (4B in the standard).
+    val.seek(0);
+    if (val.remaining >= 2) {
+      const off = val.absoluteOffset;
+      const errorId = val.readUint16();
+      const errorName = MANAGEMENT_ERROR_IDS[errorId] || `Error ${errorId}`;
+      children.push({
+        name: 'Management Error ID',
+        value: errorId,
+        displayValue: `${errorName} (${toHex(errorId, 4)})`,
+        offset: off,
+        length: 2,
+      });
+      let mgmtDesc = '';
+      if (val.remaining >= 2) {
+        const mgmtId = val.readUint16();
+        mgmtDesc = `, ManagementId ${mgmtId}`;
+        children.push({
+          name: 'Management ID',
+          value: mgmtId,
+          displayValue: `${mgmtId} (${toHex(mgmtId, 4)})`,
+          offset: off + 2,
+          length: 2,
+        });
+      }
+      if (val.remaining > 0) {
+        const resOff = val.absoluteOffset;
+        const reserved = val.readRemaining();
+        const reservedHex = bytesToHex(reserved);
+        children.push({
+          name: 'Reserved',
+          value: reservedHex,
+          displayValue: reservedHex,
+          offset: resOff,
+          length: reserved.length,
+        });
+      }
+      display = `Management Error ${errorName} (${toHex(errorId, 4)})${mgmtDesc}`;
     }
   } else if (tlvType >= 0x0004 && tlvType <= 0x0007) {
     // Unicast Negotiation: message type of the negotiation PDU + parameters.
@@ -535,21 +599,23 @@ export function parsePTP(reader: PacketReader): ParsedLayer | null {
   const fields = reader.fields;
   parsePtpBody(body, messageType, fields);
 
-  // Trailing TLVs (inside the bounded body): 2B type + 2B length (incl. header).
+  // Trailing TLVs (inside the bounded body): 2B type + 2B lengthField.
+  // IEEE 1588 / the Huawei docs define lengthField as the number of octets
+  // in the TLV value only (it excludes the 4-byte TLV header).
   while (body.remaining >= 4) {
     const tlvStart = body.absoluteOffset;
     const tlvType = body.readUint16();
     const lengthField = body.readUint16();
-    if (lengthField < 4 || lengthField - 4 > body.remaining) break;
-    const val = body.createSubReader(lengthField - 4);
+    if (lengthField > body.remaining) break;
+    const val = body.createSubReader(lengthField);
     const result = parsePtpTlvValue(val, tlvType);
     fields.push({
       name: `TLV: ${PTP_TLV_NAMES[tlvType] || toHex(tlvType, 4)}`,
       value: tlvType,
       displayValue: result.display,
       offset: tlvStart,
-      length: lengthField,
-      description: `PTP TLV (Type: ${toHex(tlvType, 4)}, Length: ${lengthField})`,
+      length: 4 + lengthField,
+      description: `PTP TLV (Type: ${toHex(tlvType, 4)}, LengthField: ${lengthField})`,
       children: result.children,
     });
   }

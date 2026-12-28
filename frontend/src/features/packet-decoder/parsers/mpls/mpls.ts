@@ -67,9 +67,85 @@ function parseAch(reader: PacketReader, triggeredBy: string): NextProto {
   });
 
   if (channelType === 0x0007 || channelType === 0x0022) return 'bfd';
+  if (channelType === 0x0001) return 'mpls-ping';
   if (channelType === 0x0021) return 'ipv4';
   if (channelType === 0x0057) return 'ipv6';
   return null;
+}
+
+/** EtherTypes that may carry the payload of an Ethernet PW (raw mode). */
+const RAW_ETH_PW_PAYLOAD_TYPES = new Set([
+  0x0800, // IPv4
+  0x0806, // ARP
+  0x86dd, // IPv6
+  0x8847, // MPLS unicast
+  0x8848, // MPLS multicast
+  0x88cc, // LLDP
+  0x88e7, // PBB-TE / 802.1ah
+  0x8902, // CFM
+  0x88a2, // AoE
+  0x8863, // PPPoE Discovery
+  0x8864, // PPPoE Session
+]);
+
+/**
+ * Decide whether a PW payload is a raw (no control word) Ethernet frame.
+ * Handles both untagged Ethernet II and 802.1Q / 802.1ad tag chains
+ * (0x8100 / 0x88A8): the inner EtherType is at +4 per tag, i.e. +4/+8 for
+ * single/double tagged frames. The bytes at offset 4 are only treated as a
+ * control word when the EtherType at offset 0/after-tags does not prove a raw
+ * Ethernet frame, so a VLAN-tagged raw frame is never mistaken for CW+Ethernet
+ * (which would swallow the destination MAC prefix as the PW CW).
+ */
+function looksLikeRawEthernetPw(bytes: Uint8Array): boolean {
+  if (bytes.length < 14) return false;
+  const typeAt = (pos: number): number =>
+    pos + 2 <= bytes.length ? (((bytes[pos] ?? 0) << 8) | (bytes[pos + 1] ?? 0)) : -1;
+  const typeAt12 = typeAt(12);
+  if (typeAt12 === 0x8100 || typeAt12 === 0x88a8) {
+    // Walk up to three stacked VLAN tags; the final EtherType must be a
+    // recognised payload type.
+    let pos = 12;
+    let type = typeAt12;
+    let tags = 0;
+    while ((type === 0x8100 || type === 0x88a8) && tags < 3) {
+      pos += 4;
+      type = typeAt(pos);
+      if (type < 0) return false;
+      tags++;
+    }
+    if (tags === 0 || type === 0x8100 || type === 0x88a8) return false;
+    return RAW_ETH_PW_PAYLOAD_TYPES.has(type);
+  }
+  if (!RAW_ETH_PW_PAYLOAD_TYPES.has(typeAt12)) return false;
+  // Guard against a CW+Ethernet frame whose source-MAC bytes 2..3 happen to
+  // look like an EtherType: in that case the real EtherType sits at offset 4.
+  const typeAt16 = typeAt(16);
+  return !(typeAt16 >= 0 && RAW_ETH_PW_PAYLOAD_TYPES.has(typeAt16));
+}
+
+/** Basic IPv4 header plausibility (version, IHL, total length, header checksum). */
+function ipv4HeaderPlausible(bytes: Uint8Array): boolean {
+  if (bytes.length < 20) return false;
+  if (((bytes[0] ?? 0) >> 4) !== 4) return false;
+  const ihl = ((bytes[0] ?? 0) & 0x0f) * 4;
+  if (ihl < 20 || bytes.length < ihl) return false;
+  const totalLen = ((bytes[2] ?? 0) << 8) | (bytes[3] ?? 0);
+  if (totalLen < ihl || totalLen > bytes.length) return false;
+  let sum = 0;
+  for (let i = 0; i < ihl; i += 2) {
+    sum += ((bytes[i] ?? 0) << 8) | (bytes[i + 1] ?? 0);
+  }
+  while ((sum >>> 16) !== 0) sum = (sum & 0xffff) + (sum >>> 16);
+  return (sum & 0xffff) === 0xffff;
+}
+
+/** True when the IPv6 Payload Length field exactly covers the remaining bytes. */
+function ipv6LengthMatches(bytes: Uint8Array): boolean {
+  if (bytes.length < 40) return false;
+  if (((bytes[0] ?? 0) >> 4) !== 6) return false;
+  const payloadLen = ((bytes[4] ?? 0) << 8) | (bytes[5] ?? 0);
+  return payloadLen + 40 === bytes.length;
 }
 
 /** Parse the 4-byte Ethernet PW Control Word (RFC 4448). */
@@ -115,6 +191,10 @@ function aal5TrailerLooksValid(frame: Uint8Array): boolean {
  */
 function looksLikeAtmPwPayload(bytes: Uint8Array): boolean {
   if (bytes.length < 5) return false;
+  // N:1 cell mode without the optional control word: a whole number of
+  // 52-byte ATM cells directly after the MPLS label stack (VPI/VCI/PTI/C
+  // header + 48-byte payload). With a CW the total would be 4 + 52*k.
+  if (bytes.length >= 52 && bytes.length % 52 === 0 && (bytes.length - 4) % 52 !== 0) return true;
   const afterCw = bytes.subarray(4);
   const n = afterCw.length;
   // RFC 4717 generic control word (1:1 cell / AAL5 PDU): the M/V/... ATM
@@ -257,14 +337,26 @@ export function parseMPLS(reader: PacketReader, context: ParseContext): ParsedLa
   } else if (reader.remaining > 0) {
     const lastLabel = labelStack[labelStack.length - 1]?.label ?? -1;
     const payloadNibble = (reader.peekUint8(0) >> 4) & 0x0f;
+    const hintValue = context.metadata['pwe3Type'] ?? context.metadata['pwe3'];
+    const hint = typeof hintValue === 'string' ? hintValue.toLowerCase() : '';
+    const ethHint = hint !== '' && !hint.includes('atm');
+    const pwBytes = reader.peekBytes(reader.remaining);
+    const looksRawEthWithoutCw = looksLikeRawEthernetPw(pwBytes);
 
     if (hasRouterAlert && (lastLabel === 1 || lastLabel === 13 || payloadNibble === 1)) {
       // Router Alert Label 1 (checked before the nibble fallback): G-ACh follows.
       nextProtocol = parseAch(reader, 'Router Alert label 1');
     } else if (payloadNibble === 4) {
-      nextProtocol = 'ipv4';
+      // A raw Ethernet PW (no CW) can have a destination MAC starting 0x4_.
+      // Prefer it only with an explicit Ethernet PW hint or when the bytes do
+      // not form a plausible IPv4 header; real MPLS IPv4 stays IPv4.
+      const preferRawEthernet = looksRawEthWithoutCw && (ethHint || !ipv4HeaderPlausible(pwBytes));
+      nextProtocol = preferRawEthernet ? 'ethernet' : 'ipv4';
     } else if (payloadNibble === 6) {
-      nextProtocol = 'ipv6';
+      // Likewise for a destination MAC starting 0x6_: only prefer raw Ethernet
+      // when hinted or when IPv6 Payload Length does not cover the frame.
+      const preferRawEthernet = looksRawEthWithoutCw && (ethHint || !ipv6LengthMatches(pwBytes));
+      nextProtocol = preferRawEthernet ? 'ethernet' : 'ipv6';
     } else if (payloadNibble === 1) {
       // RFC 5586: nibble 0001 indicates an ACH in the payload.
       nextProtocol = parseAch(reader, 'payload nibble 0001');
@@ -272,17 +364,8 @@ export function parseMPLS(reader: PacketReader, context: ParseContext): ParsedLa
       // Pseudo Wire: ATM PWE3 (RFC 4717) vs Ethernet PW (RFC 4448). Both start
       // with a 4-byte control word whose leading nibble is 0000, except
       // raw-mode Ethernet PW whose Dst MAC starts with 0x0_.
-      const hintValue = context.metadata['pwe3Type'] ?? context.metadata['pwe3'];
-      const hint = typeof hintValue === 'string' ? hintValue.toLowerCase() : '';
-      const commonEthTypes = new Set([0x0800, 0x0806, 0x8100, 0x86dd, 0x88a8, 0x8847]);
-      const ethTypeAt0 = reader.remaining >= 14 ? (reader.peekUint8(12) << 8) | reader.peekUint8(13) : -1;
-      const ethTypeAt4 = reader.remaining >= 18 ? (reader.peekUint8(16) << 8) | reader.peekUint8(17) : -1;
-      const looksRawEthWithoutCw =
-        commonEthTypes.has(ethTypeAt0) &&
-        !commonEthTypes.has(ethTypeAt4);
       // Explicit hint wins; otherwise infer ATM structure only when there is
       // no hint at all and the payload is not a raw Ethernet PW frame.
-      const pwBytes = reader.peekBytes(reader.remaining);
       const isAtmPwe3 =
         hint.includes('atm') ||
         (hint === '' && !looksRawEthWithoutCw && looksLikeAtmPwPayload(pwBytes));
@@ -296,6 +379,10 @@ export function parseMPLS(reader: PacketReader, context: ParseContext): ParsedLa
         }
         nextProtocol = 'ethernet';
       }
+    } else if (looksRawEthWithoutCw) {
+      // Raw Ethernet PW without a control word may have a destination MAC
+      // starting with any other nibble (2, 3, 5, 8, A, F, ...).
+      nextProtocol = 'ethernet';
     }
   }
 

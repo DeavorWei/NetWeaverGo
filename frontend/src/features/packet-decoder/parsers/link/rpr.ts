@@ -31,6 +31,22 @@ export const RPR_SERVICE_CLASSES: Record<number, string> = {
   3: 'Class A0 (allocated bandwidth)',
 };
 
+/** IEEE 802.17 Control Type names (0x01..0x0C), per cd_feature_rpr_message_format. */
+export const RPR_CONTROL_TYPES: Record<number, string> = {
+  0x01: 'ATD (Attribute Discovery)',
+  0x02: 'TP (Topology and Protection Protocol)',
+  0x03: 'TC (Topology and Protection Checksum)',
+  0x04: 'LRTT Request (Link Round-Trip Time measurement request)',
+  0x05: 'LRTT Response (Link Round-Trip Time measurement response)',
+  0x06: 'FDD (Fairness Differential Delay)',
+  0x07: 'OAM Echo Request',
+  0x08: 'OAM Echo Response',
+  0x09: 'OAM Flush',
+  0x0a: 'OAM Organization Specific',
+  0x0b: 'OAM SAS Notify',
+  0x0c: 'PIRC Mate Status Notify',
+};
+
 const ETHER_TYPE_NAMES: Record<number, string> = {
   0x0800: 'IPv4',
   0x0806: 'ARP',
@@ -46,6 +62,38 @@ const ETHER_TYPE_NAMES: Record<number, string> = {
 function etherTypeName(etype: number): string {
   const name = ETHER_TYPE_NAMES[etype];
   return name ? name + " (" + toHex(etype, 4) + ")" : toHex(etype, 4);
+}
+
+/** Declared SDU length for payloads whose protocol carries a length field. */
+function declaredSduLength(protoType: number, payload: Uint8Array): number | null {
+  if (protoType === 0x0800) {
+    if (payload.length < 20 || ((payload[0] ?? 0) >> 4) !== 4) return null;
+    const ihl = ((payload[0] ?? 0) & 0x0f) * 4;
+    if (ihl < 20 || payload.length < ihl) return null;
+    const totalLen = ((payload[2] ?? 0) << 8) | (payload[3] ?? 0);
+    if (totalLen < ihl || totalLen > payload.length) return null;
+    return totalLen;
+  }
+  if (protoType === 0x86dd) {
+    if (payload.length < 40 || ((payload[0] ?? 0) >> 4) !== 6) return null;
+    const payloadLen = ((payload[4] ?? 0) << 8) | (payload[5] ?? 0);
+    const totalLen = 40 + payloadLen;
+    if (totalLen > payload.length) return null;
+    return totalLen;
+  }
+  if (protoType === 0x0806) {
+    if (payload.length < 8) return null;
+    const hlen = payload[4] ?? 0;
+    const plen = payload[5] ?? 0;
+    const totalLen = 8 + 2 * hlen + 2 * plen;
+    if (totalLen > payload.length) return null;
+    return totalLen;
+  }
+  if (protoType < 1536) {
+    if (protoType > payload.length) return null;
+    return protoType;
+  }
+  return null;
 }
 
 /**
@@ -93,8 +141,15 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
   });
 
   let next: ProtocolRef | string | null = null;
+  let dataProtoType: number | null = null;
+  const warnings: string[] = [];
+  let frameTruncated = false;
   const idleOrFairness = frameType === 0 || frameType === 2;
   const pushRemainingAsTruncated = (): void => {
+    frameTruncated = true;
+    if (!warnings.includes('RPR Idle/Fairness frame truncated')) {
+      warnings.push('RPR Idle/Fairness frame truncated');
+    }
     if (reader.remaining <= 0) return;
     const off = reader.absoluteOffset;
     const rest = reader.readRemaining();
@@ -106,6 +161,8 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
     // Idle (FT=0):     TTL/BC(2) + SMAC(6) + idlePayload(4) + FCS(4).
     // Both are 16-byte frames on the wire per cd_feature_rpr_message_format.
     if (reader.remaining < 6) {
+      frameTruncated = true;
+      warnings.push('RPR Idle/Fairness frame truncated: fewer than 6 SMAC bytes present');
       const rest = reader.readRemaining();
       fields.push({ name: "Truncated", value: rest, displayValue: bytesToHex(rest), offset: reader.absoluteOffset - rest.length, length: rest.length, isError: true, tags: ["Truncated"] });
     } else {
@@ -183,10 +240,19 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
   } else {
     // Data / Control frame: Dst MAC, Src MAC, TTL Base, Extended Control,
     // HEC, then Protocol Type (Data) or Control Type/Version (Control).
+    // Full Data/Control header after TTL+Base Control is 18 bytes (16-byte
+    // descriptor + 2-byte type/version).
+    const descriptorBytesAvailable = reader.remaining;
     if (reader.remaining < 16) {
+      frameTruncated = true;
+      warnings.push('RPR Data/Control frame truncated: fewer than 16 descriptor bytes present');
       const rest = reader.readRemaining();
       fields.push({ name: "Truncated", value: rest, displayValue: bytesToHex(rest), offset: reader.absoluteOffset - rest.length, length: rest.length, isError: true, tags: ["Truncated"] });
     } else {
+      if (descriptorBytesAvailable < 18) {
+        frameTruncated = true;
+        warnings.push('RPR Data/Control descriptor truncated: missing 2-byte protocol/control type field');
+      }
       const dstOffset = reader.absoluteOffset;
       const dstMac = reader.readBytes(6);
       fields.push({ name: "Destination MAC", value: dstMac, displayValue: bytesToMac(dstMac), offset: dstOffset, length: 6 });
@@ -232,14 +298,24 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
         const protoBytes = reader.readBytes(2);
         if (protoBytes.length === 2) {
           const protoType = ((protoBytes[0] ?? 0) << 8) | (protoBytes[1] ?? 0);
+          const is8023Length = protoType < 1536;
+          dataProtoType = protoType;
           fields.push({
             name: "Protocol Type",
             value: protoType,
-            displayValue: etherTypeName(protoType),
+            displayValue: is8023Length ? `Length: ${protoType} bytes (802.3/LLC)` : etherTypeName(protoType),
             offset: protoOffset,
             length: 2,
           });
-          next = { ns: "ethertype", value: protoType };
+          if (is8023Length) {
+            // RPR Data frames with Length/Type <= 1500 carry an 802.3 MSDU
+            // whose payload begins with LLC/SNAP, not an EtherType.
+            context.metadata['frameLength'] = protoType;
+            context.metadata['l2Protocol'] = 'ieee-802.3';
+            next = 'llc';
+          } else {
+            next = { ns: "ethertype", value: protoType };
+          }
         } else if (protoBytes.length === 1) {
           const partial = protoBytes[0] ?? 0;
           fields.push({
@@ -257,7 +333,15 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
         if (reader.remaining >= 1) {
           const ctrlTypeOffset = reader.absoluteOffset;
           const ctrlType = reader.readUint8();
-          fields.push({ name: "Control Type", value: ctrlType, displayValue: toHex(ctrlType, 2), offset: ctrlTypeOffset, length: 1 });
+          const ctrlName = RPR_CONTROL_TYPES[ctrlType] ?? 'Reserved';
+          fields.push({
+            name: "Control Type",
+            value: ctrlType,
+            displayValue: `${toHex(ctrlType, 2)} (${ctrlName})`,
+            description: 'RPR control frame type (0x01..0x0C defined by IEEE 802.17)',
+            offset: ctrlTypeOffset,
+            length: 1,
+          });
         }
         if (reader.remaining >= 1) {
           const ctrlVerOffset = reader.absoluteOffset;
@@ -270,7 +354,49 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
 
   const headerLength = reader.absoluteOffset - startOffset;
   const payloadOffset = reader.absoluteOffset;
-  const payload = reader.readRemaining();
+  const rawPayload = reader.readRemaining();
+  let payload: Uint8Array = rawPayload;
+
+  if (frameType === 3 && dataProtoType !== null && rawPayload.length > 0) {
+    // Data frame: FCS is the trailing 4 bytes after the declared SDU length
+    // (plus any 802.3/interface padding). Only strip it when a length field
+    // proves the trailing bytes exist, so a captured frame without FCS (the
+    // curated link-rpr-frame sample) keeps its complete inner packet.
+    const declaredLen = declaredSduLength(dataProtoType, rawPayload);
+    if (declaredLen !== null && rawPayload.length - declaredLen >= 4) {
+      const sduEnd = declaredLen;
+      const fcsOffset = payloadOffset + rawPayload.length - 4;
+      const fcsBytes = rawPayload.subarray(rawPayload.length - 4);
+      const padLen = rawPayload.length - 4 - sduEnd;
+      if (padLen > 0) {
+        const padBytes = rawPayload.subarray(sduEnd, rawPayload.length - 4);
+        fields.push({ name: 'Padding', value: padBytes, displayValue: bytesToHex(padBytes), offset: payloadOffset + sduEnd, length: padLen });
+      }
+      fields.push({
+        name: 'FCS (Frame Check Sequence)',
+        value: fcsBytes,
+        displayValue: bytesToHex(fcsBytes, true),
+        description: '32-bit CRC over the protocol type and data; not verified against the original ring stream',
+        offset: fcsOffset,
+        length: 4,
+      });
+      payload = rawPayload.subarray(0, sduEnd);
+    }
+  } else if (frameType === 1 && rawPayload.length > 4) {
+    // Control frame: trailing 4 bytes are the FCS. A 4-byte payload is kept
+    // as control data because it is indistinguishable from a data-only frame.
+    const fcsOffset = payloadOffset + rawPayload.length - 4;
+    const fcsBytes = rawPayload.subarray(rawPayload.length - 4);
+    fields.push({
+      name: 'FCS (Frame Check Sequence)',
+      value: fcsBytes,
+      displayValue: bytesToHex(fcsBytes, true),
+      description: '32-bit CRC over the control type and data; not verified against the original ring stream',
+      offset: fcsOffset,
+      length: 4,
+    });
+    payload = rawPayload.subarray(0, rawPayload.length - 4);
+  }
   context.l2Protocol = "rpr";
 
   const summary = "RPR: " + ftName + " frame, Ringlet: " + ri + ", TTL: " + ttl;
@@ -281,15 +407,19 @@ export function parseRPR(reader: PacketReader, context: ParseContext): ParsedLay
     summary,
     headerLength,
     offset: startOffset,
-    length: headerLength + payload.length,
+    length: headerLength + rawPayload.length,
     fields,
     payload: payload.length > 0 ? payload : null,
     payloadOffset,
     nextProtocol: next,
     docKey: "cd_feature_rpr_message_format",
     color: '#0ea5e9',
-    truncated: reader.truncated ? true : undefined,
-    warnings: reader.truncated ? ["RPR frame truncated"] : undefined,
+    truncated: frameTruncated || reader.truncated ? true : undefined,
+    warnings: warnings.length > 0
+      ? warnings
+      : reader.truncated
+        ? ["RPR frame truncated"]
+        : undefined,
   };
 }
 

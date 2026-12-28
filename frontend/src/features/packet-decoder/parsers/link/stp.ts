@@ -36,9 +36,12 @@ function parseBridgeIdentifier(reader: PacketReader, fieldName: string): { prior
   const priority = (rawPriExt >> 12) * 4096;
   const extId = rawPriExt & 0x0fff;
   const mac = bytesToMac(reader.readBytes(6));
-  const display = `${priority + extId} / ${mac} (Priority: ${priority}, SysID Ext: ${extId})`;
+  // IEEE 802.1s/T: the 16-bit priority field is priority (top 4 bits) plus
+  // the system ID extension / VLAN (low 12 bits). The two must be displayed
+  // as separate components, never summed into a single bridge priority.
+  const display = `${priority} / ${extId} / ${mac}`;
   reader.customField(fieldName, display, display, startOffset, 8, {
-    description: `${fieldName}: priority + system ID extension (VLAN) + MAC`,
+    description: `${fieldName}: priority / system ID extension (VLAN) / MAC`,
     children: [
       {
         name: 'Bridge Priority',
@@ -127,7 +130,7 @@ function parseMstiRecord(sub: PacketReader, index: number): void {
   const mstiPortPri = (mstiPortPriRaw >> 4) * 16; // high nibble only
   const mstiHops = sub.readUint8();
 
-  sub.customField(`MSTI Record ${index} (Instance ${mstiInstance})`, mstiInstance, `Instance: ${mstiInstance}, Root: ${mstiPri + mstiInstance}/${mstiMac}, Cost: ${mstiCost}`, mstiStart, 16, {
+  sub.customField(`MSTI Record ${index} (Instance ${mstiInstance})`, mstiInstance, `Instance: ${mstiInstance}, Root: ${mstiPri} / ${mstiInstance} / ${mstiMac}, Cost: ${mstiCost}`, mstiStart, 16, {
     children: [
       flagsField,
       { name: 'MSTI Instance ID', value: mstiInstance, displayValue: `${mstiInstance} (Priority: ${mstiPri})`, offset: mstiStart + 1, length: 2 },
@@ -154,6 +157,12 @@ export function parseSTP(reader: PacketReader, context: ParseContext): ParsedLay
 
   const startOffset = reader.absoluteOffset;
   const initialCursor = reader.cursor;
+  const warnings: string[] = [];
+  let truncated = false;
+  const markTruncated = (message: string): void => {
+    truncated = true;
+    if (!warnings.includes(message)) warnings.push(message);
+  };
 
   context.metadata['l2Protocol'] = 'stp';
 
@@ -217,53 +226,96 @@ export function parseSTP(reader: PacketReader, context: ParseContext): ParsedLay
   reader.fieldUint16('Forward Delay', { displayValue: (v) => `${(v / 256).toFixed(1)}s (${v})` });
 
   // 3. RSTP extension: Version 1 Length (always 0).
-  if (version >= 2 && reader.remaining >= 1) {
-    reader.fieldUint8('Version 1 Length', { displayValue: (v) => `${v} bytes` });
+  if (version >= 2) {
+    if (reader.remaining >= 1) {
+      reader.fieldUint8('Version 1 Length', { displayValue: (v) => `${v} bytes` });
+    } else {
+      markTruncated('BPDU truncated before the RSTP/MSTP Version 1 Length field');
+    }
   }
 
-  // 4. MSTP extension, bounded by the declared Version 3 Length.
-  if (version === 3 && reader.remaining >= 2) {
-    const v3Len = reader.fieldUint16('Version 3 Length', { displayValue: (v) => `${v} bytes` });
-    if (v3Len >= 64 && v3Len <= reader.remaining) {
-      const baseCursor = reader.cursor;
-      const sub = reader.createSubReader(v3Len);
+  // 4. MSTP extension. Huawei VRP and the vendor documentation capture emit
+  //    Version 3 Length = 0 while still appending the 64-byte fixed MST
+  //    Configuration Identifier + CIST fields directly; other devices fill in
+  //    the real number (>= 64). Both forms must parse identically.
+  if (version === 3) {
+    if (reader.remaining < 2) {
+      markTruncated('MSTP BPDU truncated before the Version 3 Length field');
+    } else {
+      const v3Len = reader.fieldUint16('Version 3 Length', { displayValue: (v) => `${v} bytes` });
+      let regionLen: number;
+      if (v3Len === 0) {
+        // Legacy/VRP default: no explicit length, the MST extension runs to the
+        // end of the bounded BPDU body supplied by LLC.
+        regionLen = reader.remaining;
+      } else {
+        if (v3Len < 64) {
+          markTruncated(`MSTP Version 3 Length ${v3Len} is smaller than the mandatory 64-byte MST configuration`);
+        }
+        if (v3Len > reader.remaining) {
+          markTruncated(`MSTP Version 3 Length ${v3Len} exceeds the ${reader.remaining} remaining bytes`);
+        }
+        regionLen = Math.min(v3Len, reader.remaining);
+      }
 
-      // MST Configuration Identifier (51 bytes).
-      sub.fieldUint8('MST Format Selector');
-      sub.fieldString('MST Configuration Name', 32);
-      sub.fieldUint16('MST Revision Level');
-      sub.fieldBytes('MST Configuration Digest (MD5)', 16);
+      const sub = reader.createSubReader(regionLen);
+      if (sub.remaining < 64) {
+        markTruncated(`MSTP fixed MST configuration truncated: ${sub.remaining} of 64 bytes present`);
+        if (sub.remaining > 0) {
+          const restOffset = sub.absoluteOffset;
+          const rest = sub.readRemaining();
+          sub.customField(
+            'MST Configuration (truncated)',
+            rest,
+            `${rest.length} bytes present (64-byte fixed MST configuration incomplete)`,
+            restOffset,
+            rest.length,
+            { isError: true, tags: ['Truncated'] },
+          );
+        }
+      } else {
+        // MST Configuration Identifier (51 bytes).
+        sub.fieldUint8('MST Format Selector');
+        sub.fieldString('MST Configuration Name', 32);
+        sub.fieldUint16('MST Revision Level');
+        sub.fieldBytes('MST Configuration Digest (MD5)', 16);
 
-      // CIST fields.
-      sub.fieldUint32('CIST Internal Root Path Cost');
-      parseBridgeIdentifier(sub, 'CIST Bridge Identifier');
-      sub.fieldUint8('CIST Remaining Hops');
+        // CIST fields (13 bytes; 51 + 13 = 64 bytes fixed).
+        sub.fieldUint32('CIST Internal Root Path Cost');
+        parseBridgeIdentifier(sub, 'CIST Bridge Identifier');
+        sub.fieldUint8('CIST Remaining Hops');
 
-      // MSTI records, bounded so Ethernet padding is never parsed as records.
-      let mstiIndex = 1;
-      while (sub.remaining >= 16) {
-        parseMstiRecord(sub, mstiIndex);
-        mstiIndex++;
+        // MSTI records: n x 16 bytes after the fixed MST configuration.
+        let mstiIndex = 1;
+        while (sub.remaining >= 16) {
+          parseMstiRecord(sub, mstiIndex);
+          mstiIndex++;
+        }
+        if (sub.remaining > 0) {
+          markTruncated(`MSTP MSTI records truncated: ${sub.remaining} trailing byte(s) present (not a full 16-byte MSTI record)`);
+          const restOffset = sub.absoluteOffset;
+          const rest = sub.readRemaining();
+          sub.customField(
+            'MST Extension Trailing Bytes',
+            rest,
+            `${rest.length} bytes (not a full 16-byte MSTI record)`,
+            restOffset,
+            rest.length,
+            { isError: true, tags: ['Malformed'] },
+          );
+        }
       }
 
       // Copy collected MSTP/CIST/MSTI fields from the bounded sub-reader back into the layer.
       for (const f of sub.fields) {
         reader.addField(f);
       }
-
-      // Align the parent reader past the bounded region.
-      const consumed = reader.cursor - baseCursor;
-      if (consumed === 0) {
-        reader.skip(v3Len);
-      } else if (consumed !== v3Len) {
-        reader.seek(baseCursor + v3Len);
-      }
     }
   }
 
   const headerLength = reader.cursor - initialCursor;
   const protocolName = STP_PROTO_VERSIONS[version]?.split(' ')[0] || 'STP';
-  const summary = `${protocolName}, Root: ${rootId.priority + rootId.extId}/${rootId.mac}, Cost: ${rootPathCost}, Bridge: ${bridgeId.priority + bridgeId.extId}/${bridgeId.mac}`;
+  const summary = `${protocolName}, Root: ${rootId.priority} / ${rootId.extId} / ${rootId.mac}, Cost: ${rootPathCost}, Bridge: ${bridgeId.priority} / ${bridgeId.extId} / ${bridgeId.mac}`;
 
   return {
     id: `layer_stp_${startOffset}`,
@@ -278,6 +330,8 @@ export function parseSTP(reader: PacketReader, context: ParseContext): ParsedLay
     nextProtocol: null,
     docKey: 'cd_feature_mstp_message_format',
     color: '#f59e0b',
+    truncated: truncated ? true : undefined,
+    warnings: warnings.length > 0 ? warnings : undefined,
   };
 }
 

@@ -250,26 +250,25 @@ function collapseAll(): void {
           role="group"
           :aria-label="'协议层 ' + layer.protocol"
         >
-          <button
-            type="button"
-            class="flex w-full flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-ring/40"
-            @click="emit('select-layer', layer)"
-          >
-            <Badge :variant="categoryVariant(layer.layerCategory)" size="sm">{{ layer.layerCategory }}</Badge>
-            <span class="text-[13px] font-semibold text-foreground">{{ layer.protocol }}</span>
-            <span v-if="layer.truncated" class="shrink-0"><TriangleAlert class="size-3.5 text-warning" aria-hidden="true" /></span>
-            <span class="ml-auto font-mono text-[10px] text-muted-foreground tabular-nums">{{ layer.offset }} + {{ layer.length }}B</span>
-            <span
+          <div class="flex items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-bg-hover">
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 flex-wrap items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              @click="emit('select-layer', layer)"
+            >
+              <Badge :variant="categoryVariant(layer.layerCategory)" size="sm">{{ layer.layerCategory }}</Badge>
+              <span class="text-[13px] font-semibold text-foreground">{{ layer.protocol }}</span>
+              <span v-if="layer.truncated" class="shrink-0"><TriangleAlert class="size-3.5 text-warning" aria-hidden="true" /></span>
+              <span class="ml-auto font-mono text-[10px] text-muted-foreground tabular-nums">{{ layer.offset }} + {{ layer.length }}B</span>
+            </button>
+            <button
               v-if="layerDocKey(layer)"
-              role="button"
-              tabindex="0"
-              class="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-accent hover:bg-accent-bg"
+              type="button"
+              class="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-accent outline-none hover:bg-accent-bg focus-visible:ring-2 focus-visible:ring-ring/40"
               title="查看协议文档"
               @click.stop="emit('open-doc', layerDocKey(layer) ?? '')"
-              @keydown.enter.stop="emit('open-doc', layerDocKey(layer) ?? '')"
-              @keydown.space.prevent.stop="emit('open-doc', layerDocKey(layer) ?? '')"
-            >文档</span>
-          </button>
+            >文档</button>
+          </div>
           <div v-if="layer.warnings !== undefined && layer.warnings.length > 0" class="flex items-start gap-1 px-2 pb-1 text-[11px] text-warning">
             <TriangleAlert class="mt-0.5 size-3 shrink-0" aria-hidden="true" />
             <span>{{ layer.warnings.join('；') }}</span>

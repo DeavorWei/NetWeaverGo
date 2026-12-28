@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"math"
 	"regexp"
 	"runtime"
 	"strings"
@@ -1042,7 +1043,7 @@ func TestPacketPcapngFramesBeyondCapNotHexEncoded(t *testing.T) {
 
 	// 白盒验证：EPB/SPB 解码辅助函数本身不再编码 Hex，Hex 只在进入上限内 Frames 时生成。
 	epbBlock := pcapngEPBBlock(le, 0, 4, 4, []byte("DATA"))
-	ef, err := epbFrame(epbBlock, le, 6, 1)
+	ef, err := epbFrame(epbBlock, le, 6, 1, 0)
 	if err != nil {
 		t.Fatalf("epbFrame: %v", err)
 	}
@@ -1070,5 +1071,244 @@ func TestPacketLinkTypeName(t *testing.T) {
 		if got := LinkTypeName(lt); got != want {
 			t.Errorf("LinkTypeName(%d) = %q, 期望 %q", lt, got, want)
 		}
+	}
+}
+
+// pcapngOption 构造单个 IDB 选项（含 4 字节对齐填充）。
+func pcapngOption(order binary.ByteOrder, code uint16, data []byte) []byte {
+	b := make([]byte, 4, 4+len(data)+3)
+	order.PutUint16(b[0:], code)
+	order.PutUint16(b[2:], uint16(len(data)))
+	b = append(b, data...)
+	for len(b)%4 != 0 {
+		b = append(b, 0)
+	}
+	return b
+}
+
+// pcapngIDBWithOptions 构造带可选 IDB 选项的接口描述块。
+func pcapngIDBWithOptions(order binary.ByteOrder, linkType uint16, opts ...[]byte) []byte {
+	body := make([]byte, 8)
+	order.PutUint16(body[0:], linkType)
+	for _, opt := range opts {
+		body = append(body, opt...)
+	}
+	return pcapngBlock(order, blockIDB, body, nil)
+}
+
+// pcapngOffsetOption 构造 if_tsoffset（option code 14）选项。
+func pcapngOffsetOption(order binary.ByteOrder, offset int64) []byte {
+	b := make([]byte, 8)
+	order.PutUint64(b, uint64(offset))
+	return pcapngOption(order, 14, b)
+}
+
+// pcapngResolOption 构造 if_tsresol（option code 9）选项。
+func pcapngResolOption(order binary.ByteOrder, resol uint8) []byte {
+	return pcapngOption(order, 9, []byte{resol})
+}
+
+// pcapngEPBBlockWithIface 构造指定 interface_id 的 EPB。
+func pcapngEPBBlockWithIface(order binary.ByteOrder, ifaceID uint32, tsVal uint64, capLen uint32, origLen uint32, payload []byte) []byte {
+	epPB := make([]byte, 20+len(payload))
+	order.PutUint32(epPB[0:], ifaceID)
+	order.PutUint32(epPB[4:], uint32(tsVal>>32))
+	order.PutUint32(epPB[8:], uint32(tsVal&0xffffffff))
+	order.PutUint32(epPB[12:], capLen)
+	order.PutUint32(epPB[16:], origLen)
+	copy(epPB[20:], payload)
+	return pcapngBlock(order, blockEPB, epPB, nil)
+}
+
+// IDB if_tsoffset：按块字节序读取 8 字节有符号秒偏移并加到 EPB 时间戳秒上。
+func TestPacketPcapngTimestampOffset(t *testing.T) {
+	le := binary.LittleEndian
+	shbLE := pcapngBlock(le, blockSHB, nil, []byte{0x4d, 0x3c, 0x2b, 0x1a})
+	// 小端、负偏移 -3 秒：ts=10.25s -> 7.25s。
+	idbNeg := pcapngIDBWithOptions(le, 1, pcapngOffsetOption(le, -3), pcapngResolOption(le, 6))
+	epNeg := pcapngEPBBlockWithIface(le, 0, 10_250_000, 4, 4, []byte("DATA"))
+	data := append(append(append([]byte{}, shbLE...), idbNeg...), epNeg...)
+	res, err := ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("ParsePcapNG: %v", err)
+	}
+	if res.FrameCount != 1 {
+		t.Fatalf("帧数错误: %+v", res)
+	}
+	if f := res.Frames[0]; f.Sec != 7 || f.Nsec != 250_000_000 {
+		t.Fatalf("负 if_tsoffset 未生效: sec=%d nsec=%d", f.Sec, f.Nsec)
+	}
+
+	// 大端、正偏移 +5 秒：ts=1.5s -> 6.5s。
+	be := binary.BigEndian
+	shbBE := pcapngBlock(be, blockSHB, nil, []byte{0x1a, 0x2b, 0x3c, 0x4d})
+	idbPos := pcapngIDBWithOptions(be, 228, pcapngOffsetOption(be, 5), pcapngResolOption(be, 6))
+	epPos := pcapngEPBBlockWithIface(be, 0, 1_500_000, 4, 4, []byte("DATA"))
+	data = append(append(append([]byte{}, shbBE...), idbPos...), epPos...)
+	res, err = ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("ParsePcapNG(大端): %v", err)
+	}
+	if res.LinkType != 228 || res.FrameCount != 1 {
+		t.Fatalf("大端结果错误: %+v", res)
+	}
+	if f := res.Frames[0]; f.Sec != 6 || f.Nsec != 500_000_000 {
+		t.Fatalf("正 if_tsoffset 未按块字节序生效: sec=%d nsec=%d", f.Sec, f.Nsec)
+	}
+}
+
+// if_tsoffset 与秒数相加必须饱和保护，防止 int64 上下溢。
+func TestPacketPcapngTimestampOffsetOverflow(t *testing.T) {
+	le := binary.LittleEndian
+	block := pcapngEPBBlockWithIface(le, 0, 5_000_000, 4, 4, []byte("DATA"))
+	f, err := epbFrame(block, le, 6, 1, math.MaxInt64)
+	if err != nil {
+		t.Fatalf("epbFrame: %v", err)
+	}
+	if f.Sec != math.MaxInt64 || f.Nsec != 0 {
+		t.Fatalf("正偏移溢出未饱和: sec=%d nsec=%d", f.Sec, f.Nsec)
+	}
+	f, err = epbFrame(block, le, 6, 1, -10)
+	if err != nil {
+		t.Fatalf("epbFrame: %v", err)
+	}
+	if f.Sec != -5 {
+		t.Fatalf("负偏移应得到 -5 秒: sec=%d", f.Sec)
+	}
+	cases := []struct{ a, b, want int64 }{
+		{math.MaxInt64, 1, math.MaxInt64},
+		{math.MinInt64, -1, math.MinInt64},
+		{5, 3, 8},
+		{-5, 3, -2},
+	}
+	for _, c := range cases {
+		if got := addInt64Sat(c.a, c.b); got != c.want {
+			t.Errorf("addInt64Sat(%d, %d) = %d, 期望 %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// if_tsresol 高精度/大分辨率：不再把 n>19 或 shift>63 钳位导致秒数放大。
+func TestPacketPcapngSplitTimestampPrecision(t *testing.T) {
+	cases := []struct {
+		ts       uint64
+		resol    uint8
+		wantSec  int64
+		wantNsec int64
+	}{
+		{10_000_000_000_000_000_000, 19, 1, 0},
+		{12_345_678_901_234_567_899, 19, 1, 234_567_890},
+		{math.MaxUint64, 19, 1, 844_674_407},
+		{math.MaxUint64, 20, 0, 184_467_440},
+		{math.MaxUint64, 25, 0, 1_844},
+		{math.MaxUint64, 30, 0, 0},
+		{1 << 63, 0x80 | 63, 1, 0},
+		{(1 << 63) + (1 << 62), 0x80 | 63, 1, 500_000_000},
+		{(1 << 63) - 1, 0x80 | 63, 0, 999_999_999},
+		{1 << 63, 0x80 | 64, 0, 500_000_000},
+		{1 << 63, 0x80 | 65, 0, 250_000_000},
+		{math.MaxUint64, 0x80 | 64, 0, 999_999_999},
+		{math.MaxUint64, 0, math.MaxInt64, 0},
+		{math.MaxUint64, 0x80, math.MaxInt64, 0},
+	}
+	for _, c := range cases {
+		sec, nsec := splitTimestamp(c.ts, c.resol)
+		if sec != c.wantSec || nsec != c.wantNsec {
+			t.Errorf("splitTimestamp(%d, %d) = (%d, %d), 期望 (%d, %d)", c.ts, c.resol, sec, nsec, c.wantSec, c.wantNsec)
+		}
+	}
+}
+
+// 多 SHB 节：顶层 LinkType 只取首个 IDB，不随后续节覆盖；各节帧使用本节接口。
+func TestPacketPcapngMultiSectionPrimaryLinkType(t *testing.T) {
+	le := binary.LittleEndian
+	shb := pcapngBlock(le, blockSHB, nil, []byte{0x4d, 0x3c, 0x2b, 0x1a})
+	sec1 := append(append([]byte{}, shb...), pcapngIDBWithOptions(le, 228)...)
+	sec1 = append(sec1, pcapngEPBBlockWithIface(le, 0, 1_000_000, 4, 4, []byte("ONE!"))...)
+	sec2 := append(append([]byte{}, shb...), pcapngIDBWithOptions(le, 1)...)
+	sec2 = append(sec2, pcapngEPBBlockWithIface(le, 0, 2_000_000, 4, 4, []byte("TWO!"))...)
+	data := append(append([]byte{}, sec1...), sec2...)
+	res, err := ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("ParsePcapNG: %v", err)
+	}
+	if res.LinkType != 228 || res.LinkTypeName != "Raw IPv4" {
+		t.Fatalf("顶层 LinkType 被后续 SHB 节覆盖: link=%d name=%q", res.LinkType, res.LinkTypeName)
+	}
+	if res.FrameCount != 2 || res.TotalFrames != 2 || res.Truncated {
+		t.Fatalf("多节帧统计错误: %+v", res)
+	}
+	if res.Frames[0].LinkType != 228 || res.Frames[1].LinkType != 1 {
+		t.Fatalf("各节帧应使用本节 IDB 链路类型: %d, %d", res.Frames[0].LinkType, res.Frames[1].LinkType)
+	}
+	if string(res.Frames[1].Data) != "TWO!" || res.Frames[1].LinkTypeName != "Ethernet" {
+		t.Fatalf("第二节帧数据错误: %+v", res.Frames[1])
+	}
+}
+
+// EPB 引用越界 interface_id（含无 IDB 节）时跳过并标记截断，不静默回退 ifaces[0]。
+func TestPacketPcapngEPBOutOfRangeInterface(t *testing.T) {
+	le := binary.LittleEndian
+	shb := pcapngBlock(le, blockSHB, nil, []byte{0x4d, 0x3c, 0x2b, 0x1a})
+	// 第一节声明 2 个接口；第二节只声明 1 个接口，EPB 引用 iface 1 越界。
+	sec1 := append(append([]byte{}, shb...), pcapngIDBWithOptions(le, 228)...)
+	sec1 = append(sec1, pcapngIDBWithOptions(le, 1)...)
+	sec1 = append(sec1, pcapngEPBBlockWithIface(le, 0, 1_000_000, 4, 4, []byte("OKAY"))...)
+	sec2 := append(append([]byte{}, shb...), pcapngIDBWithOptions(le, 1)...)
+	sec2 = append(sec2, pcapngEPBBlockWithIface(le, 1, 2_000_000, 4, 4, []byte("BAD!"))...)
+	data := append(append([]byte{}, sec1...), sec2...)
+	res, err := ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("越界 interface_id 不应使整份导入失败: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 1 || res.TotalFrames != 2 {
+		t.Fatalf("越界 EPB 跳过统计错误: frame=%d total=%d truncated=%v", res.FrameCount, res.TotalFrames, res.Truncated)
+	}
+	if string(res.Frames[0].Data) != "OKAY" || res.Frames[0].LinkType != 228 {
+		t.Fatalf("合法帧解析错误: %+v", res.Frames[0])
+	}
+	// 无 IDB 的节里 EPB 的 interface_id=0 同样视为越界。
+	noIDB := append(append([]byte{}, shb...), pcapngEPBBlockWithIface(le, 0, 3_000_000, 4, 4, []byte("NOPE"))...)
+	res, err = ParsePcap(noIDB, 0)
+	if err != nil {
+		t.Fatalf("无 IDB 节的 EPB 不应使导入失败: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 0 || res.TotalFrames != 1 {
+		t.Fatalf("无 IDB 节异常 EPB 处理错误: frame=%d total=%d truncated=%v", res.FrameCount, res.TotalFrames, res.Truncated)
+	}
+}
+
+// 当前节没有声明 IDB 时，SPB 隐式引用的 interface 0 不存在：
+// 必须跳过该块、计入总帧数并标记截断，不得沿用上一节过期的 LinkType。
+func TestPacketPcapngSPBWithoutInterface(t *testing.T) {
+	le := binary.LittleEndian
+	shb := pcapngBlock(le, blockSHB, nil, []byte{0x4d, 0x3c, 0x2b, 0x1a})
+	spb := pcapngSPBBlock(le, 5, []byte("HELLO\x00\x00\x00"))
+
+	// 1) 从未声明 IDB 的节中直接出现 SPB。
+	data := append(append([]byte{}, shb...), spb...)
+	res, err := ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("无 IDB 节的 SPB 不应使导入失败: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 0 || res.TotalFrames != 1 {
+		t.Fatalf("无 IDB 节 SPB 处理错误: frame=%d total=%d truncated=%v", res.FrameCount, res.TotalFrames, res.Truncated)
+	}
+
+	// 2) 第一节声明 IDB 并解析 SPB 后，第二个 SHB 重置接口表；
+	//    后续无 IDB 节的 SPB 同样必须跳过，不能沿用第一节的 LinkType。
+	sec1 := append(append([]byte{}, shb...), pcapngIDBWithOptions(le, 1)...)
+	sec1 = append(sec1, spb...)
+	sec2 := append(append([]byte{}, shb...), spb...)
+	data = append(append([]byte{}, sec1...), sec2...)
+	res, err = ParsePcap(data, 0)
+	if err != nil {
+		t.Fatalf("第二节无 IDB 的 SPB 不应使导入失败: %v", err)
+	}
+	if !res.Truncated || res.FrameCount != 1 || res.TotalFrames != 2 {
+		t.Fatalf("跨节 SPB 跳过统计错误: frame=%d total=%d truncated=%v", res.FrameCount, res.TotalFrames, res.Truncated)
+	}
+	if string(res.Frames[0].Data) != "HELLO" {
+		t.Fatalf("第一节合法 SPB 解析错误: %+v", res.Frames[0])
 	}
 }

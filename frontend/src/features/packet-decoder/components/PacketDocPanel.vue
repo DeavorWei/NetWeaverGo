@@ -27,7 +27,7 @@ const props = withDefaults(defineProps<{
   requestDocKey: null,
 });
 
-const emit = defineEmits<{ 'load-sample': [hex: string] }>();
+const emit = defineEmits<{ 'load-sample': [hex: string, startProtocol?: string] }>();
 
 // ---------- on-demand caches (zero 4MB JSON in the frontend bundle) ----------
 const indexCache = new Map<string, DocNavNode>();
@@ -204,46 +204,174 @@ async function loadFigures(html: string): Promise<void> {
   figureUrls.value = new Map(figureCache);
 }
 
-/** Inline fallback for a figure whose data could not be loaded. */
-function figureFallbackHtml(imgTag: string): string {
-  const altMatch = /\balt="([^"]*)"/.exec(imgTag);
-  const alt = altMatch?.[1]?.trim() ?? '';
+interface FigureDocument { createElement(tagName: string): HTMLElement }
+type MapImage = Element & {
+  naturalWidth: number;
+  naturalHeight: number;
+  clientWidth: number;
+  clientHeight: number;
+};
+
+/** Build the inline fallback entirely with DOM APIs so untrusted alt text can never become markup. */
+function buildFigureFallback(doc: FigureDocument, img: Element): HTMLElement {
+  const alt = (img.getAttribute('alt') ?? '').trim();
   const label = alt === '' ? '配图加载失败' : '配图加载失败：' + alt;
-  return '<span class="doc-figure-fallback" role="img" aria-label="' + label + '">'
-    + '<img src="' + PLACEHOLDER + '" alt="" aria-hidden="true" data-figure-placeholder="true" />'
-    + '<span class="doc-figure-fallback__text">' + label + '</span>'
-    + '</span>';
+  const fallback = doc.createElement('span');
+  fallback.setAttribute('class', 'doc-figure-fallback');
+  fallback.setAttribute('role', 'img');
+  fallback.setAttribute('aria-label', label);
+  const placeholder = doc.createElement('img');
+  placeholder.setAttribute('src', PLACEHOLDER);
+  placeholder.setAttribute('alt', '');
+  placeholder.setAttribute('aria-hidden', 'true');
+  placeholder.setAttribute('data-figure-placeholder', 'true');
+  const text = doc.createElement('span');
+  text.setAttribute('class', 'doc-figure-fallback__text');
+  text.textContent = label;
+  fallback.appendChild(placeholder);
+  fallback.appendChild(text);
+  return fallback;
 }
 
 function substituteFigures(html: string): string {
   if (html === '') return '';
-  let out = html;
-  let hasFallback = false;
-  for (const [path, url] of figureUrls.value) {
-    if (url === PLACEHOLDER) {
-      hasFallback = true;
+  const doc = new DOMParser().parseFromString('<body>' + html + '</body>', 'text/html');
+  const images = Array.from(doc.body.querySelectorAll<Element>('img[src^="packet-figure://"]'));
+  for (const img of images) {
+    const src = img.getAttribute('src') ?? '';
+    const path = src.slice('packet-figure://'.length);
+    const url = figureUrls.value.get(path);
+    if (url === undefined || url === '') continue;
+    if (SAFE_FIGURE_DATA_URL_RE.test(url) && url !== PLACEHOLDER) {
+      img.setAttribute('src', url);
       continue;
     }
-    if (url === '') continue;
-    out = out.split('packet-figure://' + path).join(url);
+    if (url === PLACEHOLDER) {
+      const parent = img.parentNode;
+      if (parent !== null) parent.replaceChild(buildFigureFallback(doc, img), img);
+    }
   }
-  // Failed figure loads never keep a broken packet-figure:// URL: replace the
-  // whole <img> with a placeholder image plus a visible failure hint.
-  if (hasFallback) {
-    out = out.replace(/<img\b[^>]*>/g, (tag) => {
-      const match = /\bsrc="packet-figure:\/\/([^"]+)"/.exec(tag);
-      if (match === null) return tag;
-      const path = match[1] ?? '';
-      return figureUrls.value.get(path) === PLACEHOLDER ? figureFallbackHtml(tag) : tag;
-    });
-  }
-  return out;
+  return doc.body.innerHTML;
 }
 
 const renderedIntroHtml = computed(() => substituteFigures(sanitizedIntroHtml.value));
 const renderedHtml = computed(() => substituteFigures(sanitizedHtml.value));
 
 const docBodyContainer = ref<HTMLElement | null>(null);
+
+// ---------- image-map hotspots (scale <area coords> with the rendered figure) ----------
+interface AreaMapBinding { img: MapImage; onLoad: () => void }
+let areaMapBindings: AreaMapBinding[] = [];
+let areaMapObserver: ResizeObserver | null = null;
+
+function parseAreaCoords(coords: string): number[] {
+  if (coords.trim() === '') return [];
+  return coords.split(/[\s,]+/).filter((part) => part !== '').map((part) => Number(part)).filter((value) => Number.isFinite(value));
+}
+
+function scaleAreaCoords(shape: string, original: readonly number[], scaleX: number, scaleY: number): string {
+  const round = (value: number): number => Math.round(value);
+  if (shape === 'circle') {
+    const out: number[] = [];
+    for (let i = 0; i + 2 < original.length; i += 3) {
+      const cx = original[i];
+      const cy = original[i + 1];
+      const r = original[i + 2];
+      if (cx === undefined || cy === undefined || r === undefined) break;
+      out.push(round(cx * scaleX), round(cy * scaleY), round(r * ((scaleX + scaleY) / 2)));
+    }
+    return out.join(',');
+  }
+  const out: number[] = [];
+  for (let i = 0; i + 1 < original.length; i += 2) {
+    const x = original[i];
+    const y = original[i + 1];
+    if (x === undefined || y === undefined) break;
+    out.push(round(x * scaleX), round(y * scaleY));
+  }
+  return out.join(',');
+}
+
+function syncAreaMap(img: MapImage, root: HTMLElement): void {
+  const usemap = img.getAttribute('usemap');
+  if (usemap === null || !usemap.startsWith('#') || usemap.length < 2) return;
+  const mapName = usemap.slice(1);
+  // The sanitizer restricts usemap names to [A-Za-z0-9_.:-], so embedding the
+  // name in an attribute selector cannot break out of the quoted value.
+  if (!/^[A-Za-z0-9_.:-]+$/.test(mapName)) return;
+  const selector = 'map[name="' + mapName + '"]';
+  const mapEl = root.querySelector(selector) ?? document.querySelector(selector);
+  if (mapEl === null) return;
+  const naturalWidth = img.naturalWidth;
+  const naturalHeight = img.naturalHeight;
+  const clientWidth = img.clientWidth;
+  const clientHeight = img.clientHeight;
+  const widthScale = naturalWidth > 0 && clientWidth > 0 ? clientWidth / naturalWidth : null;
+  const heightScale = naturalHeight > 0 && clientHeight > 0 ? clientHeight / naturalHeight : null;
+  const scalable = widthScale !== null || heightScale !== null;
+  const scaleX = widthScale ?? heightScale ?? 1;
+  const scaleY = heightScale ?? scaleX;
+  for (const area of Array.from(mapEl.querySelectorAll('area'))) {
+    const stored = area.getAttribute('data-orig-coords');
+    const original = stored ?? area.getAttribute('coords') ?? '';
+    if (stored === null) area.setAttribute('data-orig-coords', original);
+    if (!scalable) {
+      area.setAttribute('coords', original);
+      continue;
+    }
+    const parsed = parseAreaCoords(original);
+    if (parsed.length === 0) continue;
+    const shape = (area.getAttribute('shape') ?? 'rect').toLowerCase();
+    const scaled = scaleAreaCoords(shape, parsed, scaleX, scaleY);
+    if (scaled !== '') area.setAttribute('coords', scaled);
+  }
+}
+
+function teardownAreaMaps(): void {
+  for (const binding of areaMapBindings) {
+    binding.img.removeEventListener('load', binding.onLoad);
+  }
+  areaMapBindings = [];
+  if (areaMapObserver !== null) {
+    areaMapObserver.disconnect();
+    areaMapObserver = null;
+  }
+}
+
+function setupAreaMaps(): void {
+  teardownAreaMaps();
+  const root = docBodyContainer.value;
+  if (root === null) return;
+  const images = Array.from(root.querySelectorAll<MapImage>('img[usemap]'));
+  if (images.length === 0) return;
+  const observer = typeof ResizeObserver !== 'undefined'
+    ? new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const target = entry.target;
+        if (target.tagName === 'IMG') syncAreaMap(target as unknown as MapImage, root);
+      }
+    })
+    : null;
+  areaMapObserver = observer;
+  for (const img of images) {
+    const onLoad = (): void => { syncAreaMap(img, root); };
+    img.addEventListener('load', onLoad);
+    areaMapBindings.push({ img, onLoad });
+    observer?.observe(img);
+    syncAreaMap(img, root);
+  }
+}
+
+// Re-bind after v-html updates so figures/maps rendered in either intro or a section get scaled.
+// While another doc is loading the body DOM is replaced by the loading panel, so tear the
+// observers down; reopening a cached doc then rebinds them as soon as docLoading turns false.
+watch([activeDoc, activeSectionId, renderedIntroHtml, renderedHtml, docLoading], () => {
+  if (docLoading.value) {
+    teardownAreaMaps();
+    return;
+  }
+  void nextTick(setupAreaMaps);
+}, { flush: 'post' });
 
 // ---------- smart click handling ----------
 async function onContentClick(event: MouseEvent): Promise<void> {
@@ -345,6 +473,7 @@ onUnmounted(() => {
     clearTimeout(searchTimer);
     searchTimer = null;
   }
+  teardownAreaMaps();
   document.removeEventListener('pointerdown', onDocumentPointerDown, true);
 });
 
@@ -407,7 +536,7 @@ function loadSample(): void {
   if (doc === null) return;
   const sample = getSampleByDocKey(doc.key);
   if (sample !== undefined) {
-    emit('load-sample', sample.hex);
+    emit('load-sample', sample.hex, sample.startProtocol);
     return;
   }
   const docSample = doc.sampleHex ?? '';
@@ -431,6 +560,10 @@ function onCatalogOpen(key: string): void {
 }
 
 function clearDoc(): void {
+  // Invalidate any in-flight load so a late response cannot reopen the closed doc.
+  loadSeq++;
+  docLoading.value = false;
+  docError.value = '';
   activeKey.value = null;
   activeDoc.value = null;
   activeSectionId.value = '';

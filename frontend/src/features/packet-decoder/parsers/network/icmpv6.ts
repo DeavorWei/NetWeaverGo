@@ -2,7 +2,7 @@
 import type { ParsedLayer, ParseContext, ParsedField } from '../../engine/types';
 import { PacketReader } from '../../engine/PacketReader';
 import { registry } from '../../engine/registry';
-import { bytesToHex, bytesToIPv6, bytesToString, calculateChecksum16, toHex } from '../../engine/utils';
+import { bytesToHex, bytesToIPv6, bytesToMac, bytesToString, calculateChecksum16, toHex } from '../../engine/utils';
 import { IP_PROTOCOLS } from './ipv4';
 
 export const ICMPV6_TYPES: Record<number, string> = {
@@ -12,6 +12,7 @@ export const ICMPV6_TYPES: Record<number, string> = {
   4: 'Parameter Problem',
   100: 'Private experimentation',
   101: 'Private experimentation',
+  127: 'Reserved for expansion of ICMPv6 error messages',
   128: 'Echo Request (Ping6)',
   129: 'Echo Reply (Ping6 Response)',
   130: 'MLD Query (Multicast Listener Query)',
@@ -29,6 +30,9 @@ export const ICMPV6_TYPES: Record<number, string> = {
   142: 'Inverse Neighbor Discovery Advertisement',
   143: 'MLDv2 Report (Multicast Listener Report v2)',
   170: 'SPFC (Subscriber Priority Flow Control)',
+  200: 'Private experimentation',
+  201: 'Private experimentation',
+  255: 'Reserved for expansion of ICMPv6 informational messages',
 };
 
 export const ICMPV6_UNREACHABLE_CODES: Record<number, string> = {
@@ -220,12 +224,14 @@ export function parseICMPv6(reader: PacketReader, context: ParseContext): Parsed
       const oFlag = (flagsVal >> 6) & 0x01;
       const hFlag = (flagsVal >> 5) & 0x01;
       const prf = (flagsVal >> 3) & 0x03;
+      const pFlag = (flagsVal >> 2) & 0x01;
+      const rsvBits = flagsVal & 0x03;
       const prfNames = ['Medium', 'High', 'Reserved', 'Low'];
 
       reader.customField(
         'Flags',
         flagsVal,
-        `${toHex(flagsVal, 2)} (M=${mFlag}, O=${oFlag}, Prf=${prfNames[prf]})`,
+        `${toHex(flagsVal, 2)} (M=${mFlag}, O=${oFlag}, H=${hFlag}, Prf=${prfNames[prf]}, P=${pFlag}, Rsv=${rsvBits})`,
         flagsOffset,
         1,
         {
@@ -265,6 +271,26 @@ export function parseICMPv6(reader: PacketReader, context: ParseContext): Parsed
               offset: flagsOffset,
               length: 1,
               bitOffset: 3,
+              bitLength: 2,
+            },
+            {
+              name: 'Proxy (P)',
+              value: pFlag,
+              displayValue: pFlag ? '1 (Proxy: router acts as proxy)' : '0 (Not a proxy)',
+              description: '代理标识位 (Proxy flag)',
+              offset: flagsOffset,
+              length: 1,
+              bitOffset: 5,
+              bitLength: 1,
+            },
+            {
+              name: 'Reserved (Rsv)',
+              value: rsvBits,
+              displayValue: `${rsvBits} (must be 0)`,
+              description: '2 比特未使用字段, 发送方置 0, 接收方忽略',
+              offset: flagsOffset,
+              length: 1,
+              bitOffset: 6,
               bitLength: 2,
             },
           ],
@@ -460,15 +486,19 @@ function parseNDOptions(reader: PacketReader) {
     ];
 
     if (optType === 1 || optType === 2) {
-      // Source / Target Link-Layer Address
-      if (optTotalLen >= 8) {
-        const mac = reader.readMac();
+      // Source / Target Link-Layer Address: variable length = optTotalLen - 2;
+      // 6 bytes are shown as MAC, every other length as hex.
+      const llAddrLen = Math.max(0, optTotalLen - 2);
+      if (llAddrLen > 0 && reader.remaining >= llAddrLen) {
+        const llBytes = reader.readBytes(llAddrLen);
+        const llValue = llAddrLen === 6 ? bytesToMac(llBytes) : bytesToHex(llBytes);
         optChildren.push({
           name: 'Link-Layer Address',
-          value: mac,
-          displayValue: mac,
+          value: llValue,
+          displayValue: llValue,
+          description: llAddrLen === 6 ? '6 字节链路层 MAC 地址' : `变长链路层地址 (${llAddrLen} 字节, 十六进制)`,
           offset: optStart + 2,
-          length: 6,
+          length: llAddrLen,
         });
       }
     } else if (optType === 3) {
@@ -478,8 +508,10 @@ function parseNDOptions(reader: PacketReader) {
         const flagsVal = reader.readUint8();
         const validLifetime = reader.readUint32();
         const prefLifetime = reader.readUint32();
-        reader.skip(4); // reserved
+        const reserved2Off = reader.absoluteOffset;
+        const reserved2 = reader.readUint32();
         const prefix = reader.readIPv6();
+        const reserved1 = flagsVal & 0x3f;
 
         optChildren.push(
           {
@@ -497,6 +529,15 @@ function parseNDOptions(reader: PacketReader) {
             length: 1,
           },
           {
+            name: 'Reserved1',
+            value: reserved1,
+            displayValue: `${reserved1} (${toHex(reserved1, 2)})`,
+            offset: optStart + 3,
+            length: 1,
+            bitOffset: 2,
+            bitLength: 6,
+          },
+          {
             name: 'Valid Lifetime',
             value: validLifetime,
             displayValue: `${validLifetime} seconds`,
@@ -508,6 +549,13 @@ function parseNDOptions(reader: PacketReader) {
             value: prefLifetime,
             displayValue: `${prefLifetime} seconds`,
             offset: optStart + 8,
+            length: 4,
+          },
+          {
+            name: 'Reserved2',
+            value: reserved2,
+            displayValue: toHex(reserved2, 8),
+            offset: reserved2Off,
             length: 4,
           },
           {
@@ -547,15 +595,25 @@ function parseNDOptions(reader: PacketReader) {
     } else if (optType === 5) {
       // MTU Option
       if (optTotalLen >= 8) {
-        reader.skip(2); // reserved
+        const mtuReservedOff = reader.absoluteOffset;
+        const mtuReserved = reader.readUint16();
         const mtu = reader.readUint32();
-        optChildren.push({
-          name: 'MTU',
-          value: mtu,
-          displayValue: `${mtu} bytes`,
-          offset: optStart + 4,
-          length: 4,
-        });
+        optChildren.push(
+          {
+            name: 'Reserved',
+            value: mtuReserved,
+            displayValue: toHex(mtuReserved, 4),
+            offset: mtuReservedOff,
+            length: 2,
+          },
+          {
+            name: 'MTU',
+            value: mtu,
+            displayValue: `${mtu} bytes`,
+            offset: optStart + 4,
+            length: 4,
+          }
+        );
       }
     } else if (optType === 24) {
       // Route Information Option (RFC 4191): 修复越界读, 按 optTotalLen - 8 限长读取并补零
@@ -637,23 +695,27 @@ function parseNDOptions(reader: PacketReader) {
     } else if (optType === 31) {
       // DNS Search List (DNSSL, RFC 8106): Reserved 2B + Lifetime 4B + 编码域名列表
       if (optTotalLen >= 10) {
-        const reservedOff = reader.absoluteOffset;
-        reader.skip(2);
-        const lifetime = reader.readUint32();
+        // Parse strictly inside this option's own byte range (optTotalLen - 2
+        // bytes after Type/Length); a malformed domain must never walk into
+        // the following ND option.
+        const dnssl = reader.createSubReader(optTotalLen - 2);
+        const reservedOff = dnssl.absoluteOffset;
+        dnssl.skip(2);
+        const lifetime = dnssl.readUint32();
         optChildren.push(
           { name: 'Reserved', value: 0, displayValue: '2 bytes reserved', offset: reservedOff, length: 2 },
           { name: 'Lifetime', value: lifetime, displayValue: `${lifetime} seconds`, offset: reservedOff + 2, length: 4 }
         );
         let guard = 0;
-        while (reader.remaining >= 2 && guard < 16) {
-          const nameStart = reader.absoluteOffset;
+        while (dnssl.remaining >= 1 && guard < 16) {
+          const nameStart = dnssl.absoluteOffset;
           const labels: string[] = [];
           let truncated = false;
-          while (reader.remaining > 0) {
-            const lenByte = reader.readUint8();
+          while (dnssl.remaining > 0) {
+            const lenByte = dnssl.readUint8();
             if (lenByte === 0) break; // 域名终止符
-            if (reader.remaining < lenByte) { truncated = true; break; }
-            labels.push(bytesToString(reader.readBytes(lenByte)));
+            if (dnssl.remaining < lenByte) { truncated = true; break; }
+            labels.push(bytesToString(dnssl.readBytes(lenByte)));
           }
           if (truncated || labels.length === 0) break;
           const domain = labels.join('.');
@@ -662,15 +724,15 @@ function parseNDOptions(reader: PacketReader) {
             value: domain,
             displayValue: domain,
             offset: nameStart,
-            length: reader.absoluteOffset - nameStart,
+            length: dnssl.absoluteOffset - nameStart,
           });
           guard++;
           // 对齐到 8 字节边界
-          const consumed = reader.absoluteOffset - nameStart;
+          const consumed = dnssl.absoluteOffset - nameStart;
           const pad = (8 - (consumed % 8)) % 8;
           if (pad > 0) {
-            if (reader.remaining < pad) break;
-            reader.skip(pad);
+            if (dnssl.remaining < pad) break;
+            dnssl.skip(pad);
           }
         }
       }

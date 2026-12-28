@@ -59,21 +59,47 @@ func escAttr(s string) string {
 		strings.ReplaceAll(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;")
 }
 
+// mediaTags 非白名单媒体/矢量标签：渲染时丢弃标签本身并保留文本子内容，
+// 同时产生 warning 以便感知内容降级（避免静默吞掉图形/公式）。
+var mediaTags = map[string]bool{
+	"svg": true, "math": true, "canvas": true, "video": true, "audio": true,
+	"picture": true, "source": true, "track": true,
+}
+
 // renderNodes 严格白名单序列化一组顶层节点（各节点之间以换行分隔）。
 func renderNodes(nodes []*html.Node) string {
+	return renderNodesWithWarnings(nodes, nil)
+}
+
+// renderNodesWithWarnings 与 renderNodes 相同，并把白名单外媒体标签的降级记录到 warnings。
+func renderNodesWithWarnings(nodes []*html.Node, warnings *[]string) string {
 	var sb strings.Builder
 	for _, n := range nodes {
 		if sb.Len() > 0 {
 			sb.WriteString("\n")
 		}
-		renderNode(&sb, n)
+		renderNode(&sb, n, warnings)
 	}
 	return strings.TrimSpace(sb.String())
 }
 
+// addRenderWarning 记录白名单外媒体标签被降级的事件（同标签去重）。
+func addRenderWarning(warnings *[]string, tag string) {
+	if warnings == nil {
+		return
+	}
+	msg := "已移除白名单外的媒体标签 <" + tag + ">（仅保留文本内容）"
+	for _, w := range *warnings {
+		if w == msg {
+			return
+		}
+	}
+	*warnings = append(*warnings, msg)
+}
+
 // renderNode 递归序列化单个节点：未知标签退化为纯子内容（unwrap），
 // 空锚点不输出（其定位信息已收入 anchorSectionMap）。
-func renderNode(sb *strings.Builder, n *html.Node) {
+func renderNode(sb *strings.Builder, n *html.Node, warnings *[]string) {
 	switch n.Type {
 	case html.TextNode:
 		sb.WriteString(escText(n.Data))
@@ -84,9 +110,12 @@ func renderNode(sb *strings.Builder, n *html.Node) {
 	}
 	tag := strings.ToLower(n.Data)
 	if !safeTags[tag] {
+		if mediaTags[tag] {
+			addRenderWarning(warnings, tag)
+		}
 		// 未知标签：丢弃标签本身，保留子内容，避免文本丢失。
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			renderNode(sb, c)
+			renderNode(sb, c, warnings)
 		}
 		return
 	}
@@ -107,7 +136,7 @@ func renderNode(sb *strings.Builder, n *html.Node) {
 	}
 	sb.WriteString(">")
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		renderNode(sb, c)
+		renderNode(sb, c, warnings)
 	}
 	sb.WriteString("</" + tag + ">")
 }
@@ -144,14 +173,14 @@ func collectRenderedAnchorsIn(rendered, sectionID string, anchors map[string]str
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode {
 			if id, ok := attrValue(n, "id"); ok {
-				if trimmed := strings.TrimSpace(id); trimmed != "" {
-					anchors[trimmed] = sectionID
+				if strings.TrimSpace(id) != "" {
+					anchors[id] = sectionID
 				}
 			}
 			if strings.EqualFold(n.Data, "a") {
 				if name, ok := attrValue(n, "name"); ok {
-					if trimmed := strings.TrimSpace(name); trimmed != "" {
-						anchors[trimmed] = sectionID
+					if strings.TrimSpace(name) != "" {
+						anchors[name] = sectionID
 					}
 				}
 			}

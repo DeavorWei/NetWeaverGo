@@ -13,19 +13,78 @@ const DHCP_MESSAGE_TYPES: Record<number, string> = {
   6: 'NAK (6)',
   7: 'Release (7)',
   8: 'Inform (8)',
+  9: 'FORCERENEW (9)',
+  10: 'LEASEQUERY (10)',
+  11: 'LEASEUNASSIGNED (11)',
+  12: 'LEASEUNKNOWN (12)',
+  13: 'LEASEACTIVE (13)',
+};
+
+const DHCP_SUBOPTION_NAMES: Record<number, string> = {
+  1: 'Agent Circuit ID',
+  2: 'Agent Remote ID',
+  3: 'Reserved (Sub-option 3)',
+  4: 'DOCSIS Device Class',
+  5: 'Link Selection',
+  6: 'Subscriber-ID',
+  7: 'RADIUS Attributes',
+  8: 'Authentication',
+  9: 'Vendor-Specific Information',
+  10: 'Relay Agent Flags',
+  11: 'Server Identifier Override',
 };
 
 const DHCP_OPTION_NAMES: Record<number, string> = {
+  0: 'Pad',
   1: 'Subnet Mask',
+  2: 'Time Offset',
   3: 'Router',
   4: 'Time Server',
+  5: 'Name Server',
   6: 'Domain Name Server',
+  7: 'Log Server',
+  8: 'Cookie Server',
+  9: 'LPR Server',
+  10: 'Impress Server',
+  11: 'Resource Location Server',
   12: 'Host Name',
+  13: 'Boot File Size',
+  14: 'Merit Dump File',
   15: 'Domain Name',
+  16: 'Swap Server',
+  17: 'Root Path',
+  18: 'Extensions Path',
+  19: 'IP Forwarding Enable/Disable',
+  20: 'Non-Local Source Routing Enable/Disable',
+  21: 'Policy Filter',
+  22: 'Maximum Datagram Reassembly Size',
+  23: 'Default IP Time-to-live',
+  24: 'Path MTU Aging Timeout',
+  25: 'Path MTU Plateau Table',
+  26: 'Interface MTU',
+  27: 'All Subnets are Local',
   28: 'Broadcast Address',
+  29: 'Perform Mask Discovery',
+  30: 'Mask Supplier',
+  31: 'Perform Router Discovery',
+  32: 'Router Solicitation Address',
   33: 'Static Route',
+  34: 'Trailer Encapsulation',
+  35: 'ARP Cache Timeout',
+  36: 'Ethernet Encapsulation',
+  37: 'TCP Default TTL',
+  38: 'TCP Keepalive Interval',
+  39: 'TCP Keepalive Garbage',
+  40: 'Network Information Service Domain',
+  41: 'Network Information Servers',
   42: 'Network Time Protocol Servers',
   43: 'Vendor Specific Information',
+  44: 'NetBIOS over TCP/IP Name Server',
+  45: 'NetBIOS over TCP/IP Datagram Distribution Server',
+  46: 'NetBIOS over TCP/IP Node Type',
+  47: 'NetBIOS over TCP/IP Scope',
+  48: 'X Window System Font Server',
+  49: 'X Window System Display Manager',
   50: 'Requested IP Address',
   51: 'IP Address Lease Time',
   52: 'Option Overload',
@@ -38,9 +97,89 @@ const DHCP_OPTION_NAMES: Record<number, string> = {
   59: 'Rebinding Time Value (T2)',
   60: 'Vendor Class Identifier',
   61: 'Client Identifier',
+  62: 'NetWare/IP Domain',
+  63: 'NetWare/IP Option',
+  64: 'Network Information Service+ Domain',
+  65: 'Network Information Service+ Servers',
+  66: 'TFTP Server Name',
+  67: 'Bootfile Name',
+  68: 'Mobile IP Home Agent',
+  69: 'Simple Mail Transport Protocol (SMTP) Server',
+  70: 'Post Office Protocol (POP3) Server',
+  71: 'Network News Transport Protocol (NNTP) Server',
+  72: 'Default World Wide Web (WWW) Server',
+  73: 'Default Finger Server',
+  74: 'Default Internet Relay Chat (IRC) Server',
+  75: 'StreetTalk Server',
+  76: 'StreetTalk Directory Assistance (STDA) Server',
+  77: 'User-Class',
+  78: 'Directory Agent',
+  79: 'Service Scope',
+  80: 'Rapid Commit',
+  81: 'Client FQDN',
   82: 'Relay Agent Information',
+  83: 'iSNS',
+  84: 'REMOVED/Unassigned',
+  85: 'NDS Servers',
+  86: 'NDS Tree Name',
+  87: 'NDS Context',
+  88: 'BCMCS Controller Domain Name List',
+  89: 'BCMCS Controller IPv4 Address',
+  90: 'Authentication',
+  91: 'Client Last Transaction Time',
+  92: 'Associated IP',
+  93: 'Client System',
+  94: 'Client NDI',
+  95: 'LDAP',
+  96: 'IPv6 Transition',
+  97: 'UUID/GUID',
+  98: 'User-Auth',
+  99: 'GEOCONF_CIVIC',
+  100: 'PCode',
+  101: 'TCode',
+  112: 'Netinfo Address',
+  113: 'Netinfo Tag',
+  114: 'URL',
+  116: 'Auto-Config',
+  117: 'Name Service Search',
+  118: 'Subnet Selection',
   119: 'Domain Search',
+  120: 'SIP Servers DHCP Option',
   121: 'Classless Static Route',
+  122: 'CCC',
+  123: 'GeoConf Option',
+  124: 'V-I Vendor Class',
+  125: 'V-I Vendor-Specific Information',
+  128: 'PXE - undefined (vendor specific)',
+  129: 'PXE - undefined (vendor specific)',
+  130: 'PXE - undefined (vendor specific)',
+  131: 'PXE - undefined (vendor specific)',
+  132: 'PXE - undefined (vendor specific)',
+  133: 'PXE - undefined (vendor specific)',
+  134: 'PXE - undefined (vendor specific)',
+  135: 'PXE - undefined (vendor specific)',
+  136: 'OPTION_PANA_AGENT',
+  137: 'OPTION_V4_LOST',
+  138: 'OPTION_CAPWAP_AC_V4',
+  139: 'OPTION-IPv4_Address-MoS',
+  140: 'OPTION-IPv4_FQDN-MoS',
+  141: 'SIP UA Configuration Service Domains',
+  142: 'OPTION-IPv4_Address-ANDSF',
+  143: 'OPTION-IPv6_Address-ANDSF',
+  144: 'GeoLoc',
+  150: 'TFTP Server Address',
+  175: 'Etherboot (Tentatively Assigned - 2005-06-23)',
+  176: 'IP Telephone (Tentatively Assigned - 2005-06-23)',
+  177: 'Etherboot (Tentatively Assigned - 2005-06-23)',
+  208: 'PXELINUX Magic',
+  209: 'Configuration File',
+  210: 'Path Prefix',
+  211: 'Reboot Time',
+  212: '6RD',
+  213: 'Access Network Domain Name',
+  220: 'Subnet Allocation',
+  221: 'Virtual Subnet Selection',
+  255: 'End',
 };
 
 export function parseDHCP(reader: PacketReader): ParsedLayer | null {
@@ -176,117 +315,85 @@ export function parseDHCP(reader: PacketReader): ParsedLayer | null {
     length: chaddrBytes.length,
   });
 
-  // Bytes 44-107: sname (64B), Bytes 108-235: file (128B), 之后为 Magic Cookie / vend 区域
-  const remainingBeforeOpts = reader.remaining;
-  let cookieOffsetInRemaining = -1;
-  const peeked = reader.peekBytes(remainingBeforeOpts);
-  for (let i = 0; i + 4 <= peeked.length; i++) {
-    if (peeked[i] === 0x63 && peeked[i + 1] === 0x82 && peeked[i + 2] === 0x53 && peeked[i + 3] === 0x63) {
-      cookieOffsetInRemaining = i;
-      break;
-    }
-  }
+  let dhcpMsgType = '';
+  let isDhcpCookie = false;
+  const magicCookieOffset = startOffset + 236;
 
-  if (cookieOffsetInRemaining >= 0) {
-    if (cookieOffsetInRemaining >= 192) {
-      const snameOff = reader.absoluteOffset;
-      const snameBytes = reader.readBytes(64);
-      const snameStr = bytesToString(snameBytes).replace(/\0/g, '').trim();
-      fields.push({
-        name: 'Server Host Name (sname)',
-        value: snameStr,
-        displayValue: snameStr || 'Not given',
-        offset: snameOff,
-        length: 64,
-      });
-
-      const fileOff = reader.absoluteOffset;
-      const fileBytes = reader.readBytes(128);
-      const fileStr = bytesToString(fileBytes).replace(/\0/g, '').trim();
-      fields.push({
-        name: 'Boot File Name (file)',
-        value: fileStr,
-        displayValue: fileStr || 'Not given',
-        offset: fileOff,
-        length: 128,
-      });
-      const extraPad = cookieOffsetInRemaining - 192;
-      if (extraPad > 0) reader.skip(extraPad);
-    } else {
-      const snameLen = Math.min(64, cookieOffsetInRemaining);
-      const snameOff = reader.absoluteOffset;
-      const snameBytes = reader.readBytes(snameLen);
-      const snameStr = bytesToString(snameBytes).replace(/\0/g, '').trim();
-      fields.push({
-        name: 'Server Host Name (sname)',
-        value: snameStr,
-        displayValue: snameStr || 'Not given',
-        offset: snameOff,
-        length: snameBytes.length,
-      });
-      const remFile = cookieOffsetInRemaining - snameLen;
-      if (remFile > 0) {
-        const fileOff = reader.absoluteOffset;
-        const fileBytes = reader.readBytes(remFile);
-        const fileStr = bytesToString(fileBytes).replace(/\0/g, '').trim();
-        fields.push({
-          name: 'Boot File Name (file)',
-          value: fileStr,
-          displayValue: fileStr || 'Not given',
-          offset: fileOff,
-          length: fileBytes.length,
-        });
+  // Bytes 44-107: sname (64B), Bytes 108-235: file (128B).
+  // RFC 2131/2132: for a complete fixed header the 4-byte Magic Cookie lives
+  // at the fixed BOOTP offset 236 (immediately after file), never somewhere
+  // inside sname/file text. Only a frame shorter than the 236-byte fixed
+  // header (truncated/compact capture) falls back to locating the cookie in
+  // the bytes that are actually present.
+  const shortBootpFrame = reader.length < 236;
+  let cookiePos = -1;
+  if (shortBootpFrame) {
+    const rest = reader.peekBytes(reader.remaining);
+    for (let i = 0; i + 4 <= rest.length; i++) {
+      if (rest[i] === 0x63 && rest[i + 1] === 0x82 && rest[i + 2] === 0x53 && rest[i + 3] === 0x63) {
+        cookiePos = reader.absoluteOffset + i;
+        break;
       }
     }
   } else {
-    const snameLen = Math.min(64, reader.remaining);
-    if (snameLen > 0) {
-      const snameOff = reader.absoluteOffset;
-      const snameBytes = reader.readBytes(snameLen);
-      const snameStr = bytesToString(snameBytes).replace(/\0/g, '').trim();
-      fields.push({
-        name: 'Server Host Name (sname)',
-        value: snameStr,
-        displayValue: snameStr || 'Not given',
-        offset: snameOff,
-        length: snameBytes.length,
-      });
-    }
-    const fileLen = Math.min(128, reader.remaining);
-    if (fileLen > 0) {
-      const fileOff = reader.absoluteOffset;
-      const fileBytes = reader.readBytes(fileLen);
-      const fileStr = bytesToString(fileBytes).replace(/\0/g, '').trim();
-      fields.push({
-        name: 'Boot File Name (file)',
-        value: fileStr,
-        displayValue: fileStr || 'Not given',
-        offset: fileOff,
-        length: fileBytes.length,
-      });
-    }
+    cookiePos = magicCookieOffset;
   }
 
-  let dhcpMsgType = '';
-
-  // Magic Cookie 检查: 0x63825363 为 DHCP, 否则为纯 BOOTP (RFC 951)
-  let isDhcpCookie = false;
-  if (reader.remaining >= 4) {
-    const cookieOff = reader.absoluteOffset;
-    const cookie = reader.readUint32();
-    isDhcpCookie = cookie === 0x63825363;
-
+  const snameLen =
+    shortBootpFrame && cookiePos >= 0
+      ? Math.max(0, Math.min(64, cookiePos - reader.absoluteOffset))
+      : Math.min(64, reader.remaining);
+  if (snameLen > 0) {
+    const snameOff = reader.absoluteOffset;
+    const snameBytes = reader.readBytes(snameLen);
+    const snameStr = bytesToString(snameBytes).replace(/\0/g, '').trim();
     fields.push({
-      name: isDhcpCookie ? 'Magic Cookie (DHCP)' : 'Magic Cookie (BOOTP vend area follows)',
-      value: cookie,
-      displayValue: isDhcpCookie ? 'DHCP (0x63825363)' : toHex(cookie, 8),
+      name: 'Server Host Name (sname)',
+      value: snameStr,
+      displayValue: snameStr || 'Not given',
+      offset: snameOff,
+      length: snameBytes.length,
+    });
+  }
+  const fileLen =
+    shortBootpFrame && cookiePos >= 0
+      ? Math.max(0, Math.min(128, cookiePos - reader.absoluteOffset))
+      : Math.min(128, reader.remaining);
+  if (fileLen > 0) {
+    const fileOff = reader.absoluteOffset;
+    const fileBytes = reader.readBytes(fileLen);
+    const fileStr = bytesToString(fileBytes).replace(/\0/g, '').trim();
+    fields.push({
+      name: 'Boot File Name (file)',
+      value: fileStr,
+      displayValue: fileStr || 'Not given',
+      offset: fileOff,
+      length: fileBytes.length,
+    });
+  }
+
+  // Magic Cookie check at the fixed BOOTP offset 236 (44 + 64 + 128).
+  // A pure BOOTP packet (RFC 951) has no magic cookie: its 64-byte
+  // Vendor-Specific Area starts at offset 236 and is shown in full.
+  if (
+    cookiePos >= 0 &&
+    reader.absoluteOffset === cookiePos &&
+    reader.remaining >= 4 &&
+    reader.peekUint32(0) === 0x63825363
+  ) {
+    const cookieOff = reader.absoluteOffset;
+    reader.skip(4);
+    isDhcpCookie = true;
+    fields.push({
+      name: 'Magic Cookie (DHCP)',
+      value: 0x63825363,
+      displayValue: 'DHCP (0x63825363)',
       offset: cookieOff,
       length: 4,
     });
 
-    if (isDhcpCookie) {
-      // Parse DHCP Options
-      while (reader.remaining > 0) {
+    // Parse DHCP Options
+    while (reader.remaining > 0) {
         const optOff = reader.absoluteOffset;
         const optCode = reader.readUint8();
 
@@ -412,6 +519,24 @@ export function parseDHCP(reader: PacketReader): ParsedLayer | null {
             break;
           }
 
+          case 52: { // Option Overload (RFC 2132): bit 0 -> file, bit 1 -> sname
+            if (optValBytes.length >= 1) {
+              const overload = optValBytes[0] ?? 0;
+              const overloadNames: string[] = [];
+              if ((overload & 0x01) !== 0) overloadNames.push('file field');
+              if ((overload & 0x02) !== 0) overloadNames.push('sname field');
+              optDisplay = `0x${toHex(overload, 2).slice(2)} (${overloadNames.length > 0 ? overloadNames.join(' + ') : 'no overload'})`;
+              optChildren.push({
+                name: 'Overload Flags',
+                value: overload,
+                displayValue: `${toHex(overload, 2)} (${overloadNames.length > 0 ? overloadNames.join(' + ') : 'no overload'})`,
+                offset: optOff + 2,
+                length: 1,
+              });
+            }
+            break;
+          }
+
           case 82: { // Relay Agent Information
             // 修复 subLen === 0 时的错位 (不再 Math.max(1, subLen)), 越界立即终止
             let subCur = 0;
@@ -423,7 +548,7 @@ export function parseDHCP(reader: PacketReader): ParsedLayer | null {
                 break; // 无效边界, 停止解析防止错位
               }
               const subData = optValBytes.subarray(subCur + 2, subCur + 2 + subLen);
-              const subName = subCode === 1 ? 'Agent Circuit ID' : subCode === 2 ? 'Agent Remote ID' : `Sub-option ${subCode}`;
+              const subName = DHCP_SUBOPTION_NAMES[subCode] ?? `Sub-option ${subCode}`;
               subFields.push({
                 name: subName,
                 value: bytesToString(subData) || bytesToHex(subData),
@@ -475,21 +600,19 @@ export function parseDHCP(reader: PacketReader): ParsedLayer | null {
           children: optChildren,
         });
       }
-    } else {
-      // 纯 BOOTP (RFC 951): Magic Cookie 缺失时解析 64 字节 Vendor-Specific Area (vend)
-      const vendLen = Math.min(64, reader.remaining);
-      if (vendLen > 0) {
-        const vendOff = reader.absoluteOffset;
-        const vendBytes = reader.readBytes(vendLen);
-        fields.push({
-          name: 'Vendor-Specific Area (vend)',
-          value: bytesToHex(vendBytes),
-          displayValue: `${vendBytes.length} bytes (${bytesToHex(vendBytes)})`,
-          offset: vendOff,
-          length: vendBytes.length,
-        });
-      }
-    }
+  } else if (!shortBootpFrame && reader.absoluteOffset === magicCookieOffset && reader.remaining > 0) {
+    // 纯 BOOTP (RFC 951): no magic cookie at offset 236, so the complete
+    // 64-byte Vendor-Specific Area (vend) starts here.
+    const vendLen = Math.min(64, reader.remaining);
+    const vendOff = reader.absoluteOffset;
+    const vendBytes = reader.readBytes(vendLen);
+    fields.push({
+      name: 'Vendor-Specific Area (vend)',
+      value: bytesToHex(vendBytes),
+      displayValue: `${vendBytes.length} bytes (${bytesToHex(vendBytes)})`,
+      offset: vendOff,
+      length: vendBytes.length,
+    });
   }
 
   const totalLength = reader.absoluteOffset - startOffset;

@@ -43,6 +43,33 @@ function formatNtpShortUnsigned(raw: number): string {
   return `${(secs * 1000).toFixed(4)} ms (${secs.toFixed(6)} s)`;
 }
 
+interface NtpExtensionField {
+  pos: number;
+  type: number;
+  len: number;
+  data: Uint8Array;
+}
+
+/**
+ * Parse as many RFC 7822 extension fields as form a valid prefix.
+ * Field Type 0 is reserved; a legacy MAC's key ID is a 32-bit value whose
+ * high 16 bits are typically 0, so rejecting type 0 prevents a key ID such
+ * as 0x00000010 (low 16 bits = 16) from being mistaken for an extension.
+ */
+function parseNtpExtensionPrefix(tail: Uint8Array): { fields: NtpExtensionField[]; consumed: number } {
+  const fields: NtpExtensionField[] = [];
+  let pos = 0;
+  while (pos + 4 <= tail.length) {
+    const type = ((tail[pos] ?? 0) << 8) | (tail[pos + 1] ?? 0);
+    const len = ((tail[pos + 2] ?? 0) << 8) | (tail[pos + 3] ?? 0);
+    if (type === 0) break;
+    if (len < 16 || len % 4 !== 0 || pos + len > tail.length) break;
+    fields.push({ pos, type, len, data: tail.subarray(pos + 4, pos + len) });
+    pos += len;
+  }
+  return { fields, consumed: pos };
+}
+
 export function parseNTP(reader: PacketReader): ParsedLayer | null {
   if (reader.remaining < 4) return null;
 
@@ -102,16 +129,64 @@ export function parseNTP(reader: PacketReader): ParsedLayer | null {
         { name: 'Data Offset', value: dataOffset, displayValue: `${dataOffset}`, offset: seqOff + 6, length: 2 },
         { name: 'Data Count', value: dataCount, displayValue: `${dataCount}`, offset: seqOff + 8, length: 2 }
       );
-    }
-    const payload = reader.readRemaining();
-    if (payload.length > 0) {
-      fields.push({
-        name: mode === 6 ? 'Control Message Data' : 'Private Use Data',
-        value: bytesToHex(payload.subarray(0, Math.min(32, payload.length))),
-        displayValue: `${payload.length} bytes of ${mode === 6 ? 'control' : 'private'} data`,
-        offset: reader.absoluteOffset - payload.length,
-        length: payload.length,
-      });
+      // Split control data per Huawei NTP control-message format:
+      // Data (Count octets) / Padding (2B) / Authenticator (12B).
+      const dataLen = Math.min(dataCount, reader.remaining);
+      if (dataLen > 0) {
+        const dataOff = reader.absoluteOffset;
+        const dataBytes = reader.readBytes(dataLen);
+        fields.push({
+          name: 'Control Message Data',
+          value: bytesToHex(dataBytes.subarray(0, Math.min(32, dataBytes.length))),
+          displayValue: `${dataBytes.length} bytes of control data`,
+          offset: dataOff,
+          length: dataBytes.length,
+        });
+      }
+      if (reader.remaining >= 2) {
+        const padOff = reader.absoluteOffset;
+        const padBytes = reader.readBytes(2);
+        fields.push({
+          name: 'Padding',
+          value: bytesToHex(padBytes),
+          displayValue: bytesToHex(padBytes),
+          offset: padOff,
+          length: 2,
+        });
+      }
+      if (reader.remaining >= 12) {
+        const authOff = reader.absoluteOffset;
+        const authBytes = reader.readBytes(12);
+        fields.push({
+          name: 'Authenticator',
+          value: bytesToHex(authBytes),
+          displayValue: `${bytesToHex(authBytes)} (12 bytes)`,
+          offset: authOff,
+          length: 12,
+        });
+      }
+      if (reader.remaining > 0) {
+        const trailingOff = reader.absoluteOffset;
+        const trailing = reader.readRemaining();
+        fields.push({
+          name: 'Control Trailing Data',
+          value: bytesToHex(trailing),
+          displayValue: `${trailing.length} bytes`,
+          offset: trailingOff,
+          length: trailing.length,
+        });
+      }
+    } else {
+      const payload = reader.readRemaining();
+      if (payload.length > 0) {
+        fields.push({
+          name: mode === 6 ? 'Control Message Data' : 'Private Use Data',
+          value: bytesToHex(payload.subarray(0, Math.min(32, payload.length))),
+          displayValue: `${payload.length} bytes of ${mode === 6 ? 'control' : 'private'} data`,
+          offset: reader.absoluteOffset - payload.length,
+          length: payload.length,
+        });
+      }
     }
     const shortLen = reader.absoluteOffset - startOffset;
     return {
@@ -233,51 +308,85 @@ export function parseNTP(reader: PacketReader): ParsedLayer | null {
 
   fields.push(refTs, orgTs, rxTs, txTs);
 
-  // NTPv4 Extension Fields (RFC 7822) vs Legacy MAC (20B/24B)
-  if (reader.remaining >= 4) {
-    const extLen = reader.peekUint16(2);
-    if (extLen >= 16 && extLen % 4 === 0 && reader.remaining >= extLen) {
-      // RFC 7822 扩展字段链: Field Type 2B + Length 2B (>= 16, 4 字节对齐)
-      while (reader.remaining >= 4) {
-        const fOff = reader.absoluteOffset;
-        const fType = reader.readUint16();
-        const fLen = reader.readUint16();
-        if (fLen < 16 || fLen % 4 !== 0 || fLen - 4 > reader.remaining) break; // 非法长度, 终止
-        const fData = reader.readBytes(fLen - 4);
+  // NTPv4 Extension Fields (RFC 7822) vs Legacy MAC (20B/24B).
+  // Parse valid extension-field chain prefixes first; a legacy MAC may follow
+  // the chain, and a legacy MAC alone must not be misread as an extension
+  // just because its Key-ID low 16 bits look like a valid length.
+  const tailStartOffset = reader.absoluteOffset;
+  const tail = reader.readRemaining();
+  if (tail.length > 0) {
+    const chain = parseNtpExtensionPrefix(tail);
+    const leftover = tail.length - chain.consumed;
+    const validTrailingMac = leftover === 0 || leftover === 12 || leftover === 20 || leftover === 24;
+    let useChain = chain.fields.length > 0 && validTrailingMac;
+    if (
+      useChain &&
+      (tail.length === 20 || tail.length === 24) &&
+      chain.fields.length === 1 &&
+      (chain.fields[0]?.type ?? 0) < 0x0100
+    ) {
+      // One 20/24B field with a small leading value is a legacy MAC
+      // (Key ID + 16/20B digest), not a registered extension field.
+      useChain = false;
+    }
+
+    let pos = 0;
+    if (useChain) {
+      for (const field of chain.fields) {
+        const fOff = tailStartOffset + field.pos;
         fields.push({
           name: 'Extension Field',
-          value: toHex(fType, 4),
-          displayValue: `Field Type: ${toHex(fType, 4)}, Length: ${fLen} bytes`,
+          value: toHex(field.type, 4),
+          displayValue: `Field Type: ${toHex(field.type, 4)}, Length: ${field.len} bytes`,
           offset: fOff,
-          length: fLen,
+          length: field.len,
           children: [
-            { name: 'Field Type', value: fType, displayValue: toHex(fType, 4), offset: fOff, length: 2 },
-            { name: 'Field Length', value: fLen, displayValue: `${fLen} bytes`, offset: fOff + 2, length: 2 },
-            { name: 'Field Value', value: bytesToHex(fData), displayValue: bytesToHex(fData), offset: fOff + 4, length: fData.length },
+            { name: 'Field Type', value: field.type, displayValue: toHex(field.type, 4), offset: fOff, length: 2 },
+            { name: 'Field Length', value: field.len, displayValue: `${field.len} bytes`, offset: fOff + 2, length: 2 },
+            { name: 'Field Value', value: bytesToHex(field.data), displayValue: bytesToHex(field.data), offset: fOff + 4, length: field.data.length },
           ],
         });
       }
-    } else {
-      // Legacy MAC: Key ID (4B) + Digest (16B 或 20B)
-      const keyIdOff = reader.absoluteOffset;
-      const keyId = reader.readUint32();
-      fields.push({
-        name: 'Key Identifier (Legacy MAC)',
-        value: keyId,
-        displayValue: toHex(keyId, 8),
-        offset: keyIdOff,
-        length: 4,
-      });
+      pos = chain.consumed;
+    }
 
-      if (reader.remaining > 0) {
-        const macOff = reader.absoluteOffset;
-        const macBytes = reader.readRemaining();
+    if (pos < tail.length) {
+      if (tail.length - pos >= 4) {
+        // Legacy MAC: Key ID (4B) + Digest (16B or 20B; the trailing MAC
+        // after an extension chain is supported as well).
+        const keyIdOff = tailStartOffset + pos;
+        const keyId =
+          (((tail[pos] ?? 0) << 24) |
+            ((tail[pos + 1] ?? 0) << 16) |
+            ((tail[pos + 2] ?? 0) << 8) |
+            (tail[pos + 3] ?? 0)) >>>
+          0;
         fields.push({
-          name: 'Message Authentication Code (MAC)',
-          value: bytesToHex(macBytes),
-          displayValue: `${bytesToHex(macBytes)} (${macBytes.length} bytes digest)`,
-          offset: macOff,
-          length: macBytes.length,
+          name: 'Key Identifier (Legacy MAC)',
+          value: keyId,
+          displayValue: toHex(keyId, 8),
+          offset: keyIdOff,
+          length: 4,
+        });
+        const macBytes = tail.subarray(pos + 4);
+        if (macBytes.length > 0) {
+          const macOff = keyIdOff + 4;
+          fields.push({
+            name: 'Message Authentication Code (MAC)',
+            value: bytesToHex(macBytes),
+            displayValue: `${bytesToHex(macBytes)} (${macBytes.length} bytes digest)`,
+            offset: macOff,
+            length: macBytes.length,
+          });
+        }
+      } else {
+        const leftoverBytes = tail.subarray(pos);
+        fields.push({
+          name: 'Authentication Trailer',
+          value: bytesToHex(leftoverBytes),
+          displayValue: `${leftoverBytes.length} bytes`,
+          offset: tailStartOffset + pos,
+          length: leftoverBytes.length,
         });
       }
     }

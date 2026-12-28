@@ -84,8 +84,13 @@ function decodeUniversalValue(tagNumber: number, data: Uint8Array): unknown {
 }
 
 /** Arbitrary-width two's-complement signed INTEGER via BigInt. */
-export function decodeSignedInteger(data: Uint8Array): bigint | number {
+export function decodeSignedInteger(data: Uint8Array): bigint | number | string {
   if (data.length === 0) return 0;
+  // Bound BigInt work: a multi-megabyte INTEGER must not be accumulated
+  // quadratically. Return a short hex preview for oversized values instead.
+  if (data.length > 64) {
+    return `0x${bytesToHex(data.subarray(0, 16))}... (${data.length} bytes)`;
+  }
   let val = 0n;
   for (const b of data) {
     val = (val << 8n) | BigInt(b & 0xff);
@@ -105,30 +110,51 @@ export function decodeSignedInteger(data: Uint8Array): bigint | number {
  */
 export function decodeOID(bytes: Uint8Array): string {
   if (!bytes || bytes.length === 0) return '';
-  let first = 0n;
-  let i = 0;
-  for (; i < bytes.length; i++) {
-    const b = (bytes[i] ?? 0) & 0xff;
-    first = (first << 7n) | BigInt(b & 0x7f);
-    if ((b & 0x80) === 0) {
-      i++;
-      break;
+  const MAX_OID_SUBID_BYTES = 16;
+  const readSubidentifier = (
+    start: number,
+  ): { value: bigint | null; next: number; preview: string } => {
+    let i = start;
+    let value = 0n;
+    let count = 0;
+    let overflow = false;
+    let terminated = false;
+    while (i < bytes.length) {
+      const b = (bytes[i++] ?? 0) & 0xff;
+      count++;
+      if (count <= MAX_OID_SUBID_BYTES) {
+        value = (value << 7n) | BigInt(b & 0x7f);
+      } else {
+        overflow = true;
+      }
+      if ((b & 0x80) === 0) {
+        terminated = true;
+        break;
+      }
     }
-  }
+    if (!terminated || overflow) {
+      const raw = bytes.subarray(start, Math.min(i, start + MAX_OID_SUBID_BYTES));
+      return { value: null, next: i, preview: `0x${bytesToHex(raw)}...` };
+    }
+    return { value, next: i, preview: '' };
+  };
+
+  const firstSeg = readSubidentifier(0);
+  if (firstSeg.value === null) return firstSeg.preview;
+  const first = firstSeg.value;
+  let i = firstSeg.next;
   const parts: string[] = first < 80n
     ? [String(first / 40n), String(first % 40n)]
     : ['2', String(first - 80n)];
 
   while (i < bytes.length) {
-    let sub = 0n;
-    for (; i < bytes.length; i++) {
-      const b = (bytes[i] ?? 0) & 0xff;
-      sub = (sub << 7n) | BigInt(b & 0x7f);
-      if ((b & 0x80) === 0) {
-        i++;
-        break;
-      }
+    const seg = readSubidentifier(i);
+    i = seg.next;
+    if (seg.value === null) {
+      parts.push(seg.preview);
+      continue;
     }
+    const sub = seg.value;
     parts.push(sub <= 0x1fffffffffffffn ? String(sub) : sub.toString());
   }
   return parts.join('.');
@@ -176,7 +202,9 @@ export function parseASN1(
     indefinite = true;
   } else {
     const numOctets = firstLengthByte & 0x7f;
-    if (numOctets > 8 || cursor + numOctets > buffer.length) return null;
+    // More than 6 length octets cannot be a valid in-bounds packet length;
+    // reject before accumulating unsafe integers.
+    if (numOctets > 6 || cursor + numOctets > buffer.length) return null;
     for (let i = 0; i < numOctets; i++) {
       contentLength = contentLength * 256 + ((buffer[cursor++] ?? 0) & 0xff);
     }

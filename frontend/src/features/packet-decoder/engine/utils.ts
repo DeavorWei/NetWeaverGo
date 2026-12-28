@@ -14,8 +14,12 @@ export interface ExtractedHex {
 
 /** Tokens on a dump data line: pure hex words of even nibble length. */
 const DUMP_TOKEN_RE = /^[0-9a-fA-F]+$/;
-/** Runs of >= 3 blanks (or a tab) mark the start of the ASCII sidebar column. */
-const ASCII_COLUMN_RE = /[ \t]{3,}|\t/;
+/**
+ * The ASCII sidebar starts after a run of >= 3 blanks / a tab, after the
+ * 2-space Wireshark column separator when the sidebar begins with a pipe or
+ * other non-hex glyph, or directly at a `|...|` pipe column.
+ */
+const ASCII_COLUMN_RE = /[ \t]{3,}|\t| {2,}(?=\|)| {2,}(?=[^0-9a-fA-F\s])/;
 
 interface DumpLineMatch {
   offset: number;
@@ -34,7 +38,10 @@ function matchDumpLine(line: string): DumpLineMatch | null {
   let m = /^\[\s*(?:0[xX])?([0-9a-fA-F]{4,8})\s*\]\s*/.exec(line);
   if (m && m[1] !== undefined) return { offset: parseInt(m[1], 16), rest: line.slice(m[0].length), marker: 'bracket' };
 
-  m = /^(?:0[xX])?([0-9a-fA-F]{4,8})\s*:\s*/.exec(line);
+  // A colon marker is only an offset when followed by whitespace; otherwise
+  // single-line colon-grouped hex such as `0011:2233:4455` would lose its
+  // first group to a bogus offset.
+  m = /^(?:0[xX])?([0-9a-fA-F]{4,8})[ \t]*:[ \t]+/.exec(line);
   if (m && m[1] !== undefined) return { offset: parseInt(m[1], 16), rest: line.slice(m[0].length), marker: 'colon' };
 
   m = /^(?:0[xX])?([0-9a-fA-F]{4,8})[ \t]{2,}/.exec(line);
@@ -63,7 +70,8 @@ function matchDumpLineRelaxed(line: string): DumpLineMatch | null {
 
 /**
  * Extract hex data tokens from the text after the offset marker.
- * Stops before the ASCII sidebar column (gap of >= 3 blanks or a tab),
+ * Stops before the ASCII sidebar column (>= 3 blanks, a tab, or a 2-space
+ * pipe/non-hex sidebar start),
  * at the first non-hex token, and at the expected per-line byte stride so
  * hex-looking ASCII words ("dead", "cafe", "0123456789abcdef") are never absorbed.
  */
@@ -114,16 +122,29 @@ function tryParseDump(
   const warnings: string[] = [];
   const parts: string[] = [];
   let sawShortLine = false;
+  // Known byte column width derived from verified offset strides. Used to
+  // cap the final line so a Wireshark ASCII sidebar (whose words can look
+  // like hex) is never absorbed after the last data bytes.
+  let columnWidth: number | null = null;
+  for (let i = 1; i < matches.length; i++) {
+    const cur = matches[i];
+    const prev = matches[i - 1];
+    if (!cur || !prev) continue;
+    const delta = cur.offset - prev.offset;
+    if (delta < 1 || delta > 256) return null;
+    if (columnWidth === null || delta > columnWidth) columnWidth = delta;
+  }
   for (let i = 0; i < matches.length; i++) {
     const cur = matches[i];
     if (!cur) continue;
     // Interior lines are capped at the expected byte stride derived from
-    // the (verified) offset deltas; the final line runs uncapped.
+    // the (verified) offset deltas; the final line is capped at the known
+    // byte column width when one has been established.
     const next = i < matches.length - 1 ? matches[i + 1] : undefined;
-    const cap = next ? next.offset - cur.offset : null;
+    const cap = next ? next.offset - cur.offset : columnWidth;
     if (cap !== null && (cap < 1 || cap > 256)) return null;
     const data = extractDumpLineData(cur.rest, cap);
-    if (cap !== null && data.length / 2 < cap) sawShortLine = true;
+    if (next && cap !== null && data.length / 2 < cap) sawShortLine = true;
     parts.push(data);
   }
   if (sawShortLine) warnings.push('Dump line carries fewer data bytes than its offset stride implies');
@@ -147,17 +168,43 @@ function stripUnambiguousMarkers(lines: string[]): string[] {
   });
 }
 
+/** Locate the initializer body of a C array declaration (`... = { ... };`). */
+function extractCArrayBody(text: string): string | null {
+  const open = text.indexOf('{');
+  if (open < 0) return null;
+  const close = text.lastIndexOf('}');
+  if (close <= open) return null;
+  return text.slice(open + 1, close);
+}
+
 /** Plain / grouped / C-array interpretation: strip 0x prefixes and separators. */
 function plainExtract(text: string, warnings: string[]): ExtractedHex {
   const hadDelimiters = /[\s,:-]/.test(text);
-  const had0x = /0[xX][0-9a-fA-F]{1,2}/.test(text);
-  const without0x = text.replace(/0[xX]/g, ' ');
-  const hex = without0x.replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+  const had0x = /0[xX][0-9a-fA-F]/.test(text);
+  // C arrays carry a declaration prefix (`uint8_t pkt[] = { ... };`); only the
+  // initializer body is packet data. Never mine hex letters out of prose.
+  const arrayBody = extractCArrayBody(text);
+  const source = arrayBody ?? text;
+  const tokens = source.split(/[^0-9A-Za-z]+/);
+  let hex = '';
+  for (const rawToken of tokens) {
+    if (!rawToken) continue;
+    let token = rawToken;
+    while (/^0[xX]/.test(token)) token = token.slice(2);
+    if (token.length === 0) continue;
+    // A plain-text blob containing an alphanumeric token with non-hex letters
+    // is prose, not packet hex: reject the whole blob instead of mining the
+    // hex-looking words ("Please decode dead beef" must not yield deadbeef).
+    if (!DUMP_TOKEN_RE.test(token)) {
+      return { hex: '', detectedFormat: 'invalid', warnings };
+    }
+    hex += token.toLowerCase();
+  }
   if (hex.length > 0 && hex.length % 2 !== 0) {
     warnings.push('The hexadecimal string length is odd, the last nibble will be padded with 0 when converted to bytes');
   }
   let detectedFormat = 'continuous-hex';
-  if (had0x) detectedFormat = 'c-array';
+  if (had0x || arrayBody !== null) detectedFormat = 'c-array';
   else if (hadDelimiters) detectedFormat = 'grouped-hex';
   return { hex, detectedFormat, warnings };
 }

@@ -83,21 +83,32 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
   const body = reader.createSubReader(bodyLen);
 
   // Novell NetWare 802.3 Raw: payload begins with the IPX checksum 0xFFFF.
-  // Peek only - never consume the IPX checksum bytes as part of the L2 header.
-  if (body.peekUint16() === 0xffff) {
-    alignParent(reader, initialCursor, bodyLen);
+  // The 2-byte marker is emitted explicitly and stripped from the payload so
+  // the layer is never a meaningless zero-byte header with empty fields.
+  if (body.remaining >= 2 && body.peekUint16() === 0xffff) {
+    const markerOffset = body.absoluteOffset;
+    const marker = body.readUint16();
+    body.customField(
+      'IPX Checksum / NetWare Raw Marker',
+      marker,
+      '0xFFFF (Novell 802.3 Raw marker / IPX checksum)',
+      markerOffset,
+      2,
+      { description: 'Novell NetWare 802.3 Raw frames begin their data field with the fixed 2-byte 0xFFFF IPX checksum marker' },
+    );
     const rawPayload = body.readRemaining();
+    alignParent(reader, initialCursor, bodyLen);
     return {
       id: `layer_novell_raw_${startOffset}`,
       protocol: 'Novell NetWare 802.3 Raw',
       layerCategory: 'Link',
       summary: `Novell NetWare 802.3 Raw (IPX), ${rawPayload.length} bytes`,
-      headerLength: 0,
+      headerLength: 2,
       offset: startOffset,
-      length: rawPayload.length,
-      fields: [],
+      length: 2 + rawPayload.length,
+      fields: body.fields,
       payload: rawPayload,
-      payloadOffset: startOffset,
+      payloadOffset: markerOffset + 2,
       nextProtocol: 'ipx',
       docKey: 'cd_feature_eth_netware',
       color: '#eab308',
@@ -124,7 +135,7 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
         displayValue: `${dsapName} (${hx(dsapValue, 2)})`,
         offset: dsapOffset,
         length: 1,
-        bitOffset: 1,
+        bitOffset: 0,
         bitLength: 7,
       },
       {
@@ -133,7 +144,7 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
         displayValue: dsapIgBit === 0 ? '0 (Individual DSAP)' : '1 (Group DSAP)',
         offset: dsapOffset,
         length: 1,
-        bitOffset: 0,
+        bitOffset: 7,
         bitLength: 1,
       },
     ],
@@ -154,7 +165,7 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
         displayValue: `${ssapName} (${hx(ssapValue, 2)})`,
         offset: ssapOffset,
         length: 1,
-        bitOffset: 1,
+        bitOffset: 0,
         bitLength: 7,
       },
       {
@@ -163,7 +174,7 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
         displayValue: ssapCrBit === 0 ? '0 (Command)' : '1 (Response)',
         offset: ssapOffset,
         length: 1,
-        bitOffset: 0,
+        bitOffset: 7,
         bitLength: 1,
       },
     ],
@@ -190,6 +201,7 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
   let nextProtocol: NextProto = null;
   let isSnap = false;
   let snapOuiUpper = '';
+  let lanFcsLen = 0;
 
   if (dsapValue === 0xaa && ssapValue === 0xaa && firstCtrl === 0x03 && body.remaining >= 5) {
     // 4. SNAP: OUI (3 bytes) + PID (2 bytes).
@@ -217,21 +229,25 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
       else if (pid === 0x2000) nextProtocol = 'cdp';
     } else if (ouiHex === '0080c2') {
       // RFC 2684 bridged protocols.
-      if (pid === 0x0001 || pid === 0x0002) {
-        // Bridged Ethernet (with/without FCS): 2-byte Pad precedes the frame.
+      if (pid === 0x0001 || pid === 0x0007) {
+        // Bridged Ethernet: PID 0x0001 retains the 4-byte LAN FCS, PID 0x0007
+        // strips it. Both carry the RFC 2684 2-byte PAD before the MAC frame.
         let padLen = 0;
         if (body.remaining >= 2) {
           const padOffset = body.absoluteOffset;
           const pad = body.readBytes(2);
           padLen = pad.length;
-          body.customField('Pad (RFC 2684 Bridged Ethernet)', bytesToHex(pad), `${padLen} bytes pad`, padOffset, padLen, {
+          body.customField('Pad (RFC 2684 Bridged Ethernet)', bytesToHex(pad), `${padLen} bytes pad (${bytesToHex(pad)})`, padOffset, padLen, {
             description: 'RFC 2684 2-byte pad before the bridged Ethernet frame',
           });
         }
         pidDisplay = `Bridged Ethernet ${pid === 0x0001 ? 'with FCS' : 'without FCS'} (${hx(pid, 4)}${padLen > 0 ? ', pad ' + padLen + 'B' : ''})`;
+        if (pid === 0x0001) lanFcsLen = 4;
         nextProtocol = 'ethernet';
+      } else if (pid === 0x0002) {
+        pidDisplay = `Bridged Protocol: 802.4 (${hx(pid, 4)}, not Ethernet)`;
       } else {
-        pidDisplay = `Bridged Protocol (${hx(pid, 4)})`;
+        pidDisplay = `Bridged Protocol (${hx(pid, 4)}, not Ethernet)`;
       }
     } else if (ouiHex === '00e02b') {
       // Huawei / Extreme: RRPP ring protocol.
@@ -258,7 +274,23 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
   alignParent(reader, initialCursor, bodyLen);
 
   const headerLength = body.cursor;
-  const payload = body.readRemaining();
+  let payload = body.readRemaining();
+  const coveredPayloadLength = payload.length;
+  // PID 0x0001 carries the LAN FCS at the end of the bridged frame: strip it
+  // from the payload handed to Ethernet and surface it as its own field.
+  if (lanFcsLen > 0 && payload.length >= lanFcsLen) {
+    const fcsOffset = startOffset + headerLength + payload.length - lanFcsLen;
+    const fcsBytes = payload.subarray(payload.length - lanFcsLen);
+    body.addField({
+      name: 'LAN FCS (RFC 2684 Bridged Ethernet, PID 0x0001)',
+      value: fcsBytes,
+      displayValue: bytesToHex(fcsBytes, true),
+      description: '4-byte LAN Frame Check Sequence retained by RFC 2684 PID 0x0001',
+      offset: fcsOffset,
+      length: lanFcsLen,
+    });
+    payload = payload.subarray(0, payload.length - lanFcsLen);
+  }
 
   context.metadata['l2Protocol'] = isSnap ? 'snap' : 'llc';
 
@@ -274,7 +306,7 @@ export function parseLLC(reader: PacketReader, context: ParseContext): ParsedLay
     summary,
     headerLength,
     offset: startOffset,
-    length: headerLength + payload.length,
+    length: headerLength + coveredPayloadLength,
     fields: body.fields,
     payload,
     payloadOffset: startOffset + headerLength,

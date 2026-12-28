@@ -232,85 +232,140 @@ export function parseBFD(reader: PacketReader, context: ParseContext): ParsedLay
     length: 4,
   });
 
-  // Optional Authentication Section
-  // RFC 5880 §4.2: 简单口令 (Auth Type 1) 头部仅 3 字节 (Type/Len/Key ID), 无 Reserved 字节;
-  // 类型 2-5 头部为 4 字节 (Type/Len/Key ID/Reserved)。
-  if (authFlag && reader.remaining >= 3) {
-    const authStartOffset = reader.absoluteOffset;
-    const authType = reader.readUint8();
-    const authLen = reader.readUint8();
-    const authKeyId = reader.readUint8();
-    const isSimplePassword = authType === 1;
+  // Optional Authentication Section.
+  // RFC 5880 section 4.2 / Huawei BFD doc: the mandatory section is 24
+  // bytes, Message Length is the total BFD Control length, and Auth Len
+  // covers Auth Type + Auth Len + Auth Key ID + authentication data.
+  // Strictly bound the authentication bytes by both Length and Auth Len.
+  if (authFlag) {
+    const declaredAuthSpan = Math.min(reader.remaining, Math.max(0, msgLength - 24));
+    if (declaredAuthSpan >= 3) {
+      const authStartOffset = reader.absoluteOffset;
+      const authArea = reader.createSubReader(declaredAuthSpan);
+      const authType = authArea.readUint8();
+      const authLen = authArea.readUint8();
+      const authKeyId = authArea.readUint8();
+      const boundedAuthLen = Math.min(authLen, declaredAuthSpan);
+      // Auth Len includes the 3-byte header; never consume body bytes beyond
+      // it, even when the declared Auth Len is malformed (< 3).
+      const effectiveAuthLen = authLen >= 3 ? boundedAuthLen : Math.min(3, declaredAuthSpan);
+      const bodyLen = Math.max(0, boundedAuthLen - 3);
+      const authBody = authArea.createSubReader(bodyLen);
 
-    const authTypeDesc = BFD_AUTH_TYPES[authType] || `Type ${authType}`;
-    const authChildren: ParsedField[] = [
-      { name: 'Auth Type', value: authType, displayValue: authTypeDesc, offset: authStartOffset, length: 1 },
-      { name: 'Auth Length', value: authLen, displayValue: `${authLen} bytes`, offset: authStartOffset + 1, length: 1 },
-      { name: 'Auth Key ID', value: authKeyId, displayValue: `${authKeyId}`, offset: authStartOffset + 2, length: 1 },
-    ];
+      const authTypeDesc = BFD_AUTH_TYPES[authType] || `Type ${authType}`;
+      const authChildren: ParsedField[] = [
+        { name: 'Auth Type', value: authType, displayValue: authTypeDesc, offset: authStartOffset, length: 1 },
+        { name: 'Auth Length', value: authLen, displayValue: `${authLen} bytes`, offset: authStartOffset + 1, length: 1 },
+        { name: 'Auth Key ID', value: authKeyId, displayValue: `${authKeyId}`, offset: authStartOffset + 2, length: 1 },
+      ];
 
-    if (isSimplePassword) {
-      // 简单口令: 不读 Reserved, 口令长度 = Auth Len - 3 (修复多吞 1 字节口令的缺陷)
-      const pwLen = Math.min(reader.remaining, Math.max(0, authLen - 3));
-      if (pwLen > 0) {
-        const pwOffset = reader.absoluteOffset;
-        const pwBytes = reader.readBytes(pwLen);
-        authChildren.push({
-          name: 'Password',
-          value: bytesToString(pwBytes),
-          displayValue: bytesToString(pwBytes),
-          offset: pwOffset,
-          length: pwLen,
-        });
-      }
-    } else {
-      // 类型 2-5: Reserved 1B + Sequence 4B + Key/Digest
-      if (reader.remaining >= 1) {
-        const reservedOffset = reader.absoluteOffset;
-        const authReserved = reader.readUint8();
-        authChildren.push({
-          name: 'Reserved',
-          value: authReserved,
-          displayValue: toHex(authReserved, 2),
-          offset: reservedOffset,
-          length: 1,
-        });
-      }
-      if (reader.remaining >= 4) {
-        const seqOffset = reader.absoluteOffset;
-        const seqNum = reader.readUint32();
-        authChildren.push({
-          name: 'Sequence Number',
-          value: seqNum,
-          displayValue: `${seqNum}`,
-          offset: seqOffset,
-          length: 4,
-        });
+      const minAuthLen = authType === 1 ? 4 : (authType === 2 || authType === 3) ? 24 : (authType === 4 || authType === 5) ? 28 : 3;
+      const lengthValid = authLen >= minAuthLen;
+      const spanTruncated = authLen > declaredAuthSpan;
 
-        const hashLen = Math.min(reader.remaining, authType <= 3 ? 16 : 20);
-        if (hashLen > 0) {
-          const hashOffset = reader.absoluteOffset;
-          const hashBytes = reader.readBytes(hashLen);
+      if (authType === 1) {
+        // Simple Password: no Reserved byte, password length = Auth Len - 3.
+        const pwLen = Math.min(authBody.remaining, Math.max(0, authLen - 3));
+        if (pwLen > 0) {
+          const pwOffset = authBody.absoluteOffset;
+          const pwBytes = authBody.readBytes(pwLen);
           authChildren.push({
-            name: 'Auth Key / Digest',
-            value: bytesToHex(hashBytes),
-            displayValue: bytesToHex(hashBytes),
-            offset: hashOffset,
-            length: hashLen,
+            name: 'Password',
+            value: bytesToString(pwBytes),
+            displayValue: bytesToString(pwBytes),
+            offset: pwOffset,
+            length: pwLen,
           });
         }
-      }
-    }
+      } else if (authType >= 2 && authType <= 5) {
+        // Keyed MD5 (2/3) / Keyed SHA1 (4/5): Reserved 1B + Seq 4B + digest.
+        if (authBody.remaining >= 1) {
+          const reservedOffset = authBody.absoluteOffset;
+          const authReserved = authBody.readUint8();
+          authChildren.push({
+            name: 'Reserved',
+            value: authReserved,
+            displayValue: toHex(authReserved, 2),
+            offset: reservedOffset,
+            length: 1,
+          });
+        }
+        if (authBody.remaining >= 4) {
+          const seqOffset = authBody.absoluteOffset;
+          const seqNum = authBody.readUint32();
+          authChildren.push({
+            name: 'Sequence Number',
+            value: seqNum,
+            displayValue: `${seqNum}`,
+            offset: seqOffset,
+            length: 4,
+          });
 
-    const totalAuthLength = reader.absoluteOffset - authStartOffset;
-    fields.push({
-      name: 'Authentication Section',
-      value: authTypeDesc,
-      displayValue: `${authTypeDesc}, Key ID: ${authKeyId}`,
-      offset: authStartOffset,
-      length: totalAuthLength,
-      children: authChildren,
-    });
+          const expectedDigest = authType <= 3 ? 16 : 20;
+          const digestLen = Math.min(authBody.remaining, Math.max(0, authLen - 8), expectedDigest);
+          if (digestLen > 0) {
+            const hashOffset = authBody.absoluteOffset;
+            const hashBytes = authBody.readBytes(digestLen);
+            authChildren.push({
+              name: authType <= 3 ? 'Auth Key / MD5 Digest' : 'Auth Key / SHA1 Hash',
+              value: bytesToHex(hashBytes),
+              displayValue: bytesToHex(hashBytes),
+              offset: hashOffset,
+              length: digestLen,
+            });
+          }
+        }
+      }
+
+      if (authBody.remaining > 0) {
+        const extraOffset = authBody.absoluteOffset;
+        const extra = authBody.readRemaining();
+        authChildren.push({
+          name: 'Auth Trailing Data',
+          value: bytesToHex(extra),
+          displayValue: bytesToHex(extra),
+          offset: extraOffset,
+          length: extra.length,
+        });
+      }
+
+      if (!lengthValid || spanTruncated) {
+        authChildren.push({
+          name: 'Auth Length Validation',
+          value: 'invalid',
+          displayValue: !lengthValid
+            ? `Auth Length ${authLen} < minimum ${minAuthLen} bytes for ${authTypeDesc}`
+            : `Auth Length ${authLen} exceeds Message Length (only ${declaredAuthSpan} bytes available)`,
+          offset: authStartOffset + 1,
+          length: 1,
+          isError: true,
+        });
+      }
+
+      // Any bytes inside Message Length but outside Auth Len remain bounded
+      // by the PDU Length and are reported separately.
+      if (authArea.remaining > 0) {
+        const restOffset = authArea.absoluteOffset;
+        const rest = authArea.readRemaining();
+        authChildren.push({
+          name: 'Trailing Bytes after Auth Section',
+          value: bytesToHex(rest),
+          displayValue: bytesToHex(rest),
+          offset: restOffset,
+          length: rest.length,
+        });
+      }
+
+      fields.push({
+        name: 'Authentication Section',
+        value: authTypeDesc,
+        displayValue: `${authTypeDesc}, Key ID: ${authKeyId}${!lengthValid || spanTruncated ? ' (invalid length)' : ''}`,
+        offset: authStartOffset,
+        length: effectiveAuthLen,
+        isError: !lengthValid || spanTruncated ? true : undefined,
+        children: authChildren,
+      });
+    }
   }
 
   const totalLength = reader.absoluteOffset - startOffset;

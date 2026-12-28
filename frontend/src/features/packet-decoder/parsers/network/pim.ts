@@ -57,57 +57,80 @@ function addField(
   return field;
 }
 
-/** Encoded-Group Address: AFI (1B) + Encoding (1B) + Flags (1B) + Mask Len (1B) + address. */
-function readEncodedGroup(sub: PacketReader, list: ParsedField[], name: string, byteLen: number): string {
+/** Encoded-Group Address: AFI (1B) + Encoding (1B) + Flags (1B) + Mask Len (1B) + address (4/16 by AF). */
+function readEncodedGroup(sub: PacketReader, list: ParsedField[], name: string): string {
   const off = sub.absoluteOffset;
+  const children: ParsedField[] = [];
+  const afOff = sub.absoluteOffset;
   const af = sub.readUint8();
+  const afLen = sub.absoluteOffset - afOff;
+  if (afLen > 0) children.push({ name: 'Address Family', value: af, displayValue: af === 1 ? 'IPv4 (1)' : af === 2 ? 'IPv6 (2)' : `${af}`, offset: afOff, length: afLen });
+  const encOff = sub.absoluteOffset;
   const enc = sub.readUint8();
+  const encLen = sub.absoluteOffset - encOff;
+  if (encLen > 0) children.push({ name: 'Encoding Type', value: enc, displayValue: `${enc}`, offset: encOff, length: encLen });
+  const flagsOff = sub.absoluteOffset;
   const flags = sub.readUint8();
+  const flagsLen = sub.absoluteOffset - flagsOff;
+  if (flagsLen > 0) children.push({ name: 'Flags', value: flags, displayValue: `${toHex(flags, 2)} (B:${(flags >>> 7) & 1}, Z:${flags & 1})`, offset: flagsOff, length: flagsLen });
+  const maskOff = sub.absoluteOffset;
   const maskLen = sub.readUint8();
-  const addrBytes = sub.readBytes(byteLen);
+  const maskFieldLen = sub.absoluteOffset - maskOff;
+  if (maskFieldLen > 0) children.push({ name: 'Mask Len', value: maskLen, displayValue: `${maskLen} bits`, offset: maskOff, length: maskFieldLen });
+  const addrOff = sub.absoluteOffset;
+  const addrBytes = sub.readBytes(af === 2 ? 16 : 4);
   const addr = af === 2 ? bytesToIPv6(addrBytes) : bytesToIPv4(addrBytes);
-  addField(list, name, addr, `${addr}/${maskLen}`, off, 4 + addrBytes.length, [
-    { name: 'Address Family', value: af, displayValue: af === 1 ? 'IPv4 (1)' : af === 2 ? 'IPv6 (2)' : `${af}`, offset: off, length: 1 },
-    { name: 'Encoding Type', value: enc, displayValue: `${enc}`, offset: off + 1, length: 1 },
-    { name: 'Flags', value: flags, displayValue: `${toHex(flags, 2)} (B:${(flags >>> 7) & 1}, Z:${flags & 1})`, offset: off + 2, length: 1 },
-    { name: 'Mask Len', value: maskLen, displayValue: `${maskLen} bits`, offset: off + 3, length: 1 },
-    { name: 'Group Address', value: addr, displayValue: addr, offset: off + 4, length: addrBytes.length },
-  ]);
+  if (addrBytes.length > 0) children.push({ name: 'Group Address', value: addr, displayValue: addr, offset: addrOff, length: addrBytes.length });
+  addField(list, name, addr, `${addr}/${maskLen}`, off, sub.absoluteOffset - off, children);
   return addr;
 }
 
-/** Encoded-Source Address: AFI + Encoding + S/W/R flags + Mask Len + address. */
-function readEncodedSource(sub: PacketReader, list: ParsedField[], name: string, byteLen: number): string {
+/** Encoded-Source Address: AFI + Encoding + S/W/R flags + Mask Len + address (4/16 by AF). */
+function readEncodedSource(sub: PacketReader, list: ParsedField[], name: string): string {
   const off = sub.absoluteOffset;
+  const children: ParsedField[] = [];
+  const afOff = sub.absoluteOffset;
   const af = sub.readUint8();
+  const afLen = sub.absoluteOffset - afOff;
+  if (afLen > 0) children.push({ name: 'Address Family', value: af, displayValue: af === 1 ? 'IPv4 (1)' : af === 2 ? 'IPv6 (2)' : `${af}`, offset: afOff, length: afLen });
+  const encOff = sub.absoluteOffset;
   const enc = sub.readUint8();
+  const encLen = sub.absoluteOffset - encOff;
+  if (encLen > 0) children.push({ name: 'Encoding Type', value: enc, displayValue: `${enc}`, offset: encOff, length: encLen });
+  const flagsOff = sub.absoluteOffset;
   const flags = sub.readUint8();
+  const flagsLen = sub.absoluteOffset - flagsOff;
+  if (flagsLen > 0) children.push({ name: 'Flags', value: flags, displayValue: `${toHex(flags, 2)} (S:${(flags >>> 2) & 1}, W:${(flags >>> 1) & 1}, R:${flags & 1})`, offset: flagsOff, length: flagsLen });
+  const maskOff = sub.absoluteOffset;
   const maskLen = sub.readUint8();
-  const addrBytes = sub.readBytes(byteLen);
+  const maskFieldLen = sub.absoluteOffset - maskOff;
+  if (maskFieldLen > 0) children.push({ name: 'Mask Len', value: maskLen, displayValue: `${maskLen} bits`, offset: maskOff, length: maskFieldLen });
+  const addrOff = sub.absoluteOffset;
+  const addrBytes = sub.readBytes(af === 2 ? 16 : 4);
   const addr = af === 2 ? bytesToIPv6(addrBytes) : bytesToIPv4(addrBytes);
-  addField(list, name, addr, `${addr}/${maskLen}`, off, 4 + addrBytes.length, [
-    { name: 'Address Family', value: af, displayValue: af === 1 ? 'IPv4 (1)' : af === 2 ? 'IPv6 (2)' : `${af}`, offset: off, length: 1 },
-    { name: 'Encoding Type', value: enc, displayValue: `${enc}`, offset: off + 1, length: 1 },
-    { name: 'Flags', value: flags, displayValue: `${toHex(flags, 2)} (S:${(flags >>> 2) & 1}, W:${(flags >>> 1) & 1}, R:${flags & 1})`, offset: off + 2, length: 1 },
-    { name: 'Mask Len', value: maskLen, displayValue: `${maskLen} bits`, offset: off + 3, length: 1 },
-    { name: 'Source Address', value: addr, displayValue: addr, offset: off + 4, length: addrBytes.length },
-  ]);
+  if (addrBytes.length > 0) children.push({ name: 'Source Address', value: addr, displayValue: addr, offset: addrOff, length: addrBytes.length });
+  addField(list, name, addr, `${addr}/${maskLen}`, off, sub.absoluteOffset - off, children);
   return addr;
 }
 
 /** Encoded-Unicast Address: AFI (1B) + Encoding (1B) + address (4/16 by AF). */
 function readEncodedUnicast(sub: PacketReader, list: ParsedField[], name: string): string {
   const off = sub.absoluteOffset;
+  const children: ParsedField[] = [];
+  const afOff = sub.absoluteOffset;
   const af = sub.readUint8();
+  const afLen = sub.absoluteOffset - afOff;
+  if (afLen > 0) children.push({ name: 'Address Family', value: af, displayValue: af === 1 ? 'IPv4 (1)' : af === 2 ? 'IPv6 (2)' : `${af}`, offset: afOff, length: afLen });
+  const encOff = sub.absoluteOffset;
   const enc = sub.readUint8();
+  const encLen = sub.absoluteOffset - encOff;
+  if (encLen > 0) children.push({ name: 'Encoding Type', value: enc, displayValue: `${enc}`, offset: encOff, length: encLen });
+  const addrOff = sub.absoluteOffset;
   const byteLen = af === 2 ? 16 : 4;
   const addrBytes = sub.readBytes(byteLen);
   const addr = af === 2 ? bytesToIPv6(addrBytes) : bytesToIPv4(addrBytes);
-  addField(list, name, addr, addr, off, 2 + addrBytes.length, [
-    { name: 'Address Family', value: af, displayValue: af === 1 ? 'IPv4 (1)' : af === 2 ? 'IPv6 (2)' : `${af}`, offset: off, length: 1 },
-    { name: 'Encoding Type', value: enc, displayValue: `${enc}`, offset: off + 1, length: 1 },
-    { name: 'Address', value: addr, displayValue: addr, offset: off + 2, length: addrBytes.length },
-  ]);
+  if (addrBytes.length > 0) children.push({ name: 'Address', value: addr, displayValue: addr, offset: addrOff, length: addrBytes.length });
+  addField(list, name, addr, addr, off, sub.absoluteOffset - off, children);
   return addr;
 }
 
@@ -155,12 +178,12 @@ function parsePimHello(reader: PacketReader, list: ParsedField[]): void {
     } else if (oType === 21 && oSub.remaining >= 4) {
       const off = oSub.absoluteOffset;
       const version = oSub.readUint8();
-      const interval = oSub.readUint16();
-      const timeout = oSub.readUint8();
+      const interval = oSub.readUint8();
+      const reserved = oSub.readUint16();
       addField(optChildren, 'Version', version, `${version}`, off, 1);
-      addField(optChildren, 'Interval', interval, `${interval} s`, off + 1, 2);
-      addField(optChildren, 'Timeout', timeout, `${timeout} s`, off + 3, 1);
-      display = `State Refresh: Version ${version}, Interval ${interval} s, Timeout ${timeout} s`;
+      addField(optChildren, 'Interval', interval, `${interval} s`, off + 1, 1);
+      addField(optChildren, 'Reserved', reserved, toHex(reserved, 4), off + 2, 2);
+      display = `State Refresh: Version ${version}, Interval ${interval} s, Reserved ${toHex(reserved, 4)}`;
    } else if (oType === 24) {
      let idx = 0;
       // RFC 4601 section 4.9.2: Encoded-Unicast entries (af 1B + encoding 1B + 4/16B address), no length byte.
@@ -182,7 +205,7 @@ function parsePimHello(reader: PacketReader, list: ParsedField[]): void {
 }
 
 /** Join/Prune (3) / Graft (6) / Graft-Ack (7): full group + source loop. */
-function parsePimJoinPrune(reader: PacketReader, list: ParsedField[], byteLen: number): { neighbor: string; groups: number } {
+function parsePimJoinPrune(reader: PacketReader, list: ParsedField[]): { neighbor: string; groups: number } {
   if (reader.remaining < 6) return { neighbor: '', groups: 0 };
   const neighbor = readEncodedUnicast(reader, list, 'Upstream Neighbor');
   if (reader.remaining < 4) return { neighbor, groups: 0 };
@@ -199,7 +222,7 @@ function parsePimJoinPrune(reader: PacketReader, list: ParsedField[], byteLen: n
   for (let g = 0; g < numGroups && gSub.remaining >= 6; g++) {
     const groupChildren: ParsedField[] = [];
     const groupStart = gSub.absoluteOffset;
-    readEncodedGroup(gSub, groupChildren, 'Multicast Group Address', byteLen);
+    readEncodedGroup(gSub, groupChildren, 'Multicast Group Address');
     if (gSub.remaining < 4) break;
     const jOff = gSub.absoluteOffset;
     const joined = gSub.readUint16();
@@ -207,10 +230,10 @@ function parsePimJoinPrune(reader: PacketReader, list: ParsedField[], byteLen: n
     addField(groupChildren, 'Number of Joined Sources', joined, `${joined}`, jOff, 2);
     addField(groupChildren, 'Number of Pruned Sources', pruned, `${pruned}`, jOff + 2, 2);
     for (let s = 0; s < joined && gSub.remaining >= 6; s++) {
-      readEncodedSource(gSub, groupChildren, `Joined Source[${s}]`, byteLen);
+      readEncodedSource(gSub, groupChildren, `Joined Source[${s}]`);
     }
     for (let s = 0; s < pruned && gSub.remaining >= 6; s++) {
-      readEncodedSource(gSub, groupChildren, `Pruned Source[${s}]`, byteLen);
+      readEncodedSource(gSub, groupChildren, `Pruned Source[${s}]`);
     }
     groupFields.push({
       name: `Multicast Group Record[${g}]`,
@@ -229,7 +252,7 @@ function parsePimJoinPrune(reader: PacketReader, list: ParsedField[], byteLen: n
 }
 
 /** Bootstrap (4): Fragment Tag, Hash Mask Len, BSR Priority, BSR Address, Group/RP entries. */
-function parsePimBootstrap(reader: PacketReader, list: ParsedField[], byteLen: number): void {
+function parsePimBootstrap(reader: PacketReader, list: ParsedField[]): void {
   if (reader.remaining < 6) return;
   const fragOff = reader.absoluteOffset;
   const fragTag = reader.readUint16();
@@ -240,22 +263,29 @@ function parsePimBootstrap(reader: PacketReader, list: ParsedField[], byteLen: n
   addField(list, 'BSR Priority', bsrPriority, `${bsrPriority}`, fragOff + 3, 1);
   readEncodedUnicast(reader, list, 'BSR Address');
   let g = 0;
-  while (reader.remaining >= 5) {
+  while (reader.remaining >= 8) {
     const groupChildren: ParsedField[] = [];
     const gStart = reader.absoluteOffset;
-    readEncodedGroup(reader, groupChildren, `Group Prefix[${g}]`, byteLen);
-    if (reader.remaining < 3) break;
+    readEncodedGroup(reader, groupChildren, `Group Prefix[${g}]`);
+    if (reader.remaining < 4) break;
     const rpOff = reader.absoluteOffset;
     const rpCount = reader.readUint8();
-    const fragRpCount = reader.readUint16();
+    const fragRpCount = reader.readUint8();
+    const reserved = reader.readUint16();
     addField(groupChildren, 'RP Count', rpCount, `${rpCount}`, rpOff, 1);
-    addField(groupChildren, 'Fragment RP Count', fragRpCount, `${fragRpCount}`, rpOff + 1, 2);
-    for (let r = 0; r < rpCount && reader.remaining >= 4; r++) {
+    addField(groupChildren, 'Fragment RP Count', fragRpCount, `${fragRpCount}`, rpOff + 1, 1);
+    addField(groupChildren, 'Reserved', reserved, toHex(reserved, 4), rpOff + 2, 2);
+    for (let r = 0; r < rpCount; r++) {
+      if (reader.remaining < 2) break;
       readEncodedUnicast(reader, groupChildren, `RP Address[${r}]`);
-      if (reader.remaining >= 2) {
+      if (reader.remaining >= 4) {
         const off = reader.absoluteOffset;
         const holdtime = reader.readUint16();
+        const rpPriority = reader.readUint8();
+        const rpReserved = reader.readUint8();
         addField(groupChildren, `RP Holdtime[${r}]`, holdtime, `${holdtime} seconds`, off, 2);
+        addField(groupChildren, `RP Priority[${r}]`, rpPriority, `${rpPriority}`, off + 2, 1);
+        addField(groupChildren, `RP Reserved[${r}]`, rpReserved, toHex(rpReserved, 2), off + 3, 1);
       }
     }
     addField(list, `BSM Group Entry[${g}]`, `Entry ${g + 1}`, `${rpCount} RP(s), Frag RP ${fragRpCount}`, gStart, reader.absoluteOffset - gStart, groupChildren);
@@ -263,16 +293,21 @@ function parsePimBootstrap(reader: PacketReader, list: ParsedField[], byteLen: n
   }
 }
 
-/** Assert (5): Encoded-Group + Encoded-Source + R-bit + Metric Preference + Metric. */
-function parsePimAssert(reader: PacketReader, list: ParsedField[], byteLen: number): void {
-  if (reader.remaining < 12) return;
-  const group = readEncodedGroup(reader, list, 'Multicast Group Address', byteLen);
+/** Assert (5): Encoded-Group + Encoded-Unicast Source + R-bit + Metric Preference + Metric. */
+function parsePimAssert(reader: PacketReader, list: ParsedField[]): void {
   if (reader.remaining < 8) return;
-  const source = readEncodedSource(reader, list, 'Source Address', byteLen);
+  const group = readEncodedGroup(reader, list, 'Multicast Group Address');
+  if (reader.remaining < 2) return;
+  const source = readEncodedUnicast(reader, list, 'Source Address');
   if (reader.remaining < 8) return;
   const mOff = reader.absoluteOffset;
-  const metricPref = reader.readUint32() >>> 0;
+  const prefWord = reader.readUint32() >>> 0;
+  const rBit = (prefWord >>> 31) & 1;
+  const metricPref = prefWord & 0x7fffffff;
   const metric = reader.readUint32() >>> 0;
+  addField(list, 'R-bit', rBit, `${rBit}${rBit === 1 ? ' (RPT)' : ' (SPT)'}`, mOff, 4, [
+    { name: 'R', value: rBit, displayValue: `${rBit}`, offset: mOff, length: 4, bitOffset: 0, bitLength: 1 },
+  ]);
   addField(list, 'Metric Preference', metricPref, `${metricPref}`, mOff, 4);
   addField(list, 'Metric', metric, `${metric}`, mOff + 4, 4);
   addField(list, 'Assert Summary', `${group} <- ${source}`, `Group: ${group}, Source: ${source}, Preference: ${metricPref}, Metric: ${metric}`, mOff, 0);
@@ -289,17 +324,8 @@ function parsePimCRP(reader: PacketReader, list: ParsedField[]): void {
   addField(list, 'Priority', priority, `${priority}`, cOff + 1, 1);
   addField(list, 'Holdtime', holdtime, `${holdtime} seconds`, cOff + 2, 2);
   readEncodedUnicast(reader, list, 'RP Address');
-  for (let i = 0; i < prefixCount && reader.remaining >= 3; i++) {
-    const off = reader.absoluteOffset;
-    const af = reader.readUint8();
-    reader.readUint8(); // encoding type
-    const maskLen = reader.readUint8();
-    const addrLen = Math.ceil(maskLen / 8);
-    const bytes = reader.readBytes(addrLen);
-    const padded = new Uint8Array(4);
-    padded.set(bytes.subarray(0, Math.min(4, bytes.length)));
-    const addr = af === 2 ? bytesToIPv6(bytes) : bytesToIPv4(padded);
-    addField(list, `Group Prefix[${i}]`, `${addr}/${maskLen}`, `${addr}/${maskLen}`, off, 3 + addrLen);
+  for (let i = 0; i < prefixCount && reader.remaining >= 4; i++) {
+    readEncodedGroup(reader, list, `Group Prefix[${i}]`);
   }
 }
 
@@ -309,6 +335,8 @@ function parsePimCRP(reader: PacketReader, list: ParsedField[]): void {
  */
 export function parsePIM(reader: PacketReader, context: ParseContext): ParsedLayer | null {
   if (reader.remaining < 4) return null;
+  const peekVersion = (reader.peekUint8() >>> 4) & 0x0f;
+  if (peekVersion !== 2) return null;
   const startOffset = reader.absoluteOffset;
   const verType = reader.readUint8();
   const version = (verType >>> 4) & 0x0f;
@@ -332,8 +360,6 @@ export function parsePIM(reader: PacketReader, context: ParseContext): ParsedLay
   fields.push({ name: 'Reserved', value: reserved, displayValue: toHex(reserved, 2), offset: startOffset + 1, length: 1 });
   const ckField = addField(fields, 'Checksum', checksum, toHex(checksum, 4), ckOff, 2);
 
-  // PIMv2 uses a fixed 4-byte header; messages carry no inner length.
-  const byteLen = context.ipVersion === 6 ? 16 : 4;
   let summary = `PIMv${version} ${PIM_TYPES[type] ?? `Type ${type}`}`;
   let nextProtocol: ProtocolRef | null = null;
   let payload: Uint8Array | null = null;
@@ -353,6 +379,7 @@ export function parsePIM(reader: PacketReader, context: ParseContext): ParsedLay
         addField(fields, 'Register Flags', flagsWord, `${toHex(flagsWord, 8)} (Border:${bFlag}, Null-Register:${nFlag})`, fOff, 4, [
           { name: 'Border bit (B)', value: bFlag, displayValue: `${bFlag}`, offset: fOff, length: 4, bitOffset: 0, bitLength: 1 },
           { name: 'Null-Register bit (N)', value: nFlag, displayValue: `${nFlag}`, offset: fOff, length: 4, bitOffset: 1, bitLength: 1 },
+          { name: 'Reserved2', value: flagsWord & 0x3fffffff, displayValue: `${flagsWord & 0x3fffffff} (30 bits)`, offset: fOff, length: 4, bitOffset: 2, bitLength: 30 },
         ]);
       }
       if (reader.remaining > 0) {
@@ -374,7 +401,7 @@ export function parsePIM(reader: PacketReader, context: ParseContext): ParsedLay
     case 2: {
       // Register-Stop: Encoded-Group + Encoded-Unicast Source.
       if (reader.remaining >= 6) {
-        const group = readEncodedGroup(reader, fields, 'Multicast Group Address', byteLen);
+        const group = readEncodedGroup(reader, fields, 'Multicast Group Address');
         const source = readEncodedUnicast(reader, fields, 'Encoded-Unicast Source Address');
         summary = `PIM Register-Stop: Group ${group}, Source ${source}`;
       }
@@ -383,17 +410,17 @@ export function parsePIM(reader: PacketReader, context: ParseContext): ParsedLay
     case 3:
     case 6:
     case 7: {
-      const r = parsePimJoinPrune(reader, fields, byteLen);
+      const r = parsePimJoinPrune(reader, fields);
       if (r.neighbor) {
         summary = `PIM ${PIM_TYPES[type]} to ${r.neighbor} (${r.groups} group${r.groups === 1 ? '' : 's'})`;
       }
       break;
     }
     case 4:
-      parsePimBootstrap(reader, fields, byteLen);
+      parsePimBootstrap(reader, fields);
       break;
     case 5:
-      parsePimAssert(reader, fields, byteLen);
+      parsePimAssert(reader, fields);
       break;
     case 8:
       parsePimCRP(reader, fields);

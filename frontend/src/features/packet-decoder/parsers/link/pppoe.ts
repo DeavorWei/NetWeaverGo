@@ -26,8 +26,8 @@ export const PPPOE_TAG_NAMES: Record<number, string> = {
   0x0103: 'Host-Uniq',
   0x0104: 'AC-Cookie',
   0x0105: 'Vendor-Specific',
-  0x0106: 'Relay-Session-Id',
-  0x0110: 'PPP-Max-Payload (RFC 4638)',
+  0x0110: 'Relay-Session-Id',
+  0x0120: 'PPP-Max-Payload (RFC 4638)',
   0x0201: 'Service-Name-Error',
   0x0202: 'AC-System-Error',
   0x0203: 'Generic-Error',
@@ -44,7 +44,7 @@ function buildTagField(tagType: number, tagLen: number, valBytes: Uint8Array, ta
 
   if (tagType === 0x0101 || tagType === 0x0102 || tagType === 0x0201 || tagType === 0x0202 || tagType === 0x0203) {
     valDisplay = tagLen === 0 ? '(Empty / Any Service)' : `"${bytesToString(valBytes)}"`;
-  } else if (tagType === 0x0110 && valBytes.length >= 2) {
+  } else if (tagType === 0x0120 && valBytes.length >= 2) {
     valDisplay = `${((valBytes[0] ?? 0) << 8) | (valBytes[1] ?? 0)} bytes`;
   } else if (tagType === 0x0105 && valBytes.length >= 4) {
     // Vendor-Specific: 4-byte Vendor ID + vendor data.
@@ -173,9 +173,45 @@ export function parsePPPoE(reader: PacketReader, context: ParseContext): ParsedL
     for (const f of parsePPPoETags(body)) {
       reader.addField(f);
     }
+    // The tag walk stops on End-Of-List or a malformed tag length. Keep any
+    // unparsed declared payload visible instead of silently dropping it.
+    if (body.remaining > 0) {
+      const restOffset = body.absoluteOffset;
+      const rest = body.readRemaining();
+      body.customField(
+        'Unparsed Tag Data',
+        rest,
+        `${rest.length} bytes (malformed or trailing discovery tag payload)`,
+        restOffset,
+        rest.length,
+        { isError: true, tags: ['Malformed'] },
+      );
+      reader.addField(body.fields[body.fields.length - 1]!);
+    }
+    // Tags are the entire Discovery payload: never expose them again as an
+    // upper-layer payload and keep the layer bounded by Payload Length.
+    const consumedPayload = reader.cursor - baseCursor;
     alignParent(reader, baseCursor, tagsLen);
-    payload = reader.readRemaining();
-    payloadOffset = startOffset + headerLength;
+    payload = null;
+    payloadOffset = reader.absoluteOffset;
+    const discoveredLength = headerLength + Math.max(0, Math.min(consumedPayload, tagsLen));
+    context.metadata['l2Protocol'] = 'pppoe';
+    context.metadata['pppoeSessionId'] = sessionId;
+    return {
+      id: `layer_pppoe_${startOffset}`,
+      protocol: 'PPPoE Discovery',
+      layerCategory: 'Link',
+      summary: `PPPoE Discovery, ${codeName}, Session ID: ${hx(sessionId, 4)}`,
+      headerLength,
+      offset: startOffset,
+      length: discoveredLength,
+      fields: reader.fields,
+      payload,
+      payloadOffset,
+      nextProtocol: nextProtocol,
+      docKey: 'cd_feature_pppoe_message_format',
+      color: '#a855f7',
+    };
   } else {
     // Session frame: PPP payload, sliced to the declared length (never double-counted).
     const actualPayloadLen = Math.min(payloadLength, reader.remaining);

@@ -31,13 +31,34 @@ const RADIUS_ATTR_NAMES: Record<number, string> = {
   7: 'Framed-Protocol',
   8: 'Framed-IP-Address',
   9: 'Framed-IP-Netmask',
+  10: 'Framed-Routing',
+  11: 'Filter-Id',
+  12: 'Framed-MTU',
+  13: 'Framed-Compression',
+  14: 'Login-IP-Host',
+  15: 'Login-Service',
+  16: 'Login-TCP-Port',
   18: 'Reply-Message',
+  19: 'Callback-Number',
+  20: 'Callback-Id',
+  22: 'Framed-Route',
+  23: 'Framed-IPX-Network',
   24: 'State',
   25: 'Class',
   26: 'Vendor-Specific',
+  27: 'Session-Timeout',
+  28: 'Idle-Timeout',
+  29: 'Termination-Action',
   30: 'Called-Station-Id',
   31: 'Calling-Station-Id',
   32: 'NAS-Identifier',
+  33: 'Proxy-State',
+  34: 'Login-LAT-Service',
+  35: 'Login-LAT-Node',
+  36: 'Login-LAT-Group',
+  37: 'Framed-AppleTalk-Link',
+  38: 'Framed-AppleTalk-Network',
+  39: 'Framed-AppleTalk-Zone',
   40: 'Acct-Status-Type',
   41: 'Acct-Delay-Time',
   42: 'Acct-Input-Octets',
@@ -45,21 +66,55 @@ const RADIUS_ATTR_NAMES: Record<number, string> = {
   44: 'Acct-Session-Id',
   45: 'Acct-Authentic',
   46: 'Acct-Session-Time',
+  47: 'Acct-Input-Packets',
+  48: 'Acct-Output-Packets',
+  49: 'Acct-Terminate-Cause',
+  50: 'Acct-Multi-Session-Id',
+  51: 'Acct-Link-Count',
   52: 'Acct-Input-Gigawords',
   53: 'Acct-Output-Gigawords',
+  55: 'Event-Timestamp',
+  60: 'CHAP-Challenge',
   61: 'NAS-Port-Type',
+  62: 'Port-Limit',
+  63: 'Login-LAT-Port',
   64: 'Tunnel-Type',
   65: 'Tunnel-Medium-Type',
   66: 'Tunnel-Client-Endpoint',
   67: 'Tunnel-Server-Endpoint',
-  68: 'Tunnel-Password',
-  69: 'Tunnel-Private-Group-ID',
+  68: 'Acct-Tunnel-Connection',
+  69: 'Tunnel-Password',
+  70: 'ARAP-Password',
+  71: 'ARAP-Features',
+  72: 'ARAP-Zone-Access',
+  73: 'ARAP-Security',
+  74: 'ARAP-Security-Data',
+  75: 'Password-Retry',
+  76: 'Prompt',
+  77: 'Connect-Info',
+  78: 'Configuration-Token',
+  79: 'EAP-Message',
   80: 'Message-Authenticator',
-  81: 'Tunnel-Assignment-ID',
-  82: 'Tunnel-Preference',
-  83: 'Tunnel-Client-Auth-ID',
+  81: 'Tunnel-Private-Group-ID',
+  82: 'Tunnel-Assignment-ID',
+  83: 'Tunnel-Preference',
+  84: 'ARAP-Challenge-Response',
+  85: 'Acct-Interim-Interval',
+  86: 'Acct-Tunnel-Packets-Lost',
+  87: 'NAS-Port-Id',
+  88: 'Framed-Pool',
+  89: 'Chargeable-User-Identity',
+  90: 'Tunnel-Client-Auth-ID',
+  91: 'Tunnel-Server-Auth-ID',
+  94: 'Originating-Line-Info',
   95: 'NAS-IPv6-Address',
+  96: 'Framed-Interface-Id',
   97: 'Framed-IPv6-Prefix',
+  98: 'Login-IPv6-Host',
+  99: 'Framed-IPv6-Route',
+  100: 'Framed-IPv6-Pool',
+  101: 'Error-Cause',
+  255: 'Reserved',
 };
 
 const SERVICE_TYPES: Record<number, string> = {
@@ -178,13 +233,13 @@ export function parseRADIUS(reader: PacketReader): ParsedLayer | null {
   const attrChildren: ParsedField[] = [];
   const attrSummaries: string[] = [];
 
-  while (reader.absoluteOffset < attrEnd && reader.remaining >= 2) {
+  while (attrEnd - reader.absoluteOffset >= 2 && reader.remaining >= 2) {
     const aStart = reader.absoluteOffset;
     const aType = reader.readUint8();
     const aLen = reader.readUint8();
 
     if (aLen < 2) break;
-    const valLen = Math.min(aLen - 2, reader.remaining);
+    const valLen = Math.min(aLen - 2, Math.max(0, attrEnd - reader.absoluteOffset), reader.remaining);
     const valOffset = reader.absoluteOffset;
     const valBytes = reader.readBytes(valLen);
     const attrName = RADIUS_ATTR_NAMES[aType] || `Attribute ${aType}`;
@@ -204,12 +259,19 @@ export function parseRADIUS(reader: PacketReader): ParsedLayer | null {
       case 44: // Acct-Session-Id
       case 66: // Tunnel-Client-Endpoint
       case 67: // Tunnel-Server-Endpoint
-      case 69: // Tunnel-Private-Group-ID
-      case 81: // Tunnel-Assignment-ID
-      case 82: // Tunnel-Preference
-      case 83: { // Tunnel-Client-Auth-ID
+      case 68: // Acct-Tunnel-Connection
+      case 81: // Tunnel-Private-Group-ID
+      case 82: // Tunnel-Assignment-ID
+      case 90: // Tunnel-Client-Auth-ID
+      case 91: { // Tunnel-Server-Auth-ID
         valDisplay = bytesToString(valBytes);
         itemChildren.push({ name: 'String Value', value: valDisplay, displayValue: `"${valDisplay}"`, offset: valOffset, length: valLen });
+        break;
+      }
+
+      case 69: { // Tunnel-Password: encrypted binary octets (RFC 2868)
+        valDisplay = `0x${bytesToHex(valBytes)}`;
+        itemChildren.push({ name: 'Encrypted Value', value: bytesToHex(valBytes), displayValue: valDisplay, offset: valOffset, length: valLen });
         break;
       }
 
@@ -269,7 +331,8 @@ export function parseRADIUS(reader: PacketReader): ParsedLayer | null {
       case 43: // Acct-Output-Octets
       case 46: // Acct-Session-Time
       case 52: // Acct-Input-Gigawords
-      case 53: { // Acct-Output-Gigawords
+      case 53: // Acct-Output-Gigawords
+      case 83: { // Tunnel-Preference
         if (valBytes.length === 4) {
           const num = readU32(valBytes, 0); // >>> 0 修正符号位
           valDisplay = `${num}`;

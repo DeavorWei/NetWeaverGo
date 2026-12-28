@@ -75,6 +75,9 @@ function parseBierCore(sub: PacketReader, fields: ParsedField[]): BierCoreResult
   const w1Off = sub.absoluteOffset;
   const word1 = sub.readUint32();
   const biftId = word1 >>> 12;
+  const biftBsl = (biftId >>> 16) & 0x0f;
+  const subDomain = (biftId >>> 8) & 0xff;
+  const setId = biftId & 0xff;
   const tc = (word1 >>> 9) & 0x07;
   const sBit = (word1 >>> 8) & 0x01;
   const ttl = word1 & 0xff;
@@ -85,7 +88,20 @@ function parseBierCore(sub: PacketReader, fields: ParsedField[]): BierCoreResult
     offset: w1Off,
     length: 4,
     children: [
-      { name: 'BIFT-ID', value: biftId, displayValue: `${biftId} (${toHex(biftId, 5)})`, offset: w1Off, length: 4, bitOffset: 0, bitLength: 20 },
+      {
+        name: 'BIFT-ID',
+        value: biftId,
+        displayValue: `${biftId} (${toHex(biftId, 5)}): BSL=${biftBsl}, Sub-Domain=${subDomain}, Set ID=${setId}`,
+        offset: w1Off,
+        length: 4,
+        bitOffset: 0,
+        bitLength: 20,
+        children: [
+          { name: 'BSL', value: biftBsl, displayValue: `${biftBsl}`, offset: w1Off, length: 4, bitOffset: 0, bitLength: 4 },
+          { name: 'Sub-Domain', value: subDomain, displayValue: `${subDomain}`, offset: w1Off, length: 4, bitOffset: 4, bitLength: 8 },
+          { name: 'Set ID', value: setId, displayValue: `${setId}`, offset: w1Off, length: 4, bitOffset: 12, bitLength: 8 },
+        ],
+      },
       { name: 'Traffic Class (TC)', value: tc, displayValue: `${tc}`, offset: w1Off, length: 4, bitOffset: 20, bitLength: 3 },
       { name: 'S bit', value: sBit, displayValue: `${sBit}`, offset: w1Off, length: 4, bitOffset: 23, bitLength: 1 },
       { name: 'TTL', value: ttl, displayValue: `${ttl}`, offset: w1Off, length: 4, bitOffset: 24, bitLength: 8 },
@@ -103,13 +119,16 @@ function parseBierCore(sub: PacketReader, fields: ParsedField[]): BierCoreResult
   fields.push({
     name: 'Word 2 (Nibble / Ver / BSL / Entropy)',
     value: word2,
-    displayValue: `Nibble: ${toHex(nibble, 1)}, Ver: ${ver}, BSL: ${bits} bits (BSL=${bsl}), Entropy: ${toHex(entropy, 5)}`,
+    displayValue: `Nibble: ${toHex(nibble, 1)} (Huawei BIERv6 doc: fixed 0 / reserved; RFC 8296 BIER nibble=5), Ver: ${ver}, BSL: ${bits} bits (BSL=${bsl}), Entropy: ${toHex(entropy, 5)}`,
     offset: w2Off,
     length: 4,
     children: [
-      { name: 'Nibble', value: nibble, displayValue: `${toHex(nibble, 1)} (0101 = BIER)`, offset: w2Off, length: 4, bitOffset: 0, bitLength: 4 },
+      { name: 'Nibble', value: nibble, displayValue: `${toHex(nibble, 1)} (Huawei BIERv6: fixed 0 / reserved; RFC 8296 BIER nibble = 5 / 0101)`, description: 'Huawei BIERv6 文档封装时固定填 0/接收忽略; RFC 8296 MPLS-BIER 使用 Nibble=0101(5)', offset: w2Off, length: 4, bitOffset: 0, bitLength: 4 },
       { name: 'Version', value: ver, displayValue: `${ver}`, offset: w2Off, length: 4, bitOffset: 4, bitLength: 4 },
       { name: 'BitString Length (BSL)', value: bsl, displayValue: `${bits} bits (BSL=${bsl})`, offset: w2Off, length: 4, bitOffset: 8, bitLength: 4 },
+      ...(bsl === 0 || bsl === 4 || bsl === 5
+        ? [{ name: 'BSL Reserved Hint', value: bsl, displayValue: `BSL=${bsl} is reserved/unsupported by the Huawei BIERv6 document (supported: 1=64, 2=128, 3=256 bits)`, offset: w2Off, length: 4, bitOffset: 8, bitLength: 4, tags: ['Warning'] }]
+        : []),
       { name: 'Entropy', value: entropy, displayValue: `${toHex(entropy, 5)} (${entropy})`, offset: w2Off, length: 4, bitOffset: 12, bitLength: 20 },
     ],
   });
@@ -293,7 +312,9 @@ export function parseBIERv6(reader: PacketReader): ParsedLayer | null {
     // duplicated as payload.
     reader.seek(Math.min(headerLength, len));
     summaryPrefix = 'BIERv6 (EtherType 0xAB37 / IPv6 DOH option)';
-    nextRef = null; // inner IPv6 payload is not re-dispatched from this layer
+    // Dispatch the payload after the DOH through the DOH Next Header
+    // (typical: 4 IPv4 / 41 IPv6 / 143 Ethernet).
+    nextRef = resolveDohNext(nextHeader);
   } else if (BIERV6_OPTION_TYPES.has(b0)) {
     // Mode 3: single DOH option at the cursor (BIERv6 option without the DOH header).
     const optType = reader.readUint8();
@@ -332,17 +353,34 @@ export function parseBIERv6(reader: PacketReader): ParsedLayer | null {
       core = result.core;
       headerLength = 2 + result.consumed;
       summaryPrefix = 'BIERv6 (IPv6 DOH option)';
-      nextRef = core && core.nextTarget ? core.nextTarget : resolveDohNext(nextHeader);
-    } else if (len >= 12 && reader.peekUint8(4) >> 4 === 5) {
-      // Mode 2: bare RFC 8296 / MPLS-BIER header (nibble 0101 at byte 4).
+      // Mode 1: the DOH Next Header is authoritative. Word3.Proto is fixed to
+      // 0 in the Huawei BIERv6 document and must not override it.
+      nextRef = resolveDohNext(nextHeader);
+    } else {
+      // Mode 2: bare RFC 8296 / MPLS-BIER header (nibble 0101 at byte 4) or
+      // Huawei BIERv6 documentation layout (nibble 0000). Keep the bare-header
+      // validation tight so non-BIER packets are not misclassified.
+      const b4 = reader.peekUint8(4);
+      const nibble = b4 >>> 4;
+      const ver = b4 & 0x0f;
+      const bslField = (reader.peekUint8(5) >>> 4) & 0x0f;
+      const word3 = reader.peekUint32(8);
+      const reservedBits = (word3 >>> 28) & 0x03;
+      const bitStringLen = bslField <= 5 ? bitStringBytes(bslField) : 0;
+      const expectedCoreLen = 12 + bitStringLen;
+      const validBareHeader =
+        (nibble === 5 || nibble === 0) &&
+        ver === 0 &&
+        bslField <= 5 &&
+        reservedBits === 0 &&
+        len >= expectedCoreLen;
+      if (!validBareHeader) return null;
       // Parsed directly on the reader: bytes after the BitString become the
       // encapsulated payload dispatched through the Proto field.
       core = parseBierCore(reader, fields);
       headerLength = core ? core.coreBytes : reader.cursor;
-      summaryPrefix = 'BIER (RFC 8296 MPLS-BIER)';
+      summaryPrefix = nibble === 0 ? 'BIER (Huawei BIERv6 nibble 0)' : 'BIER (RFC 8296 MPLS-BIER)';
       nextRef = core ? core.nextTarget : null;
-    } else {
-      return null;
     }
   }
 

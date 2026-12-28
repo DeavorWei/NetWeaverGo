@@ -13,8 +13,13 @@ const props = withDefaults(defineProps<{
 
 interface Cell { label: string; value: string }
 
+interface BitCell { index: number; bit: number; inBitSel: boolean }
+interface BitStrip { byteOffset: number; bits: BitCell[] }
+
 /** Upper bound for the hex preview; `range.length` itself is kept verbatim. */
 const MAX_PREVIEW_BYTES = 32;
+/** Upper bound for the number of byte strips rendered for a bit-level selection. */
+const MAX_BIT_STRIP_BYTES = 4;
 
 function byteAt(list: number[], index: number): number {
   const value = list[index];
@@ -63,19 +68,61 @@ const ascii = computed(() => bytes.value
   .map((v) => (v >= 0x20 && v <= 0x7e ? String.fromCharCode(v) : '·'))
   .join(''));
 
-/** 8-bit visual bar of the first byte; bits inside a bit-level selection are marked. */
-const bits = computed(() => {
-  if (bytes.value.length < 1) return [];
-  const first = byteAt(bytes.value, 0);
-  return Array.from({ length: 8 }, (_, i) => {
-    const bit = (first >> (7 - i)) & 1;
-    const inBitSel = props.range !== null && props.range.bitOffset !== undefined && props.range.bitLength !== undefined
-      && i >= props.range.bitOffset && i < props.range.bitOffset + props.range.bitLength;
-    return { index: i, bit, inBitSel };
-  });
+function byteValueAt(offset: number): number {
+  const value = parseInt(props.rawHex.slice(offset * 2, offset * 2 + 2), 16);
+  return Number.isNaN(value) ? 0 : value;
+}
+
+/**
+ * 8-bit visual bars: one for the first preview byte, or one per byte (max 4)
+ * covered by a cross-byte bit-level selection. Bit offsets are MSB-0 and
+ * relative to the range's first byte, so globalBit = relativeByte * 8 + localBit.
+ */
+const bitStrips = computed<BitStrip[]>(() => {
+  const range = props.range;
+  if (range === null) return [];
+  const hasBitRange = range.bitOffset !== undefined && range.bitLength !== undefined;
+  if (!hasBitRange) {
+    if (bytes.value.length < 1) return [];
+    const firstByte = byteAt(bytes.value, 0);
+    return [{
+      byteOffset: range.offset,
+      bits: Array.from({ length: 8 }, (_, i) => ({
+        index: i,
+        bit: (firstByte >> (7 - i)) & 1,
+        inBitSel: false,
+      })),
+    }];
+  }
+  const bitOffset = range.bitOffset as number;
+  const rawBitLength = range.bitLength as number;
+  const bitLength = Math.max(1, rawBitLength);
+  const startByteOffset = range.offset + Math.floor(bitOffset / 8);
+  const endByteOffset = range.offset + Math.floor((bitOffset + bitLength - 1) / 8);
+  const availableEndByteOffset = Math.min(endByteOffset, Math.floor(props.rawHex.length / 2) - 1);
+  const byteCount = Math.min(availableEndByteOffset - startByteOffset + 1, MAX_BIT_STRIP_BYTES);
+  if (byteCount <= 0) return [];
+  const strips: BitStrip[] = [];
+  for (let k = 0; k < byteCount; k++) {
+    const byteOffset = startByteOffset + k;
+    const relativeByte = byteOffset - range.offset;
+    const value = byteValueAt(byteOffset);
+    strips.push({
+      byteOffset,
+      bits: Array.from({ length: 8 }, (_, i) => {
+        const globalBit = relativeByte * 8 + i;
+        return {
+          index: i,
+          bit: (value >> (7 - i)) & 1,
+          inBitSel: globalBit >= bitOffset && globalBit < bitOffset + rawBitLength,
+        };
+      }),
+    });
+  }
+  return strips;
 });
 
-const hasRange = computed(() => props.range !== null && bytes.value.length > 0);
+const hasRange = computed(() => props.range !== null && (bytes.value.length > 0 || bitStrips.value.length > 0));
 
 const cells = computed<Cell[]>(() => [
   { label: 'uint8', value: uint8.value },
@@ -99,14 +146,23 @@ const cells = computed<Cell[]>(() => [
         · <span class="text-foreground" data-testid="byte-inspector-hex">{{ hexText || '—' }}</span>
         <span v-if="truncated" class="text-muted-foreground" data-testid="byte-inspector-truncated">（仅预览前 {{ MAX_PREVIEW_BYTES }} 字节）</span>
       </span>
-      <span v-if="bits.length" class="flex items-center gap-1" aria-label="二进制位视图">
+      <span v-if="bitStrips.length" class="flex items-center gap-2" aria-label="二进制位视图">
         <span
-          v-for="bit in bits"
-          :key="bit.index"
-          class="flex h-4 w-4 items-center justify-center rounded font-mono text-[10px]"
-          :class="bit.inBitSel ? 'bg-accent text-primary-foreground font-bold' : bit.bit === 1 ? 'bg-muted text-foreground' : 'bg-muted/50 text-muted-foreground'"
-          :title="'bit ' + bit.index + ' = ' + bit.bit"
-        >{{ bit.bit }}</span>
+          v-for="strip in bitStrips"
+          :key="strip.byteOffset"
+          class="flex items-center gap-1"
+          :data-bit-byte-offset="strip.byteOffset"
+        >
+          <span
+            v-for="bit in strip.bits"
+            :key="bit.index"
+            class="flex h-4 w-4 items-center justify-center rounded font-mono text-[10px]"
+            :class="bit.inBitSel ? 'bg-accent text-primary-foreground font-bold' : bit.bit === 1 ? 'bg-muted text-foreground' : 'bg-muted/50 text-muted-foreground'"
+            :data-bit-index="bit.index"
+            :data-bit-in-selection="bit.inBitSel ? 'true' : 'false'"
+            :title="'bit ' + bit.index + ' = ' + bit.bit"
+          >{{ bit.bit }}</span>
+        </span>
       </span>
       <span v-for="cell in cells" :key="cell.label" class="font-mono text-[11px] text-text-secondary">
         {{ cell.label }} <span class="text-foreground">{{ cell.value }}</span>

@@ -230,25 +230,64 @@ function parseRequestTwSession(reader: PacketReader, fields: ParsedField[]): voi
     const sid = reader.readBytes(16);
     fields.push({ name: 'SID', value: bytesToHex(sid), displayValue: bytesToHex(sid), offset: sidOff, length: 16 });
   }
-  if (reader.remaining >= 2) {
+  // RFC 5357 Section 3.5 / cd_feature_twamp_message: after SID(16B) come
+  // Padding Length(4B) | Start Time(8B) | Timeout(8B) | Type-P Descriptor(4B) |
+  // MBZ(8B) | HMAC(16B).
+  if (reader.remaining >= 4) {
     const padOff = reader.absoluteOffset;
-    const padLen = reader.readUint16();
-    fields.push({ name: 'Padding Length', value: padLen, displayValue: `${padLen} bytes`, offset: padOff, length: 2 });
+    const padLen = reader.readUint32();
+    fields.push({ name: 'Padding Length', value: padLen, displayValue: `${padLen} bytes`, offset: padOff, length: 4 });
+  }
+  if (reader.remaining >= 8) {
+    const start = readTestTimestamp(reader, 'Start Time (NTP)', false);
+    if (start) fields.push(start);
+  }
+  if (reader.remaining >= 8) {
+    const timeout = readTestTimestamp(reader, 'Timeout (NTP)', false);
+    if (timeout) fields.push(timeout);
   }
   if (reader.remaining >= 4) {
     const tpOff = reader.absoluteOffset;
     const typeP = reader.readUint32();
-    fields.push({ name: 'Type-P Descriptor', value: typeP, displayValue: toHex(typeP, 8), offset: tpOff, length: 4 });
+    const mode = (typeP >>> 30) & 0x03;
+    const dscp = (typeP >>> 24) & 0x3f;
+    const phbId = (typeP >>> 14) & 0xffff;
+    const modeText = mode === 0 ? '00 (DSCP)' : mode === 1 ? '01 (PHB ID)' : `0b${mode.toString(2).padStart(2, '0')} (reserved)`;
+    const tpDisplay = mode === 0 ? `Mode ${modeText}, DSCP ${dscp} (0x${dscp.toString(16).padStart(2, '0')})` : mode === 1 ? `Mode ${modeText}, PHB ID ${phbId} (0x${phbId.toString(16).padStart(4, '0')})` : `Mode ${modeText}, raw 0x${typeP.toString(16).padStart(8, '0')}`;
+    fields.push({
+      name: 'Type-P Descriptor',
+      value: typeP,
+      displayValue: tpDisplay,
+      offset: tpOff,
+      length: 4,
+      children: [
+        { name: 'Type-P Mode', value: mode, displayValue: modeText, offset: tpOff, length: 4, bitOffset: 0, bitLength: 2 },
+        mode === 0
+          ? { name: 'DSCP', value: dscp, displayValue: `${dscp} (0x${dscp.toString(16).padStart(2, '0')})`, offset: tpOff, length: 4, bitOffset: 2, bitLength: 6 }
+          : { name: mode === 1 ? 'PHB ID' : 'Reserved / Raw', value: mode === 1 ? phbId : typeP, displayValue: mode === 1 ? `${phbId} (0x${phbId.toString(16).padStart(4, '0')})` : toHex(typeP, 8), offset: tpOff, length: 4, bitOffset: 2, bitLength: 16 },
+      ],
+    });
+  }
+  if (reader.remaining >= 8) {
+    const mbzOff = reader.absoluteOffset;
+    const mbz = reader.readBytes(8);
+    fields.push({ name: 'MBZ', value: bytesToHex(mbz), displayValue: `${mbz.length} bytes: ${bytesToHex(mbz)}`, offset: mbzOff, length: 8 });
+  }
+  if (reader.remaining >= 16) {
+    const hmacOff = reader.absoluteOffset;
+    const hmac = reader.readBytes(16);
+    fields.push({ name: 'HMAC', value: bytesToHex(hmac), displayValue: `${hmac.length} bytes: ${bytesToHex(hmac)}`, offset: hmacOff, length: 16 });
   }
   if (reader.remaining > 0) {
     const restOff = reader.absoluteOffset;
     const rest = reader.readRemaining();
     fields.push({
-      name: reader.remaining === 0 ? 'HMAC / Trailing Data' : 'Trailing Data (HMAC / encryption block)',
+      name: 'Trailing Data',
       value: bytesToHex(rest),
       displayValue: `${rest.length} bytes: ${bytesToHex(rest)}`,
       offset: restOff,
       length: rest.length,
+      tags: ['Truncated'],
     });
   }
 }
@@ -261,114 +300,197 @@ function parseRequestTwSession(reader: PacketReader, fields: ParsedField[]): voi
  * the Accept field position.
  */
 function parseTWAMPControl(reader: PacketReader): ParsedLayer | null {
-  const len = reader.remaining;
-  if (len < 16) return null;
+  const totalLen = reader.remaining;
+  if (totalLen < 16) return null;
   const startOffset = reader.absoluteOffset;
   const fields = reader.fields;
-  let summary: string;
-  let consumed = len;
-
-  // FIX (RFC 5357 Section 3.5): Request-TW-Session is identified by Command
-  // byte 5, not by its length (112 bytes normally). Route it BEFORE the
-  // length-based connection-setup branches so a 48/64/164-byte truncated
-  // Request is not reported as Server-Greeting / Set-Up-Response /
-  // Server-Start. A 32-byte cmd=5 PDU keeps the existing Start-Ack reading
-  // (where byte 0 is the Accept field, not a command).
-  const firstByte = reader.peekUint8(0);
-  if (firstByte === 5 && len !== 32) {
-    parseRequestTwSession(reader, fields);
-    summary = 'TWAMP-Control Request-TW-Session';
-  } else if (len === 64) {
-    parseServerGreeting(reader, fields);
-    summary = 'TWAMP-Control Server Greeting (connection setup)';
-  } else if (len === 164) {
-    parseSetUpResponse(reader, fields);
-    summary = 'TWAMP-Control Set-Up-Response (chosen mode + key material)';
-  } else if (len === 48) {
-    // Server-Start (Accept at byte 15) vs Accept-Session (Accept at byte 0, Port at byte 2).
-    const byte15 = reader.peekUint8(15);
-    const portBytes = reader.peekUint16(2);
-    if (byte15 !== 0 || portBytes === 0) {
-      parseServerStart(reader, fields);
-      summary = 'TWAMP-Control Server-Start (accept + server IV + start time)';
-    } else {
-      parseAcceptSession(reader, fields);
-      summary = 'TWAMP-Control Accept-Session (per-session accept + SID)';
+  const rangeZero = (from: number, to: number): boolean => {
+    if (to > reader.remaining) return false;
+    for (let i = from; i < to; i++) {
+      if (reader.peekUint8(i) !== 0) return false;
     }
-  } else if (len === 32) {
-    const cmd = reader.peekUint8(0);
-    if (cmd === 2 || cmd === 3) {
+    return true;
+  };
+  const isServerStart48 = (off: number): boolean =>
+    rangeZero(off, off + 15) && reader.peekUint8(off + 15) <= 6;
+  const isAcceptSession48 = (off: number): boolean =>
+    reader.peekUint8(off) <= 6 && reader.peekUint8(off + 1) === 0 && reader.peekUint16(off + 2) !== 0;
+  const pick48 = (off: number): 'server-start' | 'accept-session' => {
+    if (isServerStart48(off)) return 'server-start';
+    if (isAcceptSession48(off)) return 'accept-session';
+    return rangeZero(off, off + 15) ? 'server-start' : 'accept-session';
+  };
+  const classifyAt = (off: number, rem: number): { kind: string; len: number } | null => {
+    if (rem < 16) return null;
+    const b0 = reader.peekUint8(off);
+    const isStartAckShape = b0 <= 6 && rangeZero(off + 1, off + 16);
+    if (b0 === 2 || b0 === 3) {
+      if (rem >= 32) return { kind: b0 === 2 ? 'start' : 'stop', len: 32 };
+      return null;
+    }
+    // A 32B Start-Ack (including Accept=5, whose bytes 1-15 are all MBZ=0 unlike
+    // Request-TW-Session which carries IPVN=4/6 at byte 1) must be recognized
+    // before Request-TW-Session and before the 48/64-byte fast paths.
+    if (isStartAckShape && rem === 32) return { kind: 'start-ack', len: 32 };
+    if (isStartAckShape && rem >= 64 && !rangeZero(off + 32, off + rem)) {
+      const next = classifyAt(off + 32, rem - 32);
+      if (next !== null) return { kind: 'start-ack', len: 32 };
+    }
+    if (b0 === 5) {
+      if (rem > 112) {
+        const restZero = rangeZero(off + 112, off + rem);
+        const next = classifyAt(off + 112, rem - 112);
+        if (next !== null && !restZero) return { kind: 'request', len: 112 };
+      }
+      return { kind: 'request', len: rem };
+    }
+    // 64B Server Greeting fast path requires non-zero Modes (bytes 12-15).
+    if (rem === 64 && reader.peekUint32(off + 12) !== 0) return { kind: 'greeting', len: 64 };
+    if (rem === 164) return { kind: 'setup-response', len: 164 };
+    if (rem === 48) return { kind: pick48(off), len: 48 };
+    if (rem === 32) return null;
+    // Coalesced (TCP sticky) multiple PDUs: identify the leading fixed-size PDU
+    // only when the remainder also classifies as a valid control PDU.
+    if (rem > 64 && rangeZero(off, off + 12)) {
+      const next = classifyAt(off + 64, rem - 64);
+      if (next !== null) return { kind: 'greeting', len: 64 };
+    }
+    if (rem > 164) {
+      const modes = reader.peekUint32(off);
+      if (modes !== 0 && (modes & ~0x0f) === 0) return { kind: 'setup-response', len: 164 };
+    }
+    if (rem > 48) {
+      const kind48 = pick48(off);
+      if ((kind48 === 'server-start' ? isServerStart48(off) : isAcceptSession48(off))) {
+        const next = classifyAt(off + 48, rem - 48);
+        if (next !== null) return { kind: kind48, len: 48 };
+      }
+    }
+    if (rem > 32 && b0 <= 6 && rangeZero(off + 1, off + 16)) {
+      const next = classifyAt(off + 32, rem - 32);
+      if (next !== null) return { kind: 'start-ack', len: 32 };
+    }
+    return null;
+  };
+  const kindLabel: Record<string, string> = {
+    greeting: 'Server Greeting (connection setup)',
+    'setup-response': 'Set-Up-Response (chosen mode + key material)',
+    'server-start': 'Server-Start (accept + server IV + start time)',
+    'accept-session': 'Accept-Session (per-session accept + SID)',
+    request: 'Request-TW-Session',
+    start: 'Start-Sessions',
+    stop: 'Stop-Sessions',
+    'start-ack': 'Start-Ack (Accept)',
+  };
+  const parseFixed32 = (sub: PacketReader, target: ParsedField[], kind: string): string => {
+    const cmd = sub.peekUint8(0);
+    if (kind === 'start' || kind === 'stop') {
       const name = TWAMP_COMMANDS[cmd] || `Unknown Command (${cmd})`;
-      const b0Off = reader.absoluteOffset;
-      const b0 = reader.readUint8();
-      fields.push({ name: 'Command', value: b0, displayValue: `${b0} (${name})`, offset: b0Off, length: 1 });
+      const b0Off = sub.absoluteOffset;
+      const b0 = sub.readUint8();
+      target.push({ name: 'Command', value: b0, displayValue: `${b0} (${name})`, offset: b0Off, length: 1 });
       if (cmd === 3) {
-        // FIX (RFC 5357 Section 3.8): Command(0) | Accept(1) | MBZ(2-3) |
-        // Number of Sessions(4-7) | MBZ(8-15) | HMAC(16-31). The previous code
-        // skipped byte 1 before reading Accept, shifting Accept/Number by one
-        // byte and reading Number of Sessions from bytes 5-8.
-        const acceptOff = reader.absoluteOffset;
-        const accept = reader.readUint8();
-        fields.push({ name: 'Accept', value: accept, displayValue: accept === 0 ? '0 (OK)' : `${accept} (rejected)`, offset: acceptOff, length: 1 });
-        const mbz1Off = reader.absoluteOffset;
-        const mbz1 = reader.readUint16();
-        fields.push({ name: 'MBZ', value: mbz1, displayValue: toHex(mbz1, 4), offset: mbz1Off, length: 2 });
-        const nsOff = reader.absoluteOffset;
-        const sessions = reader.readUint32();
-        fields.push({ name: 'Number of Sessions', value: sessions, displayValue: `${sessions}`, offset: nsOff, length: 4 });
-        const mbz2Off = reader.absoluteOffset;
-        const mbz2 = reader.readBytes(8);
-        fields.push({ name: 'MBZ', value: bytesToHex(mbz2), displayValue: bytesToHex(mbz2), offset: mbz2Off, length: 8 });
+        const acceptOff = sub.absoluteOffset;
+        const accept = sub.readUint8();
+        target.push({ name: 'Accept', value: accept, displayValue: accept === 0 ? '0 (OK)' : `${accept} (rejected)`, offset: acceptOff, length: 1 });
+        const mbz1Off = sub.absoluteOffset;
+        const mbz1 = sub.readUint16();
+        target.push({ name: 'MBZ', value: mbz1, displayValue: toHex(mbz1, 4), offset: mbz1Off, length: 2 });
+        const nsOff = sub.absoluteOffset;
+        const sessions = sub.readUint32();
+        target.push({ name: 'Number of Sessions', value: sessions, displayValue: `${sessions}`, offset: nsOff, length: 4 });
+        const mbz2Off = sub.absoluteOffset;
+        const mbz2 = sub.readBytes(8);
+        target.push({ name: 'MBZ', value: bytesToHex(mbz2), displayValue: bytesToHex(mbz2), offset: mbz2Off, length: 8 });
       }
-      if (reader.remaining > 16) reader.skip(reader.remaining - 16);
-      const restOff = reader.absoluteOffset;
-      const rest = reader.readRemaining();
+      if (sub.remaining > 16) sub.skip(sub.remaining - 16);
+      const restOff = sub.absoluteOffset;
+      const rest = sub.readRemaining();
       if (rest.length > 0) {
-        fields.push({ name: 'HMAC', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: restOff, length: rest.length });
+        target.push({ name: 'HMAC', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: restOff, length: rest.length });
       }
-      summary = `TWAMP-Control ${name}`;
-    } else {
-      // Start-Ack: byte 0 = Accept, bytes 1-15 MBZ, bytes 16-31 HMAC.
-      const acceptOff = reader.absoluteOffset;
-      const accept = reader.readUint8();
-      fields.push({ name: 'Accept', value: accept, displayValue: accept === 0 ? '0 (OK)' : `${accept} (rejected)`, offset: acceptOff, length: 1 });
-      if (reader.remaining > 16) reader.skip(reader.remaining - 16);
-      const restOff = reader.absoluteOffset;
-      const rest = reader.readRemaining();
-      if (rest.length > 0) {
-        fields.push({ name: 'HMAC', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: restOff, length: rest.length });
-      }
-      summary = 'TWAMP-Control Start-Ack (Accept)';
+      return `TWAMP-Control ${name}`;
     }
-  } else {
-    const cmd = reader.peekUint8(0);
-    const known = TWAMP_COMMANDS[cmd];
-    if (known === 'Start-Sessions' || known === 'Stop-Sessions' || known === 'Request-TW-Session') {
-      if (known === 'Request-TW-Session') {
-        parseRequestTwSession(reader, fields);
+    // Start-Ack: byte 0 = Accept, bytes 1-15 MBZ, bytes 16-31 HMAC.
+    const acceptOff = sub.absoluteOffset;
+    const accept = sub.readUint8();
+    target.push({ name: 'Accept', value: accept, displayValue: accept === 0 ? '0 (OK)' : `${accept} (rejected)`, offset: acceptOff, length: 1 });
+    if (sub.remaining > 16) sub.skip(sub.remaining - 16);
+    const restOff = sub.absoluteOffset;
+    const rest = sub.readRemaining();
+    if (rest.length > 0) {
+      target.push({ name: 'HMAC', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: restOff, length: rest.length });
+    }
+    return 'TWAMP-Control Start-Ack (Accept)';
+  };
+  let summary = '';
+  let pduIndex = 0;
+  let guard = 0;
+  while (reader.remaining >= 16 && guard++ < 32) {
+    const pduStart = reader.absoluteOffset;
+    const rem = reader.remaining;
+    const info = classifyAt(0, rem);
+    if (info === null) {
+      const restOff = reader.absoluteOffset;
+      const rest = reader.readRemaining();
+      if (pduIndex === 0) {
+        fields.push({ name: 'TWAMP-Control Data', value: bytesToHex(rest), displayValue: `${rest.length} bytes (unrecognized control PDU)`, offset: restOff, length: rest.length });
+        summary = 'TWAMP-Control (unrecognized control PDU)';
       } else {
-        const b0Off = reader.absoluteOffset;
-        const b0 = reader.readUint8();
-        fields.push({ name: 'Command', value: b0, displayValue: `${b0} (${known})`, offset: b0Off, length: 1 });
-        const restOff = reader.absoluteOffset;
-        const rest = reader.readRemaining();
-        fields.push({ name: 'Parameters', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: restOff, length: rest.length });
+        fields.push({ name: 'TWAMP-Control Trailing / Coalesced Data', value: bytesToHex(rest), displayValue: `${rest.length} bytes (unrecognized trailing data)`, offset: restOff, length: rest.length });
+        summary += ', trailing unrecognized data';
       }
-      summary = `TWAMP-Control ${known}`;
-    } else {
-      const rest = reader.readRemaining();
-      fields.push({
-        name: 'TWAMP-Control Data',
-        value: bytesToHex(rest),
-        displayValue: `${rest.length} bytes (unrecognized control PDU)`,
-        offset: startOffset,
-        length: rest.length,
-      });
-      summary = 'TWAMP-Control (unrecognized control PDU)';
+      break;
     }
-    consumed = reader.absoluteOffset - startOffset;
+    const pduLen = Math.min(info.len, rem);
+    const sub = reader.createSubReader(pduLen);
+    const target: ParsedField[] = pduIndex === 0 ? fields : [];
+    let pduSummary: string;
+    if (info.kind === 'request') {
+      parseRequestTwSession(sub, target);
+      pduSummary = 'TWAMP-Control Request-TW-Session';
+    } else if (info.kind === 'greeting') {
+      parseServerGreeting(sub, target);
+      pduSummary = 'TWAMP-Control Server Greeting (connection setup)';
+    } else if (info.kind === 'setup-response') {
+      parseSetUpResponse(sub, target);
+      pduSummary = 'TWAMP-Control Set-Up-Response (chosen mode + key material)';
+    } else if (info.kind === 'server-start') {
+      parseServerStart(sub, target);
+      pduSummary = 'TWAMP-Control Server-Start (accept + server IV + start time)';
+    } else if (info.kind === 'accept-session') {
+      parseAcceptSession(sub, target);
+      pduSummary = 'TWAMP-Control Accept-Session (per-session accept + SID)';
+    } else {
+      pduSummary = parseFixed32(sub, target, info.kind);
+    }
+    if (pduIndex === 0) {
+      summary = pduSummary;
+    } else {
+      const label = kindLabel[info.kind] ?? info.kind;
+      fields.push({
+        name: `TWAMP-Control PDU ${pduIndex + 1}: ${label}`,
+        value: label,
+        displayValue: `${label} (${pduLen} bytes, coalesced in one TCP segment)`,
+        offset: pduStart,
+        length: pduLen,
+        children: target.length > 0 ? target : undefined,
+      });
+    }
+    pduIndex++;
   }
-
+  if (reader.remaining > 0) {
+    const restOff = reader.absoluteOffset;
+    const rest = reader.readRemaining();
+    if (pduIndex === 0) {
+      fields.push({ name: 'TWAMP-Control Data', value: bytesToHex(rest), displayValue: `${rest.length} bytes (unrecognized control PDU)`, offset: restOff, length: rest.length });
+      summary = 'TWAMP-Control (unrecognized control PDU)';
+    } else {
+      fields.push({ name: 'TWAMP-Control Trailing / Coalesced Data', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: restOff, length: rest.length });
+    }
+  }
+  if (pduIndex > 1) summary += `, +${pduIndex - 1} coalesced PDU(s)`;
+  const consumed = reader.absoluteOffset - startOffset;
   return {
     id: `twamp_control_${startOffset}`,
     protocol: 'TWAMP-Control',
@@ -389,11 +511,129 @@ function parseTWAMPControl(reader: PacketReader): ParsedLayer | null {
 // TWAMP-Test (UDP) - RFC 5357 Section 4
 // ------------------------------------------------------------------
 
+/** True when reader-relative [from, to) exists and is all zero bytes. */
+function readerRangeZero(reader: PacketReader, from: number, to: number): boolean {
+  if (from < 0 || to > reader.remaining || to < from) return false;
+  for (let i = from; i < to; i++) {
+    if (reader.peekUint8(i) !== 0) return false;
+  }
+  return true;
+}
+
+/** Validate a STAMP extension TLV chain at reader-relative [from, to). */
+function hasValidStampTlvChain(reader: PacketReader, from: number, to: number): boolean {
+  if (from < 0 || to > reader.remaining) return false;
+  let pos = from;
+  let count = 0;
+  while (pos + 4 <= to) {
+    const tlvType = reader.peekUint8(pos + 1);
+    const tlvLen = reader.peekUint16(pos + 2);
+    // Type 0 is reserved: reject zero padding from being mistaken for TLVs.
+    if (tlvType === 0) return false;
+    if (tlvLen > to - (pos + 4)) return false;
+    pos += 4 + tlvLen;
+    count++;
+    if (count > 64) return false;
+  }
+  return count > 0 && pos === to;
+}
+
+/** Parse RFC 8972 STAMP TLVs at the current reader cursor (bounded by remaining). */
+function parseStampTlvArea(reader: PacketReader, fields: ParsedField[]): void {
+  let guard = 0;
+  while (reader.remaining >= 4 && guard++ < 64) {
+    if (reader.peekUint8(1) === 0 && reader.peekUint16(2) === 0 && readerRangeZero(reader, 0, reader.remaining)) {
+      const padOff = reader.absoluteOffset;
+      const pad = reader.readBytes(reader.remaining);
+      fields.push({ name: 'STAMP Padding', value: bytesToHex(pad), displayValue: `${pad.length} bytes zero padding`, offset: padOff, length: pad.length });
+      break;
+    }
+    const headerOff = reader.absoluteOffset;
+    const flags = reader.peekUint8(0);
+    const tlvType = reader.peekUint8(1);
+    const tlvLen = reader.peekUint16(2);
+    if (tlvLen > reader.remaining - 4) {
+      const rest = reader.readBytes(reader.remaining);
+      fields.push({ name: 'STAMP TLV Trailing / Malformed', value: bytesToHex(rest), displayValue: `${rest.length} bytes (truncated/malformed TLV from offset ${headerOff})`, offset: headerOff, length: rest.length, tags: ['Truncated'] });
+      return;
+    }
+    reader.skip(4);
+    const value = reader.readBytes(tlvLen);
+    const name = STAMP_TLV_TYPES[tlvType] || `TLV Type ${tlvType}`;
+    fields.push({
+      name: `STAMP ${name}`,
+      value: bytesToHex(value),
+      displayValue: `${name}, Flags ${toHex(flags, 2)}, Length ${tlvLen}`,
+      offset: headerOff,
+      length: 4 + value.length,
+      children: [
+        { name: 'STAMP TLV Flags', value: flags, displayValue: toHex(flags, 2), offset: headerOff, length: 1 },
+        { name: 'TLV Type', value: tlvType, displayValue: `${tlvType} (${name})`, offset: headerOff + 1, length: 1 },
+        { name: 'TLV Length', value: tlvLen, displayValue: `${tlvLen} bytes`, offset: headerOff + 2, length: 2 },
+        { name: 'TLV Value', value: bytesToHex(value), displayValue: bytesToHex(value), offset: headerOff + 4, length: value.length },
+      ],
+    });
+  }
+  if (reader.remaining > 0) {
+    const restOff = reader.absoluteOffset;
+    const rest = reader.readBytes(reader.remaining);
+    fields.push({ name: 'STAMP TLV Trailing / Padding', value: bytesToHex(rest), displayValue: `${rest.length} bytes`, offset: restOff, length: rest.length });
+  }
+}
+
+/** Show TWAMP-Test padding, or the authenticated/encrypted mode HMAC/IV tail (>=104B). */
+function emitTwampTestTrailer(reader: PacketReader, fields: ParsedField[], paddingName: string): void {
+  const totalLen = reader.length;
+  if (totalLen >= 104 && reader.remaining >= 16) {
+    // Encrypted mode appends IV(16) + HMAC(16); authenticated mode appends
+    // HMAC(16) only. The control session mode is not available here, so when
+    // there are 32+ trailing bytes treat the 16 bytes before HMAC as IV if the
+    // packet is long enough (>=120) or those bytes are non-zero (preferring the
+    // encrypted layout without hiding an all-zero auth-mode padding).
+    let preHmacNonZero = false;
+    if (reader.remaining >= 32) {
+      for (let i = reader.remaining - 32; i < reader.remaining - 16; i++) {
+        if (reader.peekUint8(i) !== 0) { preHmacNonZero = true; break; }
+      }
+    }
+    const hasIv = reader.remaining >= 32 && (totalLen >= 120 || preHmacNonZero);
+    const trailerLen = hasIv ? 32 : 16;
+    const padLen = reader.remaining - trailerLen;
+    if (padLen > 0) {
+      const padOff = reader.absoluteOffset;
+      const pad = reader.readBytes(padLen);
+      fields.push({ name: paddingName, value: bytesToHex(pad), displayValue: `${pad.length} bytes padding`, offset: padOff, length: pad.length });
+    }
+    if (hasIv) {
+      const ivOff = reader.absoluteOffset;
+      const iv = reader.readBytes(16);
+      fields.push({ name: 'IV', value: bytesToHex(iv), displayValue: `${iv.length} bytes IV (encrypted-mode trailer heuristic, packet >= 104B)`, offset: ivOff, length: iv.length });
+    }
+    const hmacOff = reader.absoluteOffset;
+    const hmac = reader.readBytes(16);
+    fields.push({ name: 'HMAC', value: bytesToHex(hmac), displayValue: `${hmac.length} bytes HMAC (authenticated-mode trailer heuristic, packet >= 104B)`, offset: hmacOff, length: hmac.length });
+    return;
+  }
+  if (reader.remaining > 0) {
+    const padOff = reader.absoluteOffset;
+    const pad = reader.readBytes(reader.remaining);
+    fields.push({
+      name: paddingName,
+      value: bytesToHex(pad),
+      displayValue: `${pad.length} bytes padding`,
+      offset: padOff,
+      length: pad.length,
+    });
+  }
+}
+
 export function parseTWAMP(reader: PacketReader, context: ParseContext): ParsedLayer | null {
   const isTcp = context.ipProto === 6;
   if (isTcp) {
     return parseTWAMPControl(reader);
   }
+  // A manual Decode-As 'stamp' selection must always reach parseSTAMP directly.
+  if (context.metadata?.initialProtocol === 'stamp') return null;
 
   // TWAMP-Test (UDP): sender packet 14B (+ padding), reflected packet 41B.
   const len = reader.remaining;
@@ -401,10 +641,21 @@ export function parseTWAMP(reader: PacketReader, context: ParseContext): ParsedL
   const startOffset = reader.absoluteOffset;
   const fields = reader.fields;
 
-  // A non-zero word at bytes 14-15 means RFC 8972 STAMP SSID -> defer to
-  // the dedicated STAMP parser (probed after 'twamp' on UDP 862).
-  if (len >= 16 && reader.peekUint16(14) !== 0) {
-    return null;
+  // Defer structurally valid STAMP packets to the dedicated parser (probed after
+  // 'twamp' on UDP 862). Do NOT key off bytes 14-15 alone: a TWAMP-Test Sender
+  // with non-zero random padding is still valid TWAMP.
+  if (context.metadata?.initialProtocol !== 'twamp' && len >= 44) {
+    // Plain 44B STAMP Session-Reflector: MBZ(38..39), TTL(40), MBZ(41..43).
+    // Huawei Eth-Trunk TWAMP-Test Reflector 44B must stay with TWAMP (nonzero
+    // micro-session IDs at 38..39 or 42..43); TWAMP-Test 41B is also unaffected.
+    if (len >= 44 && readerRangeZero(reader, 38, 40) && reader.peekUint8(40) !== 0 && readerRangeZero(reader, 41, 44)) return null;
+    // 44B STAMP base with MBZ(28) after the 2-byte SSID/MBZ field.
+    if (readerRangeZero(reader, 16, 44)) return null;
+    // Authenticated STAMP format (96B base without HMAC, or >=112B with HMAC
+    // and optional RFC 8972 TLVs): MBZ(12) at bytes 4-15.
+    if ((len === 96 || len >= 112) && readerRangeZero(reader, 4, 16)) return null;
+    // Extended STAMP: valid Flags/Type/Length/Value TLV chain after the 44B base.
+    if (hasValidStampTlvChain(reader, 44, len)) return null;
   }
 
   const seqOff = reader.absoluteOffset;
@@ -422,16 +673,15 @@ export function parseTWAMP(reader: PacketReader, context: ParseContext): ParsedL
 
   parseErrorEstimate(reader, 'Error Estimate', toHex(errEstPeek, 4));
 
-  // FIX: the cursor is at 14 here (4B seq + 8B timestamp + 2B error estimate);
-  // probe the receive timestamp (+2), sender sequence (+10) and sender TTL (+26).
-  const isReflected = len >= 41 &&
+  // At cursor 14: reflected packets have MBZ(2) at bytes 14-15 and non-zero
+  // receive timestamp / sender sequence / sender TTL later in the base header.
+  const isReflected = len >= 41 && reader.peekUint16(0) === 0 &&
     (reader.peekUint32(2) !== 0 || reader.peekUint32(10) !== 0 || reader.peekUint8(26) !== 0);
 
   if (isReflected) {
-    // Unauthenticated reflected packet (RFC 5357 Section 4.2.1, 41 bytes).
     const mbz1Off = reader.absoluteOffset;
     const mbz1 = reader.readBytes(2);
-    fields.push({ name: 'MBZ', value: bytesToHex(mbz1), displayValue: bytesToHex(mbz1), offset: mbz1Off, length: 2 });
+    fields.push({ name: 'MBZ', value: bytesToHex(mbz1), displayValue: bytesToHex(mbz1), offset: mbz1Off, length: mbz1.length });
     const rxTs = readTestTimestamp(reader, 'Receive Timestamp', ptpFormat);
     if (rxTs) fields.push(rxTs);
     const senderSeqOff = reader.absoluteOffset;
@@ -442,25 +692,33 @@ export function parseTWAMP(reader: PacketReader, context: ParseContext): ParsedL
     const senderErrOff = reader.absoluteOffset;
     const senderErr = reader.readUint16();
     fields.push({ name: 'Sender Error Estimate', value: senderErr, displayValue: toHex(senderErr, 4), offset: senderErrOff, length: 2 });
-    const mbz2Off = reader.absoluteOffset;
-    const mbz2 = reader.readBytes(2);
-    fields.push({ name: 'MBZ', value: bytesToHex(mbz2), displayValue: bytesToHex(mbz2), offset: mbz2Off, length: 2 });
-    const ttlOff = reader.absoluteOffset;
-    const senderTtl = reader.readUint8();
-    fields.push({ name: 'Sender TTL', value: senderTtl, displayValue: `${senderTtl}`, offset: ttlOff, length: 1 });
+    // Huawei Eth-Trunk member-link micro-session IDs replace the two MBZ blocks:
+    // Sender Micro-session ID (2B) | TTL (1B) | MBZ (1B) | Reflector Micro-session ID (2B).
+    const isEthTrunk = len >= 44 && (reader.peekUint16(0) !== 0 || (reader.peekUint8(3) === 0 && reader.peekUint16(4) !== 0));
+    if (isEthTrunk) {
+      const smOff = reader.absoluteOffset;
+      const sm = reader.readUint16();
+      fields.push({ name: 'Sender Micro-session ID', value: sm, displayValue: `${sm} (0x${toHex(sm, 4)})`, offset: smOff, length: 2, description: 'Huawei Eth-Trunk member-link sender micro-session ID' });
+      const ttlOff = reader.absoluteOffset;
+      const senderTtl = reader.readUint8();
+      fields.push({ name: 'Sender TTL', value: senderTtl, displayValue: `${senderTtl}`, offset: ttlOff, length: 1 });
+      const ethMbzOff = reader.absoluteOffset;
+      const ethMbz = reader.readBytes(1);
+      fields.push({ name: 'MBZ', value: bytesToHex(ethMbz), displayValue: bytesToHex(ethMbz), offset: ethMbzOff, length: ethMbz.length });
+      const rmOff = reader.absoluteOffset;
+      const rm = reader.readUint16();
+      fields.push({ name: 'Reflector Micro-session ID', value: rm, displayValue: `${rm} (0x${toHex(rm, 4)})`, offset: rmOff, length: 2, description: 'Huawei Eth-Trunk member-link reflector micro-session ID' });
+    } else {
+      const mbz2Off = reader.absoluteOffset;
+      const mbz2 = reader.readBytes(2);
+      fields.push({ name: 'MBZ', value: bytesToHex(mbz2), displayValue: bytesToHex(mbz2), offset: mbz2Off, length: mbz2.length });
+      const ttlOff = reader.absoluteOffset;
+      const senderTtl = reader.readUint8();
+      fields.push({ name: 'Sender TTL', value: senderTtl, displayValue: `${senderTtl}`, offset: ttlOff, length: 1 });
+    }
   }
 
-  if (reader.remaining > 0) {
-    const padOff = reader.absoluteOffset;
-    const pad = reader.readRemaining();
-    fields.push({
-      name: isReflected ? 'Packet Padding' : 'Sender Packet Padding',
-      value: bytesToHex(pad),
-      displayValue: `${pad.length} bytes padding`,
-      offset: padOff,
-      length: pad.length,
-    });
-  }
+  emitTwampTestTrailer(reader, fields, isReflected ? 'Packet Padding' : 'Sender Packet Padding');
 
   const totalLength = reader.absoluteOffset - startOffset;
 
@@ -496,19 +754,107 @@ const STAMP_TLV_TYPES: Record<number, string> = {
   8: 'HMAC TLV',
 };
 
-export function parseSTAMP(reader: PacketReader): ParsedLayer | null {
+export function parseSTAMP(reader: PacketReader, context?: ParseContext): ParsedLayer | null {
+  // A manual Decode-As 'twamp' selection must stay with TWAMP.
+  if (context?.metadata?.initialProtocol === 'twamp') return null;
   // STAMP base packets are 44 bytes; tolerate truncated captures >= 16 bytes.
   if (reader.remaining < 16) return null;
   const startOffset = reader.absoluteOffset;
   const len = reader.remaining;
   const fields = reader.fields;
 
+  // ---------------- RFC 8762/8972 authenticated mode (96B base / >=112B with HMAC + TLVs) ----------------
+  const isAuthMode = (len === 96 || len >= 112) && readerRangeZero(reader, 4, 16);
+  if (isAuthMode) {
+    const errEstPeek = reader.peekUint16(24);
+    const ptpFormat = (errEstPeek & 0x4000) !== 0;
+    const seqOff = reader.absoluteOffset;
+    const seqNum = reader.readUint32();
+    fields.push({ name: 'Sequence Number', value: seqNum, displayValue: `${seqNum} (${toHex(seqNum, 8)})`, offset: seqOff, length: 4 });
+    const mbz12Off = reader.absoluteOffset;
+    const mbz12 = reader.readBytes(12);
+    fields.push({ name: 'MBZ', value: bytesToHex(mbz12), displayValue: `${mbz12.length} bytes MBZ (authenticated-mode alignment)`, offset: mbz12Off, length: mbz12.length });
+    const tsOff = reader.absoluteOffset;
+    const tsBytes = reader.readBytes(8);
+    const tsDisplay = ptpFormat ? bytesToPtpTime(tsBytes) : bytesToNtpTime(tsBytes);
+    fields.push({ name: 'Timestamp', value: tsDisplay, displayValue: tsDisplay, offset: tsOff, length: 8 });
+    parseErrorEstimate(reader, 'Error Estimate', toHex(errEstPeek, 4));
+    // RFC 8972 §3: authenticated-mode SSID is at bytes 26-27, before the
+    // fixed 96-byte base and the 16-byte HMAC at offset 96.
+    const ssidOff = reader.absoluteOffset;
+    const ssid = reader.readUint16();
+    fields.push({
+      name: 'Session-Sender Identifier (SSID)',
+      value: ssid,
+      displayValue: ssid !== 0 ? `${ssid} (${toHex(ssid, 4)}, RFC 8972)` : '0 (RFC 8762 base / unset)',
+      offset: ssidOff,
+      length: 2,
+    });
+    const isReflectorAuth = len >= 112 && readerRangeZero(reader, 0, 4) &&
+      (reader.peekUint32(4) !== 0 || reader.peekUint32(20) !== 0 || reader.peekUint8(52) !== 0);
+    if (isReflectorAuth) {
+      const mbz4Off = reader.absoluteOffset;
+      const mbz4 = reader.readBytes(4);
+      fields.push({ name: 'MBZ', value: bytesToHex(mbz4), displayValue: `${mbz4.length} bytes MBZ`, offset: mbz4Off, length: mbz4.length });
+      const rxTs = readTestTimestamp(reader, 'Receive Timestamp', ptpFormat);
+      if (rxTs) fields.push(rxTs);
+      const mbz8Off = reader.absoluteOffset;
+      const mbz8 = reader.readBytes(8);
+      fields.push({ name: 'MBZ', value: bytesToHex(mbz8), displayValue: `${mbz8.length} bytes MBZ`, offset: mbz8Off, length: mbz8.length });
+      const senderSeqOff = reader.absoluteOffset;
+      const senderSeq = reader.readUint32();
+      fields.push({ name: 'Sender Sequence Number', value: senderSeq, displayValue: `${senderSeq}`, offset: senderSeqOff, length: 4 });
+      const mbz12bOff = reader.absoluteOffset;
+      const mbz12b = reader.readBytes(12);
+      fields.push({ name: 'MBZ', value: bytesToHex(mbz12b), displayValue: `${mbz12b.length} bytes MBZ`, offset: mbz12bOff, length: mbz12b.length });
+      const senderTs = readTestTimestamp(reader, 'Sender Timestamp', ptpFormat);
+      if (senderTs) fields.push(senderTs);
+      const senderErrOff = reader.absoluteOffset;
+      const senderErr = reader.readUint16();
+      fields.push({ name: 'Sender Error Estimate', value: senderErr, displayValue: toHex(senderErr, 4), offset: senderErrOff, length: 2 });
+      const mbz6bOff = reader.absoluteOffset;
+      const mbz6b = reader.readBytes(6);
+      fields.push({ name: 'MBZ', value: bytesToHex(mbz6b), displayValue: `${mbz6b.length} bytes MBZ`, offset: mbz6bOff, length: mbz6b.length });
+      const ttlOff = reader.absoluteOffset;
+      const senderTtl = reader.readUint8();
+      fields.push({ name: 'Sender TTL', value: senderTtl, displayValue: `${senderTtl}`, offset: ttlOff, length: 1 });
+      const mbz15Off = reader.absoluteOffset;
+      const mbz15 = reader.readBytes(15);
+      fields.push({ name: 'MBZ', value: bytesToHex(mbz15), displayValue: `${mbz15.length} bytes MBZ`, offset: mbz15Off, length: mbz15.length });
+    } else {
+      const mbzOff = reader.absoluteOffset;
+      const mbz = reader.readBytes(68);
+      fields.push({ name: 'MBZ', value: bytesToHex(mbz), displayValue: `${mbz.length} bytes MBZ (authenticated-mode alignment)`, offset: mbzOff, length: mbz.length });
+    }
+    if (reader.remaining >= 16) {
+      const hmacOff = reader.absoluteOffset;
+      const hmac = reader.readBytes(16);
+      fields.push({ name: 'HMAC', value: bytesToHex(hmac), displayValue: `${hmac.length} bytes HMAC-SHA-256 truncated to 128 bits (authenticated mode)`, offset: hmacOff, length: hmac.length });
+    }
+    if (reader.remaining > 0) parseStampTlvArea(reader, fields);
+    const totalLength = reader.absoluteOffset - startOffset;
+    return {
+      id: `stamp_${startOffset}`,
+      protocol: 'STAMP',
+      layerCategory: 'Application',
+      summary: `${isReflectorAuth ? 'STAMP Session-Reflector Packet' : 'STAMP Session-Sender Packet'} (Authenticated Mode), Seq: ${seqNum}, ${tsDisplay}`,
+      headerLength: totalLength,
+      offset: startOffset,
+      length: totalLength,
+      fields: reader.fields,
+      payload: null,
+      nextProtocol: null,
+      docKey: 'cd_feature_stamp_message',
+      color: '#0891b2',
+    };
+  }
+
+  // ---------------- Unauthenticated mode (44B base + optional TLVs) ----------------
   const seqOff = reader.absoluteOffset;
   const seqNum = reader.readUint32();
   fields.push({ name: 'Sequence Number', value: seqNum, displayValue: `${seqNum} (${toHex(seqNum, 8)})`, offset: seqOff, length: 4 });
 
-  // FIX: after the Sequence Number the cursor is at 4, so the Error Estimate
-  // at bytes 12-13 sits at relative offset +8.
+  // After the Sequence Number the cursor is at 4, so Error Estimate is at +8.
   const errEstPeek = reader.peekUint16(8);
   const ptpFormat = (errEstPeek & 0x4000) !== 0;
   const tsOff = reader.absoluteOffset;
@@ -528,9 +874,7 @@ export function parseSTAMP(reader: PacketReader): ParsedLayer | null {
     length: 2,
   });
 
-  // Reflector signature: non-zero Receive Timestamp / Sender fields / Sender TTL.
-  // FIX: the cursor is at 16 here (4B seq + 8B timestamp + 2B error estimate +
-  // 2B SSID); probe the receive timestamp (+0), sender sequence (+8), TTL (+24).
+  // At cursor 16, reflector signature: non-zero Receive Timestamp / Sender fields / TTL.
   const isReflector = len >= 44 &&
     (reader.peekUint32(0) !== 0 || reader.peekUint32(8) !== 0 || reader.peekUint8(24) !== 0);
 
@@ -547,49 +891,49 @@ export function parseSTAMP(reader: PacketReader): ParsedLayer | null {
     fields.push({ name: 'Sender Error Estimate', value: senderErr, displayValue: toHex(senderErr, 4), offset: senderErrOff, length: 2 });
     const mbz1Off = reader.absoluteOffset;
     const mbz1 = reader.readBytes(2);
-    fields.push({ name: 'MBZ', value: bytesToHex(mbz1), displayValue: bytesToHex(mbz1), offset: mbz1Off, length: 2 });
+    fields.push({ name: 'MBZ', value: bytesToHex(mbz1), displayValue: bytesToHex(mbz1), offset: mbz1Off, length: mbz1.length });
     const ttlOff = reader.absoluteOffset;
     const senderTtl = reader.readUint8();
     fields.push({ name: 'Sender TTL', value: senderTtl, displayValue: `${senderTtl}`, offset: ttlOff, length: 1 });
     const mbz2Off = reader.absoluteOffset;
     const mbz2 = reader.readBytes(3);
-    fields.push({ name: 'MBZ', value: bytesToHex(mbz2), displayValue: bytesToHex(mbz2), offset: mbz2Off, length: 3 });
+    fields.push({ name: 'MBZ', value: bytesToHex(mbz2), displayValue: bytesToHex(mbz2), offset: mbz2Off, length: mbz2.length });
   } else {
-    // Session-Sender base: 28B MBZ (RFC 8972) / 30B MBZ (RFC 8762, incl. SSID).
-    const mbzOff = reader.absoluteOffset;
-    const mbz = reader.readRemaining();
-    fields.push({
-      name: 'MBZ',
-      value: bytesToHex(mbz),
-      displayValue: `${mbz.length} bytes MBZ`,
-      offset: mbzOff,
-      length: mbz.length,
-    });
+    // Session-Sender base: 28B MBZ (RFC 8972) after the 16B common header.
+    // Bounded to 28 bytes so extension TLVs after the 44B base are not eaten.
+    const mbzLen = len >= 44 ? 28 : Math.min(28, reader.remaining);
+    if (mbzLen > 0) {
+      const mbzOff = reader.absoluteOffset;
+      const mbz = reader.readBytes(mbzLen);
+      fields.push({
+        name: 'MBZ',
+        value: bytesToHex(mbz),
+        displayValue: `${mbz.length} bytes MBZ`,
+        offset: mbzOff,
+        length: mbz.length,
+      });
+    }
   }
 
-  // STAMP extension TLVs (RFC 8972): Flags(1B) + Type(1B) + Length(2B) + value.
-  while (reader.remaining >= 4) {
-    const tlvStart = reader.absoluteOffset;
-    const flags = reader.readUint8();
-    const tlvType = reader.readUint8();
-    const tlvLen = reader.readUint16();
-    if (tlvLen > reader.remaining) break;
-    const val = reader.createSubReader(tlvLen);
-    const value = val.readRemaining();
-    const name = STAMP_TLV_TYPES[tlvType] || `TLV Type ${tlvType}`;
-    fields.push({
-      name: `STAMP ${name}`,
-      value: bytesToHex(value),
-      displayValue: `${name}, Flags ${toHex(flags, 2)}, Length ${tlvLen}`,
-      offset: tlvStart,
-      length: 4 + value.length,
-      children: [
-        { name: 'STAMP TLV Flags', value: flags, displayValue: toHex(flags, 2), offset: tlvStart, length: 1 },
-        { name: 'TLV Type', value: tlvType, displayValue: `${tlvType} (${name})`, offset: tlvStart + 1, length: 1 },
-        { name: 'TLV Length', value: tlvLen, displayValue: `${tlvLen} bytes`, offset: tlvStart + 2, length: 2 },
-        { name: 'TLV Value', value: bytesToHex(value), displayValue: bytesToHex(value), offset: tlvStart + 4, length: value.length },
-      ],
-    });
+  // Post-base bytes: authenticated trailer HMAC for 96B/112B, else RFC 8972 TLVs
+  // (Flags 1B + Type 1B + Length 2B + Value).
+  if (reader.remaining > 0) {
+    const isAuthTrailer = (len === 96 || len === 112) && reader.remaining >= 16 &&
+      !hasValidStampTlvChain(reader, 0, reader.remaining);
+    if (isAuthTrailer) {
+      const rem = reader.remaining;
+      const padLen = rem - 16;
+      if (padLen > 0) {
+        const padOff = reader.absoluteOffset;
+        const pad = reader.readBytes(padLen);
+        fields.push({ name: 'MBZ / Padding (Authenticated Mode)', value: bytesToHex(pad), displayValue: `${pad.length} bytes trailing padding / MBZ before HMAC`, offset: padOff, length: pad.length });
+      }
+      const hmacOff = reader.absoluteOffset;
+      const hmac = reader.readBytes(16);
+      fields.push({ name: 'HMAC', value: bytesToHex(hmac), displayValue: `${hmac.length} bytes HMAC (authenticated-mode trailer)`, offset: hmacOff, length: hmac.length });
+    } else {
+      parseStampTlvArea(reader, fields);
+    }
   }
 
   const totalLength = reader.absoluteOffset - startOffset;

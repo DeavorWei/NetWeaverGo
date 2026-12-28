@@ -4,7 +4,7 @@
 import type { ParsedField, ParsedLayer, ParseContext, ProtocolRef } from '../../engine/types';
 import { PacketReader } from '../../engine/PacketReader';
 import { registry } from '../../engine/registry';
-import { bytesToHex, bytesToIPv4, bytesToIPv6, calculateCRC32c, toHex } from '../../engine/utils';
+import { bytesToHex, bytesToIPv4, bytesToIPv6, bytesToString, calculateCRC32c, toHex } from '../../engine/utils';
 
 type NextProto = ProtocolRef | string | null;
 
@@ -64,7 +64,7 @@ const INIT_PARAM_NAMES: Record<number, string> = {
   5: 'IPv4 Address Parameter',
   6: 'IPv6 Address Parameter',
   7: 'State Cookie',
-  8: 'Unrecognized Parameter (Echo)',
+  8: 'Unrecognized Parameters',
   9: 'Cookie Preservative',
   10: 'Address for Error Cause',
   11: 'Host Name Address',
@@ -76,6 +76,7 @@ const INIT_PARAM_NAMES: Record<number, string> = {
   17: 'Add Outgoing Streams',
   18: 'Add Incoming Streams',
   0x8002: 'Supported Extensions',
+  0x8000: 'ECN Capability',
   0x8003: 'PR-SCTP Supported',
   0x8004: 'Set Primary Address',
   0x8008: 'Adaptation Layer Indication',
@@ -142,6 +143,7 @@ function parseInitChunk(body: PacketReader, baseOffset: number): { children: Par
     if (paramLen < 4 || paramLen - 4 > body.remaining) break; // malformed
     const value = body.readBytes(paramLen - 4);
     const paramName = INIT_PARAM_NAMES[paramType] || `Parameter ${hx(paramType, 4)}`;
+    const paramChildren: ParsedField[] = [];
     let paramDisplay = bytesToHex(value);
     if (paramType === 5 && value.length >= 4) {
       paramDisplay = bytesToIPv4(value.subarray(0, 4));
@@ -156,6 +158,45 @@ function parseInitChunk(body: PacketReader, baseOffset: number): { children: Par
         types.push(`${t} (${INIT_PARAM_NAMES[t] || 'Unknown'})`);
       }
       paramDisplay = types.join(', ');
+    } else if (paramType === 11) {
+      // Host Name Address parameter: variable-length host name string.
+      const hostName = bytesToString(value).replace(/\0+$/, '');
+      paramDisplay = hostName || '(empty)';
+      paramChildren.push({ name: 'Host Name', value: hostName, displayValue: hostName, offset: paramOffset + 4, length: value.length });
+    } else if (paramType === 0x8000) {
+      paramDisplay = 'ECN Capability';
+      paramChildren.push({ name: 'ECN Capability', value: 1, displayValue: 'ECN Capable', offset: paramOffset + 4, length: 0 });
+    } else if (paramType === 8 && value.length >= 4) {
+      // RFC 4960 §3.3.3 / §3.2.1: Unrecognized Parameters wraps one or more
+      // embedded parameter TLVs, each padded to a 4-byte boundary.
+      const embeddedNames: string[] = [];
+      let off = 0;
+      let idx = 0;
+      while (off + 4 <= value.length) {
+        const innerType = ((value[off] ?? 0) << 8) | (value[off + 1] ?? 0);
+        const innerLen = ((value[off + 2] ?? 0) << 8) | (value[off + 3] ?? 0);
+        if (innerLen < 4) break;
+        const innerEnd = Math.min(value.length, off + innerLen);
+        const innerVal = value.subarray(off + 4, innerEnd);
+        let innerDisp = bytesToHex(innerVal);
+        if (innerType === 5 && innerVal.length >= 4) innerDisp = bytesToIPv4(innerVal.subarray(0, 4));
+        else if (innerType === 6 && innerVal.length >= 16) innerDisp = bytesToIPv6(innerVal.subarray(0, 16));
+        else if (innerType === 11 && innerVal.length > 0) innerDisp = bytesToString(innerVal).replace(/\0+$/, '');
+        const innerName = INIT_PARAM_NAMES[innerType] || `Parameter ${innerType}`;
+        embeddedNames.push(`${innerType} (${innerName})`);
+        paramChildren.push({
+          name: `Unrecognized Parameter ${++idx}`,
+          value: innerDisp,
+          displayValue: `Type ${innerType} (${innerName}): ${innerDisp}`,
+          offset: paramOffset + 4 + off,
+          length: innerEnd - off,
+        });
+        const padded = innerLen + ((4 - (innerLen % 4)) % 4);
+        const next = Math.min(value.length, off + padded);
+        if (next <= off) break;
+        off = next;
+      }
+      if (embeddedNames.length > 0) paramDisplay = embeddedNames.join(', ');
     }
     const paramPad = (4 - (paramLen % 4)) % 4;
     if (paramPad > 0 && body.remaining > 0) {
@@ -168,6 +209,7 @@ function parseInitChunk(body: PacketReader, baseOffset: number): { children: Par
       description: `INIT parameter (Type ${paramType}, Length ${paramLen})`,
       offset: paramOffset,
       length: paramLen,
+      children: paramChildren.length > 0 ? paramChildren : undefined,
     });
   }
 
@@ -217,7 +259,7 @@ function parseSackChunk(body: PacketReader, baseOffset: number): { children: Par
   return { children, desc: `CumTSN: ${cumTsnAck}, a_rwnd: ${aRwnd}, GapBlocks: ${numGapBlocks}, DupTSNs: ${numDupTsns}` };
 }
 
-/** Parse ABORT / ERROR cause TLVs. */
+/** Parse ABORT / ERROR cause TLVs with common cause-specific fields. */
 function parseCauseTlvs(body: PacketReader): ParsedField[] {
   const children: ParsedField[] = [];
   while (body.remaining >= 4) {
@@ -226,17 +268,129 @@ function parseCauseTlvs(body: PacketReader): ParsedField[] {
     const causeLen = body.readUint16();
     if (causeLen < 4 || causeLen - 4 > body.remaining) break; // malformed
     const info = body.readBytes(causeLen - 4);
+    const infoOffset = causeOffset + 4;
     const causePad = (4 - (causeLen % 4)) % 4;
     if (causePad > 0 && body.remaining > 0) {
       body.skip(Math.min(causePad, body.remaining));
     }
+    const causeName = CAUSE_NAMES[causeCode] || `Code ${causeCode}`;
+    const infoChildren: ParsedField[] = [];
+    const readU16At = (off: number): number => ((info[off] ?? 0) << 8) | (info[off + 1] ?? 0);
+    const readU32At = (off: number): number =>
+      ((((info[off] ?? 0) << 24) >>> 0) | ((info[off + 1] ?? 0) << 16) | ((info[off + 2] ?? 0) << 8) | (info[off + 3] ?? 0)) >>> 0;
+    let detail = `${causeName} (${info.length} bytes info)`;
+
+    if (causeCode === 1 && info.length >= 2) {
+      // Invalid Stream Identifier: Stream Identifier (2B) + Reserved (2B).
+      const streamId = readU16At(0);
+      infoChildren.push({ name: 'Stream Identifier', value: streamId, displayValue: `${streamId}`, offset: infoOffset, length: 2 });
+      detail += `, Stream Identifier: ${streamId}`;
+      if (info.length >= 4) {
+        const reserved = info.subarray(2, 4);
+        infoChildren.push({ name: 'Reserved', value: bytesToHex(reserved), displayValue: bytesToHex(reserved), offset: infoOffset + 2, length: 2 });
+      }
+    } else if (causeCode === 2 && info.length >= 4) {
+      // Missing Mandatory Parameter: count (4B) + parameter types (2B each).
+      const count = readU32At(0);
+      infoChildren.push({ name: 'Number of Missing Parameters', value: count, displayValue: `${count}`, offset: infoOffset, length: 4 });
+      const missing: string[] = [];
+      for (let i = 4, n = 0; i + 2 <= info.length && n < count; i += 2, n++) {
+        const t = readU16At(i);
+        const tName = INIT_PARAM_NAMES[t] || `Parameter ${t}`;
+        missing.push(`${t} (${tName})`);
+        infoChildren.push({ name: `Missing Param Type ${n + 1}`, value: t, displayValue: `${t} (${tName})`, offset: infoOffset + i, length: 2 });
+      }
+      if (missing.length > 0) detail += `, Missing: ${missing.join(', ')}`;
+    } else if (causeCode === 3 && info.length >= 4) {
+      // Stale Cookie Error: Measure of Staleness (4B, microseconds).
+      const staleness = readU32At(0);
+      infoChildren.push({ name: 'Measure of Staleness', value: staleness, displayValue: `${staleness} us`, offset: infoOffset, length: 4 });
+      detail += `, Staleness: ${staleness} us`;
+    } else if (causeCode === 5 && info.length >= 4) {
+      // Unresolvable Address: embedded address parameter (Type 2B + Length 2B + value).
+      const pType = readU16At(0);
+      const pLen = readU16At(2);
+      infoChildren.push({ name: 'Unresolvable Address Parameter Type', value: pType, displayValue: `${pType} (${INIT_PARAM_NAMES[pType] || `Parameter ${pType}`})`, offset: infoOffset, length: 2 });
+      infoChildren.push({ name: 'Unresolvable Address Parameter Length', value: pLen, displayValue: `${pLen} bytes`, offset: infoOffset + 2, length: 2 });
+      if (pLen >= 4 && info.length >= 4) {
+        const valEnd = Math.min(info.length, pLen);
+        const val = info.subarray(4, valEnd);
+        let disp = bytesToHex(val);
+        if (pType === 5 && val.length >= 4) disp = bytesToIPv4(val.subarray(0, 4));
+        else if (pType === 6 && val.length >= 16) disp = bytesToIPv6(val.subarray(0, 16));
+        else if (pType === 11 && val.length > 0) disp = bytesToString(val).replace(/\0+$/, '');
+        infoChildren.push({ name: 'Unresolvable Address Value', value: disp, displayValue: disp, offset: infoOffset + 4, length: val.length });
+        detail += `, Address: ${disp}`;
+      }
+      detail += `, Address Param Type: ${pType}`;
+    } else if (causeCode === 6 && info.length >= 4) {
+      // Unrecognized Chunk Type: embedded chunk type/flags/length.
+      const cType = info[0] ?? 0;
+      const cFlags = info[1] ?? 0;
+      const cLen = readU16At(2);
+      infoChildren.push({ name: 'Unrecognized Chunk Type', value: cType, displayValue: `${SCTP_CHUNK_TYPES[cType] || `Chunk ${cType}`} (${cType})`, offset: infoOffset, length: 1 });
+      infoChildren.push({ name: 'Unrecognized Chunk Flags', value: cFlags, displayValue: hx(cFlags, 2), offset: infoOffset + 1, length: 1 });
+      infoChildren.push({ name: 'Unrecognized Chunk Length', value: cLen, displayValue: `${cLen} bytes`, offset: infoOffset + 2, length: 2 });
+      detail += `, Unrecognized Chunk Type: ${cType}`;
+    } else if (causeCode === 8 && info.length >= 4) {
+      // Unrecognized Parameters: one or more embedded parameter TLVs.
+      let off = 0;
+      let idx = 0;
+      while (off + 4 <= info.length) {
+        const pType = readU16At(off);
+        const pLen = readU16At(off + 2);
+        const paramLen = Math.max(0, Math.min(pLen, info.length - off));
+        const val = info.subarray(off + 4, off + paramLen);
+        let disp = bytesToHex(val);
+        if (pType === 5 && val.length >= 4) disp = bytesToIPv4(val.subarray(0, 4));
+        else if (pType === 6 && val.length >= 16) disp = bytesToIPv6(val.subarray(0, 16));
+        else if (pType === 11 && val.length > 0) disp = bytesToString(val).replace(/\0+$/, '');
+        infoChildren.push({ name: `Unrecognized Parameter ${++idx}`, value: disp, displayValue: `Type ${pType} (${INIT_PARAM_NAMES[pType] || 'Unknown'}): ${disp}`, offset: infoOffset + off, length: paramLen });
+        if (pLen < 4) break;
+        off = Math.min(info.length, off + pLen + ((4 - (pLen % 4)) % 4));
+      }
+      detail += `, ${idx} unrecognized parameter(s)`;
+    } else if (causeCode === 9 && info.length >= 4) {
+      // No User Data: TSN of the DATA chunk with no user data.
+      const tsn = readU32At(0);
+      infoChildren.push({ name: 'TSN', value: tsn, displayValue: `${tsn} (${hx(tsn, 8)})`, offset: infoOffset, length: 4 });
+      detail += `, TSN: ${tsn}`;
+    } else if (causeCode === 11 && info.length >= 4) {
+      // Restart of an association with new addresses: address parameter list.
+      let off = 0;
+      let idx = 0;
+      while (off + 4 <= info.length) {
+        const pType = readU16At(off);
+        const pLen = readU16At(off + 2);
+        const paramLen = Math.max(0, Math.min(pLen, info.length - off));
+        const val = info.subarray(off + 4, off + paramLen);
+        let disp = bytesToHex(val);
+        if (pType === 5 && val.length >= 4) disp = bytesToIPv4(val.subarray(0, 4));
+        else if (pType === 6 && val.length >= 16) disp = bytesToIPv6(val.subarray(0, 16));
+        infoChildren.push({ name: `New Address ${++idx}`, value: disp, displayValue: `Type ${pType}: ${disp}`, offset: infoOffset + off, length: paramLen });
+        if (pLen < 4) break;
+        off = Math.min(info.length, off + pLen + ((4 - (pLen % 4)) % 4));
+      }
+      detail += `, ${idx} new address(es)`;
+    } else if ((causeCode === 12 || causeCode === 13) && info.length > 0) {
+      // User Initiated Abort / Protocol Violation: UTF-8 reason text.
+      const text = bytesToString(info).replace(/\0+$/, '');
+      if (text) detail += `: ${text}`;
+    }
+
+    // Never discard cause-specific info: always expose the raw hex too.
+    if (info.length > 0) {
+      infoChildren.push({ name: 'Cause Specific Info', value: bytesToHex(info), displayValue: bytesToHex(info), offset: infoOffset, length: info.length });
+    }
+
     children.push({
-      name: `Cause: ${CAUSE_NAMES[causeCode] || `Code ${causeCode}`}`,
+      name: `Cause: ${causeName}`,
       value: causeCode,
-      displayValue: `${CAUSE_NAMES[causeCode] || `Code ${causeCode}`} (${info.length} bytes info)`,
+      displayValue: detail,
       description: `Cause Code ${causeCode}, Length ${causeLen}`,
       offset: causeOffset,
       length: causeLen,
+      children: infoChildren.length > 0 ? infoChildren : undefined,
     });
   }
   return children;
@@ -251,6 +405,12 @@ function parseHeartbeatInfo(body: PacketReader): ParsedField[] {
     const infoLen = body.readUint16();
     if (infoLen < 4 || infoLen - 4 > body.remaining) break; // malformed
     const info = body.readBytes(infoLen - 4);
+    // Each Heartbeat Info TLV is padded to a 4-byte boundary; skip the
+    // padding so a following TLV is not misaligned.
+    const infoPad = (4 - (infoLen % 4)) % 4;
+    if (infoPad > 0 && body.remaining > 0) {
+      body.skip(Math.min(infoPad, body.remaining));
+    }
     children.push({
       name: `Heartbeat Info (Type ${infoType})`,
       value: bytesToHex(info),
@@ -375,7 +535,7 @@ export function parseSCTP(reader: PacketReader, context: ParseContext): ParsedLa
       const ppidName = SCTP_PPID[ppid] || `PPID ${ppid}`;
       chunkDesc = `DATA (I: ${iFlag}, U: ${uFlag}, B: ${bFlag}, E: ${eFlag}, TSN: ${tsn}, Stream: ${streamId}, SSN: ${ssn}, ${ppidName})`;
       chunkChildren.push(
-        { name: 'I Flag (Instantiated / RFC 8260)', value: iFlag, displayValue: `${iFlag}`, offset: chunkOffset + 1, length: 1, bitOffset: 4, bitLength: 1 },
+        { name: 'I Flag (SACK immediately, RFC 7053)', value: iFlag, displayValue: `${iFlag}`, offset: chunkOffset + 1, length: 1, bitOffset: 4, bitLength: 1 },
         { name: 'U Flag (Unordered)', value: uFlag, displayValue: `${uFlag}`, offset: chunkOffset + 1, length: 1, bitOffset: 5, bitLength: 1 },
         { name: 'B Flag (Beginning Fragment)', value: bFlag, displayValue: `${bFlag}`, offset: chunkOffset + 1, length: 1, bitOffset: 6, bitLength: 1 },
         { name: 'E Flag (Ending Fragment)', value: eFlag, displayValue: `${eFlag}`, offset: chunkOffset + 1, length: 1, bitOffset: 7, bitLength: 1 },
@@ -401,9 +561,11 @@ export function parseSCTP(reader: PacketReader, context: ParseContext): ParsedLa
       chunkChildren.push(...hb);
       chunkDesc = `${typeName} (${hb.length} info TLV(s))`;
     } else if (chunkType === 6 || chunkType === 9) {
-      // ABORT / ERROR: T-bit + cause TLVs.
-      const tBit = chunkFlags & 0x01;
-      chunkChildren.push({ name: 'T Bit (Tag Reflected)', value: tBit, displayValue: `${tBit}`, offset: chunkOffset + 1, length: 1, bitOffset: 7, bitLength: 1 });
+      // ABORT (6) has the T-bit; ERROR (9) has reserved chunk flags.
+      if (chunkType === 6) {
+        const tBit = chunkFlags & 0x01;
+        chunkChildren.push({ name: 'T Bit (Tag Reflected)', value: tBit, displayValue: `${tBit}`, offset: chunkOffset + 1, length: 1, bitOffset: 7, bitLength: 1 });
+      }
       const causes = parseCauseTlvs(body);
       chunkChildren.push(...causes);
       chunkDesc = `${typeName} (${causes.length} cause(s))`;
@@ -412,12 +574,26 @@ export function parseSCTP(reader: PacketReader, context: ParseContext): ParsedLa
       const cumTsnAck = body.readUint32();
       chunkChildren.push({ name: 'Cumulative TSN Ack', value: cumTsnAck, displayValue: `${cumTsnAck}`, offset: chunkOffset + 4, length: 4 });
       chunkDesc = `SHUTDOWN (CumTSN: ${cumTsnAck})`;
-    } else if (chunkType === 8 || chunkType === 14) {
-      // SHUTDOWN_ACK / SHUTDOWN_COMPLETE: T-bit only.
+    } else if (chunkType === 14) {
+      // SHUTDOWN_COMPLETE: T-bit only (RFC 4960 section 3.3.5).
       const tBit = chunkFlags & 0x01;
       chunkChildren.push({ name: 'T Bit (Tag Reflected)', value: tBit, displayValue: `${tBit}`, offset: chunkOffset + 1, length: 1, bitOffset: 7, bitLength: 1 });
+    } else if (chunkType === 8) {
+      // SHUTDOWN_ACK: no T-bit and no parameters.
+      chunkDesc = typeName;
+    } else if (chunkType === 10) {
+      // COOKIE_ECHO: the body is the State Cookie.
+      const cookie = body.readRemaining();
+      chunkChildren.push({
+        name: 'Cookie',
+        value: bytesToHex(cookie),
+        displayValue: cookie.length > 0 ? bytesToHex(cookie) : '(empty)',
+        offset: chunkOffset + 4,
+        length: cookie.length,
+      });
+      chunkDesc = `COOKIE_ECHO (${cookie.length} bytes cookie)`;
     } else {
-      // COOKIE_ECHO / COOKIE_ACK / AUTH / other: raw body.
+      // COOKIE_ACK / AUTH / other: raw body.
       const otherData = body.readRemaining();
       if (otherData.length > 0) {
         chunkChildren.push({ name: 'Chunk Data', value: bytesToHex(otherData), displayValue: `${otherData.length} bytes`, offset: chunkOffset + 4, length: otherData.length });

@@ -28,14 +28,19 @@ export const RRPP_PACKET_TYPES: Record<number, string> = {
   0x0b: 'MAJOR-FAULT',
 };
 
+/** Bytes of the mandatory RRPP message header (length through final reserved 0x0000). */
+export const RRPP_MIN_HEADER_LENGTH = 26;
+
 /**
  * RRPP parser. Registered as `rrpp` (standalone Decode-As or after the
  * 802.1Q + SNAP carrier is stripped by the Ethernet parser).
  */
-export function parseRRPP(reader: PacketReader, context: ParseContext): ParsedLayer | null {
-  if (reader.remaining < 8) return null;
+export function parseRRPP(readerParam: PacketReader, context: ParseContext): ParsedLayer | null {
+  let reader = readerParam;
+  if (reader.remaining < 2) return null;
   const startOffset = reader.absoluteOffset;
   const fields: ParsedField[] = [];
+  const warnings: string[] = [];
 
   // Optional SNAP carrier: AA AA 03 + OUI 00:e0:2b + PID 0x00bb.
   if (reader.remaining >= 8 && reader.peekUint8(0) === 0xaa && reader.peekUint8(1) === 0xaa && reader.peekUint8(2) === 0x03) {
@@ -56,6 +61,8 @@ export function parseRRPP(reader: PacketReader, context: ParseContext): ParsedLa
 
   // RRPP Length (2B).
   if (reader.remaining < 2) return null;
+  const rrppStartOffset = reader.absoluteOffset;
+  const rrppFieldsAvailable = reader.remaining;
   const lenOffset = reader.absoluteOffset;
   const rrppLength = reader.readUint16();
   fields.push({
@@ -66,6 +73,15 @@ export function parseRRPP(reader: PacketReader, context: ParseContext): ParsedLa
     offset: lenOffset,
     length: 2,
   });
+
+  // The declared RRPP Length bounds the RRPP message: bytes beyond it are
+  // trailing Ethernet padding and must never be parsed as RRPP fields or
+  // counted against the message length.
+  const declaredMessageLen = rrppLength > 0 ? rrppLength : 2 + reader.remaining;
+  const availableMessageBytes = rrppLength > 0 ? Math.min(rrppFieldsAvailable, rrppLength) : rrppFieldsAvailable;
+  const messageBodyLen = Math.max(0, Math.min(reader.remaining, declaredMessageLen - 2));
+  const rrppParentReader = reader;
+  reader = reader.createSubReader(messageBodyLen);
 
   // RRPP Version (1B).
   if (reader.remaining >= 1) {
@@ -186,8 +202,8 @@ export function parseRRPP(reader: PacketReader, context: ParseContext): ParsedLa
 
   // Trailing / reserved bytes and length sanity check.
   const headerEnd = reader.absoluteOffset;
-  const consumed = headerEnd - startOffset;
-  if (rrppLength < consumed) {
+  const consumed = headerEnd - rrppStartOffset;
+  if (rrppLength > 0 && rrppLength < consumed) {
     fields.push({
       name: "Length Mismatch",
       value: rrppLength,
@@ -210,8 +226,29 @@ export function parseRRPP(reader: PacketReader, context: ParseContext): ParsedLa
     });
   }
 
-  const headerLength = reader.absoluteOffset - startOffset;
+  // Bytes beyond the declared RRPP message are Ethernet padding.
+  if (rrppParentReader.remaining > 0) {
+    const padOffset = rrppParentReader.absoluteOffset;
+    const pad = rrppParentReader.readRemaining();
+    fields.push({
+      name: "Ethernet Padding / Trailing",
+      value: pad,
+      displayValue: bytesToHex(pad),
+      description: "Ethernet padding beyond the declared RRPP message length",
+      offset: padOffset,
+      length: pad.length,
+    });
+  }
+
+  const headerLength = rrppParentReader.absoluteOffset - startOffset;
   context.l2Protocol = "rrpp";
+
+  const missingRequiredFields = availableMessageBytes < RRPP_MIN_HEADER_LENGTH;
+  if (missingRequiredFields) {
+    warnings.push(
+      `RRPP message truncated: ${availableMessageBytes} of ${RRPP_MIN_HEADER_LENGTH} required header bytes present`,
+    );
+  }
 
   const summary = "RRPP " + typeName + ", Domain: " + domainId + ", Ring: " + ringId + (level === 0 ? " (Major)" : level === 1 ? " (Sub)" : "") + (helloSeq >= 0 ? ", HelloSeq: " + helloSeq : "") + (sysMac ? ", Sys: " + bytesToMac(sysMac) : "");
   return {
@@ -226,8 +263,12 @@ export function parseRRPP(reader: PacketReader, context: ParseContext): ParsedLa
     payload: null,
     docKey: "cd_feature_rrpp_message_format",
     color: '#0ea5e9',
-    truncated: reader.truncated ? true : undefined,
-    warnings: reader.truncated ? ["RRPP message truncated"] : undefined,
+    truncated: missingRequiredFields || reader.truncated || rrppParentReader.truncated ? true : undefined,
+    warnings: warnings.length > 0
+      ? warnings
+      : reader.truncated || rrppParentReader.truncated
+        ? ["RRPP message truncated"]
+        : undefined,
   };
 }
 

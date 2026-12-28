@@ -1,13 +1,18 @@
 // frontend/src/features/packet-decoder/parsers/network/spfc.ts
-import type { ParsedLayer, ParsedField } from '../../engine/types';
+import type { ChecksumStatus, ParsedLayer, ParsedField, ParseContext } from '../../engine/types';
 import { PacketReader } from '../../engine/PacketReader';
 import { registry } from '../../engine/registry';
-import { toHex } from '../../engine/utils';
+import { calculateChecksum16, toHex } from '../../engine/utils';
+import { buildIcmpv6Pseudo } from './icmpv6';
 
-export function parseSPFC(reader: PacketReader): ParsedLayer | null {
+export function parseSPFC(reader: PacketReader, context: ParseContext): ParsedLayer | null {
   if (reader.remaining < 32) return null;
 
+  // SPFC is carried in ICMPv6 and is identified by Type=170, Code=0.
+  if (reader.peekUint8(0) !== 170 || reader.peekUint8(1) !== 0) return null;
+
   const startOffset = reader.absoluteOffset;
+  const rawBytes = reader.peekBytes(reader.remaining);
   reader.fieldUint8('Type', {
     displayValue: val => `SPFC Message (${val})`,
     description: 'ICMPv6 消息类型 (固定为 170)',
@@ -18,7 +23,32 @@ export function parseSPFC(reader: PacketReader): ParsedLayer | null {
     description: '消息代码 (固定为 0)',
   });
 
-  reader.fieldUint16('Checksum', { displayValue: val => toHex(val, 4) });
+  const checksumOffset = reader.absoluteOffset;
+  const checksum = reader.readUint16();
+  let checksumStatus: ChecksumStatus = 'unchecked';
+  let checksumError = false;
+  let calculatedChecksum = 0;
+  let validationText = '';
+  if (context?.srcIpBytes && context?.dstIpBytes) {
+    const calc = calculateChecksum16(buildIcmpv6Pseudo(context.srcIpBytes, context.dstIpBytes, rawBytes));
+    calculatedChecksum = calc;
+    checksumError = calc !== 0;
+    checksumStatus = checksumError ? 'invalid' : 'valid';
+    validationText = checksumError ? ` [Validation: ${toHex(calc, 4)}]` : ' [Correct]';
+  }
+  reader.customField(
+    'Checksum',
+    checksum,
+    `${toHex(checksum, 4)}${validationText}`,
+    checksumOffset,
+    2,
+    {
+      description: 'SPFC 校验和 (覆盖 IPv6 伪首部及整个 ICMPv6/SPFC 报文)',
+      checksumStatus,
+      tags: checksumError ? ['Checksum Error'] : checksumStatus === 'valid' ? ['Checksum OK'] : undefined,
+      isError: checksumError || undefined,
+    },
+  );
 
   const flag = reader.fieldUint8('Flag', {
     displayValue: val => (val === 0 ? '0 (Slice ID format)' : `${val}`),
@@ -68,17 +98,17 @@ export function parseSPFC(reader: PacketReader): ParsedLayer | null {
     children: ptChildren,
   });
 
-  // 修正: 字节 24-27 为 Subscriber, 字节 28-31 为 Delaysum (与华为文档一致)
-  const subscriberOffset = reader.absoluteOffset;
-  const subscriber = reader.readUint32();
-  reader.customField('Subscriber / Slice ID', subscriber, flag === 0 ? `Slice ID: ${subscriber}` : `${subscriber}`, subscriberOffset, 4, {
-    description: '用户或网络切片 Slice ID',
-  });
-
+  // 华为文档顺序: 字节 24-27 为 Delaysum, 字节 28-31 为 Subscriber/Slice ID。
   const delaysumOffset = reader.absoluteOffset;
   const delaysum = reader.readUint32();
   reader.customField('Delaysum', delaysum, `${delaysum} us`, delaysumOffset, 4, {
     description: '路径总时延 (微秒 us)',
+  });
+
+  const subscriberOffset = reader.absoluteOffset;
+  const subscriber = reader.readUint32();
+  reader.customField('Subscriber / Slice ID', subscriber, flag === 0 ? `Slice ID: ${subscriber}` : `${subscriber}`, subscriberOffset, 4, {
+    description: '用户或网络切片 Slice ID (Flag=0 时表示 Slice ID)',
   });
 
   const summary = `SPFC (Subscriber Priority Flow Control), Slice ID: ${subscriber}, Priority: ${toHex(priority, 2)}`;
@@ -97,6 +127,10 @@ export function parseSPFC(reader: PacketReader): ParsedLayer | null {
     nextProtocol: null,
     color: '#0284c7',
     docKey: 'cd_feature_spfc_message',
+    isError: checksumError || undefined,
+    warnings: checksumError
+      ? [`SPFC/ICMPv6 checksum validation failed (expected 0x0000, got ${toHex(calculatedChecksum, 4)})`]
+      : undefined,
   };
 }
 

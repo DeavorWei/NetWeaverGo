@@ -10,7 +10,7 @@ const RIP_COMMANDS: Record<number, string> = {
 };
 
 const RIP_AUTH_TYPES: Record<number, string> = {
-  1: 'Simple Password / MD5 Trailer Digest (1)',
+  1: 'MD5 Digest Trailer (1)',
   2: 'Simple Password (2)',
   3: 'Keyed MD5 (3)',
 };
@@ -123,36 +123,50 @@ export function parseRIP(reader: PacketReader, context: ParseContext): ParsedLay
         ];
 
         let authDisplay: string;
-        if (authType === 3 && reader.remaining >= 12) {
-          // RIPv2 Keyed MD5 认证头: Packet Len 2B + Key ID 1B + Auth Data Len 1B + Seq 4B + 保留 8B
+        let authEntryName = 'Authentication Entry';
+        if (authType === 3) {
+          // RIPv2 Keyed MD5 authentication header (RFC 2082 section 3.2):
+          // Packet Len 2B + Key ID 1B + Auth Data Len 1B + Seq 4B + Reserved 8B.
           const packetLen = reader.readUint16();
           const keyId = reader.readUint8();
           const authDataLen = reader.readUint8();
           const seqNum = reader.readUint32();
-          reader.skip(8); // 16 字节区域剩余部分保留为 0
+          const reservedStart = reader.absoluteOffset;
+          const reserved = reader.readBytes(8);
           authDisplay = `Keyed MD5 header, Seq: ${seqNum}, Key ID: ${keyId}, Auth Data Len: ${authDataLen}, Packet Len: ${packetLen}`;
           authChildren.push(
             { name: 'Packet Length', value: packetLen, displayValue: `${packetLen} bytes`, offset: rteStart + 4, length: 2 },
             { name: 'Key ID', value: keyId, displayValue: `${keyId}`, offset: rteStart + 6, length: 1 },
             { name: 'Auth Data Len', value: authDataLen, displayValue: `${authDataLen} bytes`, offset: rteStart + 7, length: 1 },
             { name: 'Sequence Number', value: seqNum, displayValue: `${seqNum}`, offset: rteStart + 8, length: 4 },
-            { name: 'Reserved', value: 0, displayValue: '8 bytes reserved', offset: rteStart + 12, length: 8 }
+            { name: 'Reserved', value: bytesToHex(reserved), displayValue: `${reserved.length} bytes reserved (${bytesToHex(reserved)})`, offset: reservedStart, length: reserved.length }
+          );
+        } else if (authType === 1) {
+          // RFC 2082 section 3.3: Keyed MD5 Authentication Trailer, carried
+          // after the route entries as 0xFFFF + Auth Type 1 + 16B MD5 digest.
+          const digestStart = reader.absoluteOffset;
+          const digest = reader.readBytes(16);
+          authDisplay = `MD5 Digest Trailer: ${bytesToHex(digest)}`;
+          authEntryName = 'Authentication Trailer (MD5 Digest)';
+          authChildren.push(
+            { name: 'MD5 Digest (Trailer)', value: bytesToHex(digest), displayValue: bytesToHex(digest), offset: digestStart, length: digest.length }
           );
         } else {
-          // Auth Type 2: 简单口令; Auth Type 1 (MD5 报文尾部): 16 字节摘要
+          // Auth Type 2: Simple Password (16-byte password field).
+          const pwStart = reader.absoluteOffset;
           const authData = reader.readBytes(16);
-          authDisplay = authType === 2 ? bytesToString(authData).replace(/\0/g, '') : bytesToHex(authData);
+          authDisplay = bytesToString(authData).replace(/\0/g, '');
           authChildren.push({
-            name: authType === 1 ? 'MD5 Digest (Trailer)' : 'Authentication Data / Password',
+            name: 'Authentication Data / Password',
             value: authDisplay,
             displayValue: authDisplay,
-            offset: rteStart + 4,
-            length: 16,
+            offset: pwStart,
+            length: authData.length,
           });
         }
 
         rteChildren.push({
-          name: 'Authentication Entry',
+          name: authEntryName,
           value: authDisplay,
           displayValue: `${authTypeName}: ${authDisplay}`,
           offset: rteStart,

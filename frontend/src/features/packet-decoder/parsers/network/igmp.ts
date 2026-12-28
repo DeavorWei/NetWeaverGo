@@ -53,11 +53,39 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
   const rawBytes = reader.peekBytes(reader.remaining);
   const calculatedChecksum = calculateChecksum16(rawBytes);
   const isValidChecksum = calculatedChecksum === 0;
+  const warnings: string[] = [];
+  let truncated = false;
 
   // 1. Type
   const typeOffset = reader.absoluteOffset;
   const type = reader.readUint8();
   const typeName = IGMP_TYPES[type] || `Unknown Type (${toHex(type, 2)})`;
+  // IGMPv1 packs Version (4 bits) + Type (4 bits) into the first byte.
+  const isV1Syntax = type === 0x12 || (type === 0x11 && rawBytes.length < 12 && reader.peekUint8(0) === 0);
+  const v1TypeByteChildren: ParsedField[] | undefined = isV1Syntax
+    ? [
+        {
+          name: 'Version',
+          value: (type >> 4) & 0x0f,
+          displayValue: `${(type >> 4) & 0x0f} (IGMPv1 version nibble)`,
+          description: 'IGMPv1 版本号 (4 bit, 固定为 1)',
+          offset: typeOffset,
+          length: 1,
+          bitOffset: 0,
+          bitLength: 4,
+        },
+        {
+          name: 'Type',
+          value: type & 0x0f,
+          displayValue: `${type & 0x0f} (IGMPv1 type nibble)`,
+          description: 'IGMPv1 类型 (4 bit): 1=Query, 2=Report',
+          offset: typeOffset,
+          length: 1,
+          bitOffset: 4,
+          bitLength: 4,
+        },
+      ]
+    : undefined;
 
   reader.customField(
     'Type',
@@ -67,6 +95,7 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
     1,
     {
       description: 'IGMP 报文类型',
+      children: v1TypeByteChildren,
     }
   );
 
@@ -75,9 +104,20 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
 
   if (type === 0x11) {
     // Membership Query (v1, v2, or v3)
-    const maxRespCode = reader.fieldUint8('Max Response Time', {
-      displayValue: val => (val === 0 ? '0 (IGMPv1 Query)' : formatMaxRespTime(val)),
-      description: '最大响应时间 (v2 以 1/10 秒为单位, v3 >= 128 时为 RFC 3376 浮点编码)',
+    const isV3Query = rawBytes.length >= 12;
+    const isV1Query = !isV3Query && reader.peekUint8(0) === 0;
+    const maxRespCode = reader.fieldUint8(isV1Query ? 'Unused' : 'Max Response Time', {
+      displayValue: val => {
+        if (isV1Query) return `${val} (Unused, must be 0; IGMPv1 Query)`;
+        if (isV3Query) return val === 0 ? '0' : formatMaxRespTime(val);
+        // IGMPv2 Query: 8-bit Max Resp Time is always in 1/10 s, even >= 128.
+        return `${val / 10} sec (${val})`;
+      },
+      description: isV3Query
+        ? '最大响应时间 (v3 >= 128 时为 RFC 3376 浮点编码, 单位 1/10 秒)'
+        : isV1Query
+          ? 'IGMPv1 Query 中该字节未使用, 发送方置 0'
+          : '最大响应时间 (IGMPv2, 单位 1/10 秒, 0-255 直接编码)',
     });
     reader.fieldUint16('Checksum', {
       displayValue: val => `${toHex(val, 4)} [${isValidChecksum ? 'Correct' : 'Validation: ' + toHex(calculatedChecksum, 4)}]`,
@@ -90,13 +130,18 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
     if (reader.remaining >= 4) {
       // IGMPv3 Query
       version = 'IGMPv3';
-      summary = groupIp === '0.0.0.0' ? 'IGMPv3 General Query' : `IGMPv3 Group-Specific Query for ${groupIp}`;
 
       const resvSQRV = reader.readUint8();
+      const resv = (resvSQRV >>> 4) & 0x0f;
       const sFlag = (resvSQRV >> 3) & 0x01;
       const qrv = resvSQRV & 0x07;
       const qqic = reader.readUint8();
       const numSources = reader.readUint16();
+      summary = groupIp === '0.0.0.0'
+        ? 'IGMPv3 General Query'
+        : numSources > 0
+          ? `IGMPv3 Group-and-Source-Specific Query for ${groupIp}`
+          : `IGMPv3 Group-Specific Query for ${groupIp}`;
 
       reader.customField(
         'IGMPv3 Query Parameters',
@@ -106,6 +151,15 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
         4,
         {
           children: [
+            {
+              name: 'Resv',
+              value: resv,
+              displayValue: `${resv}`,
+              offset: startOffset + 8,
+              length: 1,
+              bitOffset: 0,
+              bitLength: 4,
+            },
             {
               name: 'Suppress Router-Side Processing (S)',
               value: sFlag,
@@ -173,7 +227,10 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
   } else if (type === 0x12) {
     // IGMPv1 Report
     version = 'IGMPv1';
-    reader.fieldUint8('Unused');
+    reader.fieldUint8('Unused', {
+      displayValue: val => `${val} (${toHex(val, 2)}; IGMPv1 Unused, must be 0)`,
+      description: 'IGMPv1 未使用字段, 发送时必须填 0',
+    });
     reader.fieldUint16('Checksum', {
       displayValue: val => `${toHex(val, 4)} [${isValidChecksum ? 'Correct' : 'Validation: ' + toHex(calculatedChecksum, 4)}]`,
       tags: isValidChecksum ? ['Checksum OK'] : ['Checksum Error'],
@@ -212,7 +269,21 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
     summary = `IGMPv3 Membership Report (${numRecords} records)`;
 
     const recordFields: ParsedField[] = [];
-    for (let r = 0; r < numRecords && reader.remaining >= 8; r++) {
+    for (let r = 0; r < numRecords; r++) {
+      if (reader.remaining < 8) {
+        truncated = true;
+        warnings.push(`IGMPv3 Report Group Record #${r + 1} header is truncated: need 8 bytes, only ${reader.remaining} remain`);
+        if (reader.remaining > 0) {
+          const remOff = reader.absoluteOffset;
+          const rem = reader.readRemaining();
+          reader.customField('Truncated Group Record Data', rem.length, `${rem.length} byte(s) of incomplete Group Record`, remOff, rem.length, {
+            description: 'IGMPv3 组记录头部或记录体被截断',
+            tags: ['Truncated'],
+            isError: true,
+          });
+        }
+        break;
+      }
       const recStart = reader.absoluteOffset;
       const recType = reader.readUint8();
       const auxDataLen = reader.readUint8();
@@ -251,9 +322,24 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
         },
       ];
 
-      for (let s = 0; s < numSrc && reader.remaining >= 4; s++) {
-        const srcOff = reader.absoluteOffset;
-        const srcIp = reader.readIPv4();
+      // Strictly bound the record body: sources + auxiliary data, no walking
+      // into the next Group Record (or past the end of the IGMP message).
+      const recBodyDeclared = numSrc * 4 + auxDataLen * 4;
+      const recBodyAvailable = reader.remaining;
+      const recordTruncated = recBodyDeclared > recBodyAvailable;
+      if (recordTruncated) {
+        truncated = true;
+        warnings.push(
+          `IGMPv3 Report Group Record #${r + 1} declares ${8 + recBodyDeclared} bytes (${numSrc} source(s), aux ${auxDataLen} word(s)) but only ${8 + recBodyAvailable} byte(s) are present (truncated)`,
+        );
+      }
+      const recBody = reader.createSubReader(Math.min(recBodyDeclared, recBodyAvailable));
+
+      let sourcesRead = 0;
+      for (let s = 0; s < numSrc && recBody.remaining >= 4; s++) {
+        const srcOff = recBody.absoluteOffset;
+        const srcIp = recBody.readIPv4();
+        sourcesRead++;
         recChildren.push({
           name: `Source[${s}]`,
           value: srcIp,
@@ -263,32 +349,50 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
         });
       }
 
-      if (auxDataLen > 0) {
-        const auxBytes = reader.readBytes(Math.min(auxDataLen * 4, reader.remaining));
+      // Auxiliary Data follows the complete source list; never misattribute a
+      // partially captured source list to auxiliary data.
+      if (auxDataLen > 0 && sourcesRead === numSrc) {
+        const auxBytes = recBody.readBytes(Math.min(auxDataLen * 4, recBody.remaining));
         recChildren.push({
           name: 'Auxiliary Data',
           value: toHex(auxBytes.length, 2),
           displayValue: `${auxBytes.length} bytes`,
-          offset: reader.absoluteOffset - auxBytes.length,
+          offset: recBody.absoluteOffset - auxBytes.length,
           length: auxBytes.length,
         });
       }
+      if (recBody.remaining > 0) recBody.skip(recBody.remaining);
 
       const recTotalLen = reader.absoluteOffset - recStart;
       recordFields.push({
         name: `Group Record[${r}]`,
         value: groupIp,
-        displayValue: `${recTypeName} ${groupIp} (${numSrc} sources)`,
+        displayValue: `${recTypeName} ${groupIp} (${numSrc} sources)${recordTruncated ? ' (truncated)' : ''}`,
         offset: recStart,
         length: recTotalLen,
+        isError: recordTruncated || undefined,
+        tags: recordTruncated ? ['Truncated'] : undefined,
         children: recChildren,
       });
+
+      if (recordTruncated) break;
     }
 
     const firstRecord = recordFields[0];
     if (firstRecord) {
       reader.customField('Group Records', numRecords, `${recordFields.length} records`, firstRecord.offset, recordFields.reduce((acc, f) => acc + f.length, 0), {
         children: recordFields,
+      });
+    }
+    if (recordFields.length < numRecords && warnings.length === 0) {
+      truncated = true;
+      warnings.push(`IGMPv3 Report declares ${numRecords} Group Record(s) but only ${recordFields.length} could be decoded`);
+    }
+    if (warnings.length > 0) {
+      reader.customField('IGMPv3 Report Warning', warnings.length, warnings.join('; '), startOffset, 1, {
+        description: 'IGMPv3 报告记录边界/截断告警',
+        tags: ['Warning'],
+        isError: true,
       });
     }
   }
@@ -317,6 +421,8 @@ export function parseIGMP(reader: PacketReader): ParsedLayer | null {
     nextProtocol: null,
     color: '#10b981',
     docKey,
+    truncated: truncated || reader.truncated ? true : undefined,
+    warnings: warnings.length > 0 ? warnings : undefined,
   };
 }
 

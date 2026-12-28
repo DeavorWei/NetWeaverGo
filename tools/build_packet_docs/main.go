@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/NetWeaverGo/core/internal/packetdoc"
 	"golang.org/x/net/html"
@@ -150,12 +151,26 @@ func build(srcDir string, outDir string) (buildReport, error) {
 	if err != nil {
 		return buildReport{}, err
 	}
-	figures, err := copyFigures(srcDir, absOut, wanted)
+	// 先在目标父目录的临时暂存目录完整写入 figures 与 protocol_docs.json.gz，
+	// 全部成功后再安全替换旧产物；任一步失败都保留原目录不损坏。
+	parent := filepath.Dir(absOut)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return buildReport{}, err
+	}
+	stageDir, err := os.MkdirTemp(parent, ".packet-docs-stage-*")
+	if err != nil {
+		return buildReport{}, fmt.Errorf("创建暂存目录失败: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+	figures, err := copyFigures(srcDir, stageDir, wanted)
 	if err != nil {
 		return buildReport{}, err
 	}
 	bundle.Index.FigureCount = figures
-	if err := writeBundle(absOut, bundle); err != nil {
+	if err := writeBundle(stageDir, bundle); err != nil {
+		return buildReport{}, err
+	}
+	if err := publishStaged(stageDir, absOut); err != nil {
 		return buildReport{}, err
 	}
 	return buildReport{Docs: len(bundle.Docs), Figures: figures, Warnings: warnings}, nil
@@ -201,7 +216,8 @@ func buildBundle(srcDir string) (*packetdoc.DocBundle, map[string]bool, []string
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if err := buildFigureIndex(msgDir); err != nil {
+	figures, err := buildFigureIndex(msgDir)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 	warnings := make([]string, 0, 8)
@@ -225,7 +241,7 @@ func buildBundle(srcDir string) (*packetdoc.DocBundle, map[string]bool, []string
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("读取文档 %s 失败: %w", ref.Key, err)
 		}
-		doc, docWarns, err := convertDoc(ref, raw, keys, wanted)
+		doc, docWarns, err := convertDocWithFigures(ref, raw, keys, figures, wanted)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("转换文档 %s 失败: %w", ref.Key, err)
 		}
@@ -261,7 +277,13 @@ func listHTMLFiles(msgDir string) (map[string]string, error) {
 var figureDirs = []string{"figure", "image"}
 
 // convertDoc 将单篇 GB18030 HTML 文档转换为 ProtocolDoc。
+// 保留旧签名兼容不解析图片索引的调用方；buildBundle 使用 convertDocWithFigures 显式传入图片索引。
 func convertDoc(ref docRef, raw []byte, keys map[string]string, wanted map[string]bool) (packetdoc.ProtocolDoc, []string, error) {
+	return convertDocWithFigures(ref, raw, keys, nil, wanted)
+}
+
+// convertDocWithFigures 是 convertDoc 的显式图片索引版本（无包级可变状态，可并发调用）。
+func convertDocWithFigures(ref docRef, raw []byte, keys map[string]string, figures map[string]map[string]string, wanted map[string]bool) (packetdoc.ProtocolDoc, []string, error) {
 	var warnings []string
 	utf8Doc, err := decodeGB18030(raw)
 	if err != nil {
@@ -280,7 +302,7 @@ func convertDoc(ref docRef, raw []byte, keys map[string]string, wanted map[strin
 	}
 	removeChrome(body)
 	removeCopyrightBlocks(body)
-	processImages(body, wanted, &warnings)
+	processImagesWithIndex(body, figures, wanted, &warnings)
 	normalizeLinks(body, keys)
 
 	title := extractTitle(doc, ref.Title)
@@ -300,11 +322,11 @@ func convertDoc(ref docRef, raw []byte, keys map[string]string, wanted map[strin
 		AnchorSectionMap: map[string]string{},
 	}
 	if stt := findFirstSectionTitleTab(box); stt != nil {
-		if err := splitTabbedDoc(box, stt, &out); err != nil {
+		if err := splitTabbedDocWithWarnings(box, stt, &out, &warnings); err != nil {
 			return packetdoc.ProtocolDoc{}, nil, err
 		}
 	} else {
-		splitPlainDoc(box, &out)
+		splitPlainDocWithWarnings(box, &out, &warnings)
 	}
 	collectRenderedAnchors(&out)
 	return out, warnings, nil
@@ -424,14 +446,14 @@ func removeChrome(root *html.Node) {
 			removals = append(removals, n)
 			return
 		}
-		cls, _ := attrValue(n, "class")
-		lowerCls := strings.ToLower(cls)
-		id, _ := attrValue(n, "id")
-		switch {
-		case containsAny(lowerCls, "footernav", "feedback", "copyright", "bottomnavbtn"):
+		// 仅按精确 class token 或明确的 id 识别脚手架，避免 containsAny 误伤正文 class
+		// （例如 feedback-diagram 这类正文图示容器）。
+		if hasChromeClass(n) {
 			removals = append(removals, n)
 			return
-		case strings.EqualFold(id, "divHead"):
+		}
+		id, _ := attrValue(n, "id")
+		if strings.EqualFold(id, "divHead") {
 			removals = append(removals, n)
 			return
 		}
@@ -453,6 +475,28 @@ func removeChrome(root *html.Node) {
 	}
 }
 
+// chromeClassTokens 页面脚手架 class 的精确 token 集合（小写）。
+// 覆盖页脚导航、反馈、版权条与底部导航按钮等 HedEx 模板容器。
+var chromeClassTokens = map[string]bool{
+	"footernavbar":                              true,
+	"feedback":                                  true,
+	"copyrightbottombar":                        true,
+	"copyrightbottombar_responsive":             true,
+	"copyrightbottombarnoparentlink":            true,
+	"copyrightbottombarnoparentlink_responsive": true,
+	"bottomnavbtn":                              true,
+}
+
+// hasChromeClass 判断元素是否带有精确匹配的脚手架 class token。
+func hasChromeClass(n *html.Node) bool {
+	for _, c := range classList(n) {
+		if chromeClassTokens[c] {
+			return true
+		}
+	}
+	return false
+}
+
 func containsAny(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if strings.Contains(s, sub) {
@@ -462,7 +506,38 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
-// removeCopyrightBlocks 兜底删除内嵌“版权所有…华为技术有限公司”文本的最内层块。
+// maxCopyrightBlockRunes 版权声明节点允许的最大文本长度（按 rune 计）。
+const maxCopyrightBlockRunes = 200
+
+// copyrightStructuralTags 版权声明块内不得包含的正文结构标签（出现即视为正文容器，不整块删除）。
+var copyrightStructuralTags = map[string]bool{
+	"table": true, "pre": true,
+	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
+	"ul": true, "ol": true, "dl": true, "blockquote": true,
+	"div": true, "p": true, "section": true, "article": true,
+	"header": true, "footer": true, "nav": true, "main": true, "form": true,
+	"body": true, "html": true,
+}
+
+// hasCopyrightStructuralDescendant 判断节点内是否含正文结构标签（不含节点自身）。
+func hasCopyrightStructuralDescendant(n *html.Node) bool {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.ElementNode {
+			continue
+		}
+		if copyrightStructuralTags[strings.ToLower(c.Data)] {
+			return true
+		}
+		if hasCopyrightStructuralDescendant(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// removeCopyrightBlocks 兜底删除内嵌“版权所有…华为技术有限公司”文本的最内层叶级版权声明块。
+// 仅匹配不含正文结构（table/pre/h2–h6/div/p 等）且文本较短（<=200 runes）的节点，
+// 避免误删包含版权声明的正文说明段落或大容器。
 func removeCopyrightBlocks(root *html.Node) {
 	var matches []*html.Node
 	var walk func(*html.Node)
@@ -470,13 +545,20 @@ func removeCopyrightBlocks(root *html.Node) {
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
 		}
-		if n.Type != html.ElementNode {
+		if n.Type != html.ElementNode || n == root {
 			return
 		}
 		text := textOf(n)
-		if strings.Contains(text, copyrightMarkText) && strings.Contains(text, huaweiCopyrightText) {
-			matches = append(matches, n)
+		if !strings.Contains(text, copyrightMarkText) || !strings.Contains(text, huaweiCopyrightText) {
+			return
 		}
+		if utf8.RuneCountInString(text) > maxCopyrightBlockRunes {
+			return
+		}
+		if hasCopyrightStructuralDescendant(n) {
+			return
+		}
+		matches = append(matches, n)
 	}
 	walk(root)
 	// 仅删除最内层命中块，避免误删包含正文的大容器。
@@ -484,7 +566,7 @@ func removeCopyrightBlocks(root *html.Node) {
 	for _, n := range matches {
 		nested := false
 		for _, m := range matches {
-			if m != n && contains(m, n) {
+			if m != n && contains(n, m) {
 				nested = true
 				break
 			}
@@ -542,7 +624,13 @@ func unwrapNode(n *html.Node) {
 
 // processImages 处理文档中的 <img>：技术配图改写为 packet-figure://，
 // UI 装饰图（public_sys-resources / hedex）整节点删除。
+// 保留旧签名用于不提供图片索引的调用方。
 func processImages(body *html.Node, wanted map[string]bool, warnings *[]string) {
+	processImagesWithIndex(body, nil, wanted, warnings)
+}
+
+// processImagesWithIndex 使用显式图片索引处理文档中的 <img>（无包级可变状态）。
+func processImagesWithIndex(body *html.Node, figures map[string]map[string]string, wanted map[string]bool, warnings *[]string) {
 	var imgs []*html.Node
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
@@ -583,7 +671,7 @@ func processImages(body *html.Node, wanted map[string]bool, warnings *[]string) 
 			continue
 		}
 		// 大小写不敏感解析磁盘上的真实文件名。
-		actual, ok := resolveFigureFile(sub, rel)
+		actual, ok := resolveFigureFile(figures, sub, rel)
 		if !ok {
 			removeNode(img)
 			*warnings = append(*warnings, fmt.Sprintf("引用的图片不存在: %s/%s", sub, rel))
@@ -606,11 +694,12 @@ func isFigureSubdir(sub string) bool {
 	return false
 }
 
-// figureFileIndex 懒加载的图片文件索引：子目录 -> 小写文件名 -> 真实文件名。
-var figureFileIndex = map[string]map[string]string{}
-
-func resolveFigureFile(sub string, rel string) (string, bool) {
-	idx, ok := figureFileIndex[sub]
+// resolveFigureFile 在显式传入的图片索引中按子目录与小写文件名查找真实文件名。
+func resolveFigureFile(figures map[string]map[string]string, sub string, rel string) (string, bool) {
+	if figures == nil {
+		return "", false
+	}
+	idx, ok := figures[sub]
 	if !ok {
 		return "", false
 	}
@@ -619,16 +708,18 @@ func resolveFigureFile(sub string, rel string) (string, bool) {
 }
 
 // buildFigureIndex 扫描 message/figure 与 message/image 子目录，
-// 构建大小写不敏感的图片文件索引。
-func buildFigureIndex(msgDir string) error {
+// 返回大小写不敏感的图片文件索引（子目录 -> 小写文件名 -> 真实文件名）。
+// 索引通过返回值显式传递，不使用包级可变状态，多个构建可并发执行。
+func buildFigureIndex(msgDir string) (map[string]map[string]string, error) {
+	figures := make(map[string]map[string]string, len(figureDirs))
 	for _, sub := range figureDirs {
 		entries, err := os.ReadDir(filepath.Join(msgDir, sub))
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				figureFileIndex[sub] = map[string]string{}
+				figures[sub] = map[string]string{}
 				continue
 			}
-			return fmt.Errorf("读取图片目录 %s 失败: %w", sub, err)
+			return nil, fmt.Errorf("读取图片目录 %s 失败: %w", sub, err)
 		}
 		idx := map[string]string{}
 		for _, e := range entries {
@@ -637,9 +728,9 @@ func buildFigureIndex(msgDir string) error {
 			}
 			idx[strings.ToLower(e.Name())] = e.Name()
 		}
-		figureFileIndex[sub] = idx
+		figures[sub] = idx
 	}
-	return nil
+	return figures, nil
 }
 
 // normalizeLinks 将 <a>/<area> 的 href 规范化为 doc://、纯锚点或保留外链。

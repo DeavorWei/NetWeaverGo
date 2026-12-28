@@ -546,7 +546,7 @@ describe('IS-IS TLV 242 Router Capability flags and SRv6 Capabilities (25)', () 
     it(c.name, () => {
       const decoded = decodeIsis(buildLsp(build242(c.flags, c.srv6Flags)));
       assertInvariants(decoded, c.name);
-      expect(decoded.layers[0]?.docKey).toBe('cd_feature_segment_routing_message_ISIS');
+      expect(decoded.layers[0]?.docKey).toBe('cd_feature_segment_routing_ipv6_message_1');
       const t242 = getTlv(layerFields(decoded), 'Router Capability');
       expect(t242.offset).toBe(27);
       // Value base = 29: Router ID 29..33, Flags 33, sub-TLV 25 type 34/len 35/value 36..38.

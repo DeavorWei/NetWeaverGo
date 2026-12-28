@@ -36,9 +36,18 @@ const DNS_RCODES: Record<number, string> = {
 const DNS_TYPES: Record<number, string> = {
   1: 'A (Host Address)',
   2: 'NS (Authoritative Name Server)',
+  3: 'MD (Mail Destination - obsolete)',
+  4: 'MF (Mail Forwarder - obsolete)',
   5: 'CNAME (Canonical Name)',
   6: 'SOA (Start of Authority)',
+  7: 'MB (Mailbox Domain Name - experimental)',
+  8: 'MG (Mail Group Member - experimental)',
+  9: 'MR (Mail Rename Domain Name - experimental)',
+  10: 'NULL (Null RR - experimental)',
+  11: 'WKS (Well-Known Service)',
   12: 'PTR (Domain Name Pointer)',
+  13: 'HINFO (Host Information)',
+  14: 'MINFO (Mailbox or Mail List Information)',
   15: 'MX (Mail Exchange)',
   16: 'TXT (Text Strings)',
   28: 'AAAA (IPv6 Host Address)',
@@ -53,6 +62,9 @@ const DNS_TYPES: Record<number, string> = {
   52: 'TLSA (TLS Authentication)',
   64: 'SVCB (Service Binding)',
   65: 'HTTPS (HTTPS Service Binding)',
+  252: 'AXFR (Zone Transfer)',
+  253: 'MAILB (Mailbox-Related RRs)',
+  254: 'MAILA (Mail Agent RR - obsolete)',
   257: 'CAA (Certification Authority Authorization)',
   255: 'ANY (All records)',
 };
@@ -91,67 +103,133 @@ function className(c: number): string {
 }
 
 /**
- * Decode a (possibly compressed) DNS name. Zero infinite loops: at most 32
- * compression jumps, a visited-offset set, and the reader ALWAYS moves forward
- * past malformed / truncated labels.
+ * Decode a (possibly compressed) DNS name from the FULL DNS message buffer.
+ *
+ * `start` is the name's offset inside `buffer` and `consumeEnd` bounds the
+ * octets the name itself may consume there (the end of RDATA for an RDATA
+ * name, the end of the DNS message for an owner name). Compression pointers
+ * are always resolved against the full DNS message, never against a truncated
+ * RDATA slice, so pointers such as 0xC00C work inside CNAME/NS/PTR/MX/SOA/
+ * SRV/NSEC/RRSIG/SVCB/HTTPS/NAPTR RDATA. Pointers are followed outside the
+ * consume window, but the starting name never consumes beyond `consumeEnd`.
+ * Zero infinite loops: at most 32 jumps, a visited set, and the starting
+ * cursor always advances (an invalid pointer consumes 2 bytes or to the end).
  */
-function readDNSName(reader: PacketReader): { name: string; bytes: number; malformed: boolean } {
-  const start = reader.cursor;
+function readDNSName(
+  buffer: Uint8Array,
+  baseOffset: number,
+  start: number,
+  consumeEnd: number,
+): { name: string; bytes: number; malformed: boolean; offset: number } {
+  const end = Math.min(Math.max(0, consumeEnd), buffer.length);
   const labels: string[] = [];
-  const visited = new Set<number>();
-  let cur = reader.cursor;
-  let jumpCursor = -1;
+  const visited = new Set<number>([start]);
+  let cur = start;
+  let consumed = 0;
+  let jumped = false;
   let malformed = false;
   let jumps = 0;
-  while (cur < reader.length && jumps < 32) {
-    const len = reader.buffer[cur] ?? 0;
+  while (true) {
+    if (jumps >= 32) {
+      malformed = true;
+      break;
+    }
+    if (!jumped) {
+      if (cur >= end) {
+        // The name does not fit in its allowed RDATA / RR window.
+        malformed = true;
+        consumed = Math.max(0, end - start);
+        break;
+      }
+    } else if (cur < 0 || cur >= buffer.length) {
+      malformed = true;
+      break;
+    }
+    const len = buffer[cur] ?? 0;
     if (len === 0) {
-      cur++;
+      if (!jumped) consumed = Math.max(0, Math.min(cur + 1, end) - start);
       break;
     }
     if ((len & 0xc0) === 0xc0) {
-      if (cur + 1 >= reader.length) {
-        malformed = true;
-        cur = reader.length;
-        break;
+      if (!jumped) {
+        // A pointer always consumes 2 bytes at the starting position, even
+        // when the target itself is invalid (prevents a no-progress cursor).
+        const available = Math.max(0, Math.min(2, end - cur));
+        consumed = Math.max(0, cur + available - start);
+        if (available < 2) {
+          malformed = true;
+          break;
+        }
       }
-      const ptr = ((len & 0x3f) << 8) | (reader.buffer[cur + 1] ?? 0);
-      if (jumpCursor === -1) jumpCursor = cur + 2;
-      if (ptr >= reader.length || visited.has(ptr)) {
+      const ptr = ((len & 0x3f) << 8) | (buffer[cur + 1] ?? 0);
+      if (ptr >= buffer.length || visited.has(ptr)) {
         malformed = true;
         break;
       }
       visited.add(ptr);
       cur = ptr;
+      jumped = true;
       jumps++;
       continue;
     }
     if ((len & 0xc0) !== 0) {
       // Reserved label type (top two bits 01): malformed, but ALWAYS advance.
       malformed = true;
-      cur++;
-      continue;
-    }
-    if (cur + 1 + len > reader.length) {
-      malformed = true;
-      cur = reader.length;
+      if (!jumped) consumed = Math.max(0, Math.min(cur + 1, end) - start);
       break;
     }
-    labels.push(bytesToString(reader.buffer.subarray(cur + 1, cur + 1 + len)));
-    cur += 1 + len;
+    const labelTotal = 1 + len;
+    if (cur + labelTotal > buffer.length) {
+      malformed = true;
+      if (!jumped) consumed = Math.max(0, Math.min(cur + labelTotal, end) - start);
+      break;
+    }
+    if (!jumped && cur + labelTotal > end) {
+      malformed = true;
+      consumed = Math.max(0, end - start);
+      break;
+    }
+    labels.push(bytesToString(buffer.subarray(cur + 1, cur + labelTotal)));
+    cur += labelTotal;
+    if (!jumped) consumed = Math.max(0, Math.min(cur, end) - start);
   }
-  const target = jumpCursor >= 0 ? jumpCursor : Math.min(cur, reader.length);
-  reader.seek(target);
   const name = malformed
     ? `${labels.join('.')}<malformed>`
     : labels.length > 0 ? labels.join('.') : '<root>';
-  return { name, bytes: reader.cursor - start, malformed };
+  return { name, bytes: consumed, malformed, offset: baseOffset + start };
 }
 
-/** Decode RDATA of one RR from its own bounded sub-reader (ttl = the RR's TTL field, needed for OPT). */
-function parseRData(type: number, rdata: PacketReader, base: number, ttl = 0): ParsedField[] {
+/** Decode one name directly from the main DNS message reader. */
+function readDNSNameFromReader(dns: PacketReader): { name: string; bytes: number; malformed: boolean } {
+  const result = readDNSName(dns.buffer, dns.baseOffset, dns.cursor, dns.buffer.length);
+  dns.skip(result.bytes);
+  return result;
+}
+
+/**
+ * Decode RDATA of one RR from its own bounded sub-reader (ttl = the RR's TTL
+ * field, needed for OPT). Name decompression uses the FULL DNS message
+ * (`dnsBuffer` / `dnsBaseOffset`) while consumption is bounded by the RDATA
+ * range [rdataStartInDns, rdataEndInDns) inside that message.
+ */
+function parseRData(
+  type: number,
+  rdata: PacketReader,
+  base: number,
+  ttl: number,
+  dnsBuffer: Uint8Array,
+  dnsBaseOffset: number,
+  rdataStartInDns: number,
+  rdataEndInDns: number,
+): ParsedField[] {
   const fields: ParsedField[] = [];
   const pos = (): number => base + (rdata.length - rdata.remaining);
+  const readRDataName = (): { name: string; bytes: number; malformed: boolean } => {
+    const startInDns = rdataStartInDns + rdata.cursor;
+    const result = readDNSName(dnsBuffer, dnsBaseOffset, startInDns, rdataEndInDns);
+    rdata.skip(Math.min(result.bytes, rdata.remaining));
+    return result;
+  };
   if (type === 1 && rdata.remaining >= 4) {
     const fOff = pos();
     const ip = bytesToIPv4(rdata.readBytes(4));
@@ -162,12 +240,12 @@ function parseRData(type: number, rdata: PacketReader, base: number, ttl = 0): P
     fields.push({ name: 'IPv6 Address', value: ip, displayValue: ip, offset: fOff, length: 16 });
   } else if (type === 2 || type === 5 || type === 12) { // NS / CNAME / PTR
     const fOff = pos();
-    const name = readDNSName(rdata);
+    const name = readRDataName();
     fields.push({ name: 'Name', value: name.name, displayValue: name.name, offset: fOff, length: name.bytes });
   } else if (type === 15 && rdata.remaining >= 2) {
     const pref = rdata.readUint16();
     const fOff = pos();
-    const exchange = readDNSName(rdata);
+    const exchange = readRDataName();
     fields.push(
       { name: 'Preference', value: pref, displayValue: `${pref}`, offset: base, length: 2 },
       { name: 'Mail Exchange', value: exchange.name, displayValue: exchange.name, offset: fOff, length: exchange.bytes },
@@ -185,7 +263,7 @@ function parseRData(type: number, rdata: PacketReader, base: number, ttl = 0): P
     const weight = rdata.readUint16();
     const port = rdata.readUint16();
     const fOff = pos();
-    const target = readDNSName(rdata);
+    const target = readRDataName();
     fields.push(
       { name: 'Priority', value: prio, displayValue: `${prio}`, offset: base, length: 2 },
       { name: 'Weight', value: weight, displayValue: `${weight}`, offset: base + 2, length: 2 },
@@ -193,9 +271,9 @@ function parseRData(type: number, rdata: PacketReader, base: number, ttl = 0): P
       { name: 'Target', value: target.name, displayValue: target.name, offset: fOff, length: target.bytes },
     );
   } else if (type === 6 && rdata.remaining >= 20) { // SOA
-    const mname = readDNSName(rdata);
+    const mname = readRDataName();
     const rnameOff = pos();
-    const rname = readDNSName(rdata);
+    const rname = readRDataName();
     const serialOff = pos();
     const serial = rdata.readUint32();
     const refreshOff = pos();
@@ -278,7 +356,7 @@ function parseRData(type: number, rdata: PacketReader, base: number, ttl = 0): P
     const inception = rdata.readUint32();
     const keyTag = rdata.readUint16();
     const signerOff = pos();
-    const signer = readDNSName(rdata);
+    const signer = readRDataName();
     const sigOff = pos();
     const sig = rdata.readRemaining();
     fields.push(
@@ -293,7 +371,7 @@ function parseRData(type: number, rdata: PacketReader, base: number, ttl = 0): P
       { name: 'Signature', value: bytesToHex(sig), displayValue: `${sig.length} bytes`, offset: sigOff, length: sig.length },
     );
   } else if (type === 47) { // NSEC
-    const next = readDNSName(rdata);
+    const next = readRDataName();
     const bitmapOff = pos();
     const bitmap = rdata.readRemaining();
     fields.push(
@@ -354,7 +432,7 @@ function parseRData(type: number, rdata: PacketReader, base: number, ttl = 0): P
   } else if ((type === 64 || type === 65) && rdata.remaining >= 2) { // SVCB / HTTPS
     const priority = rdata.readUint16();
     const targetOff = pos();
-    const target = readDNSName(rdata);
+    const target = readRDataName();
     fields.push(
       { name: 'SvcPriority', value: priority, displayValue: `${priority === 0 ? '0 (AliasMode)' : `${priority} (ServiceMode)`}`, offset: base, length: 2 },
       { name: 'TargetName', value: target.name, displayValue: target.name, offset: targetOff, length: target.bytes },
@@ -405,7 +483,7 @@ function parseRData(type: number, rdata: PacketReader, base: number, ttl = 0): P
     const regexpStr = bytesToString(rdata.readBytes(regexpLen));
     const regexpEnd = pos();
     const replaceOff = pos();
-    const replacement = readDNSName(rdata);
+    const replacement = readRDataName();
     fields.push(
       { name: 'Order', value: order, displayValue: `${order}`, offset: base, length: 2 },
       { name: 'Preference', value: pref, displayValue: `${pref}`, offset: base + 2, length: 2 },
@@ -427,7 +505,7 @@ function parseRRSection(dns: PacketReader, dnsStart: number, title: string, coun
   for (let i = 0; i < count; i++) {
     const rrStart = dnsStart + (dns.length - dns.remaining);
     if (dns.remaining <= 0) break;
-    const name = readDNSName(dns);
+    const name = readDNSNameFromReader(dns);
     // Question RRs carry only QTYPE + QCLASS (4 bytes); answer-style RRs carry
     // TTL + RDLENGTH + RDATA (6 bytes more).
     if (dns.remaining < (isQuestion ? 4 : 10)) break;
@@ -442,10 +520,21 @@ function parseRRSection(dns: PacketReader, dnsStart: number, title: string, coun
       rdLength = dns.readUint16();
       // FIX: RDATA is parsed from its own bounded sub-reader, so it can NEVER
       // overrun the end of the DNS message.
+      const rdataStartInDns = dns.cursor;
       const rdata = dns.createSubReader(rdLength);
       actualRdLen = rdata.length;
-      const rdataStart = rrStart + name.bytes + 10;
-      rdataFields = parseRData(type, rdata, rdataStart, ttl);
+      const rdataEndInDns = rdataStartInDns + rdata.length;
+      const rdataStart = dns.baseOffset + rdataStartInDns;
+      rdataFields = parseRData(
+        type,
+        rdata,
+        rdataStart,
+        ttl,
+        dns.buffer,
+        dns.baseOffset,
+        rdataStartInDns,
+        rdataEndInDns,
+      );
       if (rdata.remaining > 0) rdata.skip(rdata.remaining);
     }
     rrFields.push({

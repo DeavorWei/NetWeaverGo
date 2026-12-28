@@ -17,6 +17,8 @@ export const PPP_PROTO_NAMES: Record<number, string> = {
   0x0021: 'IPv4 (Internet Protocol v4)',
   0x0029: 'AppleTalk',
   0x002b: 'Novell IPX',
+  0x002d: 'Van Jacobson Compressed TCP/IP',
+  0x002f: 'Van Jacobson Uncompressed TCP/IP',
   0x0057: 'IPv6 (Internet Protocol v6)',
   0x0281: 'MPLS Unicast',
   0x0283: 'MPLS Multicast',
@@ -47,7 +49,7 @@ const LCP_CODES: Record<number, string> = {
   9: 'Echo-Request',
   10: 'Echo-Reply',
   11: 'Discard-Request',
-  12: 'Identification',
+  12: 'Identification (RFC 1570 / Huawei Doc: Reserved)',
   13: 'Time-Remaining',
 };
 
@@ -236,8 +238,9 @@ export function parsePPP(reader: PacketReader, context: ParseContext): ParsedLay
   const startOffset = reader.absoluteOffset;
   const initialCursor = reader.cursor;
 
-  // 1. Optional HDLC-like framing prefix (0xFF 0x03).
-  if (reader.remaining >= 4 && reader.peekUint8(0) === 0xff && reader.peekUint8(1) === 0x03) {
+  // 1. Optional HDLC-like framing prefix (0xFF 0x03). At least 3 bytes are
+  //    needed so the shortest PFC-compressed frame (1-byte protocol) still works.
+  if (reader.remaining >= 3 && reader.peekUint8(0) === 0xff && reader.peekUint8(1) === 0x03) {
     reader.fieldUint8('Address', {
       displayValue: (v) => `${hx(v, 2)} (All-Stations Address)`,
       description: 'PPP broadcast address 0xFF',
@@ -252,12 +255,21 @@ export function parsePPP(reader: PacketReader, context: ParseContext): ParsedLay
   const protoOffset = reader.absoluteOffset;
   const firstProtoByte = reader.readUint8();
   let pppProto = firstProtoByte;
-  if ((firstProtoByte & 0x01) === 0 && reader.remaining >= 1) {
-    pppProto = (firstProtoByte << 8) | reader.readUint8();
+  let protoTruncated = false;
+  if ((firstProtoByte & 0x01) === 0) {
+    if (reader.remaining >= 1) {
+      pppProto = (firstProtoByte << 8) | reader.readUint8();
+    } else {
+      // 16-bit PPP protocol: the first byte has LSB=0 and the second byte is missing.
+      pppProto = (firstProtoByte << 8) >>> 0;
+      protoTruncated = true;
+    }
   }
   const protoName = PPP_PROTO_NAMES[pppProto] || `Unknown PPP Protocol (${hx(pppProto, 4)})`;
-  reader.customField('PPP Protocol', pppProto, `${protoName} (${hx(pppProto, 4)})`, protoOffset, reader.absoluteOffset - protoOffset, {
+  reader.customField('PPP Protocol', pppProto, `${protoName} (${hx(pppProto, 4)})` + (protoTruncated ? ' (truncated: missing second protocol byte)' : ''), protoOffset, reader.absoluteOffset - protoOffset, {
     description: `PPP carried protocol identifier (${hx(pppProto, 4)})`,
+    isError: protoTruncated ? true : undefined,
+    tags: protoTruncated ? ['Truncated'] : undefined,
   });
 
   let isControlProto = false;
@@ -363,35 +375,49 @@ export function parsePPP(reader: PacketReader, context: ParseContext): ParsedLay
     const id = reader.fieldUint8('Identifier', {
       displayValue: (v) => `${v} (${hx(v, 2)})`,
     });
-    reader.fieldUint16('Length', { displayValue: (v) => `${v} bytes` });
+    const papLength = reader.fieldUint16('Length', { displayValue: (v) => `${v} bytes` });
+    // Bound the PAP body by the declared Length - 4 (header) so bytes beyond
+    // the PAP packet can never be swallowed as message / password data.
+    const bodyLen = Math.min(Math.max(0, papLength - 4), reader.remaining);
+    const baseCursor = reader.cursor;
+    const body = reader.createSubReader(bodyLen);
 
-    if (code === 1 && reader.remaining >= 1) {
+    if (code === 1 && body.remaining >= 1) {
       // Authenticate-Request: Peer-ID Length (1B), Peer-ID, Password Length (1B), Password.
-      const userLen = reader.fieldUint8('Peer-ID Length');
-      const actualUserLen = Math.min(userLen, reader.remaining);
+      const userLen = body.fieldUint8('Peer-ID Length');
+      const actualUserLen = Math.min(userLen, body.remaining);
       if (actualUserLen > 0) {
-        reader.fieldString('Peer-ID (User-Name)', actualUserLen);
+        body.fieldString('Peer-ID (User-Name)', actualUserLen);
       }
-      if (reader.remaining >= 1) {
-        const passLen = reader.fieldUint8('Password Length');
-        const actualPassLen = Math.min(passLen, reader.remaining);
+      if (body.remaining >= 1) {
+        const passLen = body.fieldUint8('Password Length');
+        const actualPassLen = Math.min(passLen, body.remaining);
         if (actualPassLen > 0) {
-          reader.fieldString('Password', actualPassLen);
+          body.fieldString('Password', actualPassLen);
         }
       }
-    } else if ((code === 2 || code === 3) && reader.remaining >= 1) {
+    } else if ((code === 2 || code === 3) && body.remaining >= 1) {
       // Authenticate-Ack/Nak: Message Type (1B) + Message.
-      reader.fieldUint8('Message Type', {
+      body.fieldUint8('Message Type', {
         displayValue: (v) => `${v} (0 = Message)`,
         description: 'PAP message type (0 = Message)',
       });
-      const msg = reader.readRemaining();
+      const msgOffset = body.absoluteOffset;
+      const msg = body.readRemaining();
       if (msg.length > 0) {
-        reader.customField('Message', bytesToString(msg), `"${bytesToString(msg)}"`, reader.absoluteOffset, msg.length, {
+        body.customField('Message', bytesToString(msg), `"${bytesToString(msg)}"`, msgOffset, msg.length, {
           description: 'PAP authentication message',
         });
       }
+    } else if (body.remaining > 0) {
+      const dataOffset = body.absoluteOffset;
+      const data = body.readRemaining();
+      body.customField('Data', bytesToHex(data), `${data.length} bytes`, dataOffset, data.length, {
+        description: 'PAP packet data',
+      });
     }
+    for (const f of body.fields) reader.addField(f);
+    alignParent(reader, baseCursor, bodyLen);
     summary = `PPP PAP, ${PAP_CODES[code] || 'Code ' + code} (ID: ${id})`;
   } else if (pppProto === 0xc223 && reader.remaining >= 4) {
     // CHAP.
@@ -404,26 +430,42 @@ export function parsePPP(reader: PacketReader, context: ParseContext): ParsedLay
       displayValue: (v) => `${v} (${hx(v, 2)})`,
     });
     const chapLen = reader.fieldUint16('Length', { displayValue: (v) => `${v} bytes` });
+    // CHAP likewise carries a Length covering the whole CHAP packet; keep the
+    // body parser inside Length - 4 so trailing bytes are never swallowed.
+    const bodyLen = Math.min(Math.max(0, chapLen - 4), reader.remaining);
+    const baseCursor = reader.cursor;
+    const body = reader.createSubReader(bodyLen);
     if (code === 1 || code === 2) {
       // Challenge / Response: Value-Size (1B), Value, Name.
-      const valSize = reader.fieldUint8('Value-Size');
-      const actualValSize = Math.min(valSize, reader.remaining);
-      if (actualValSize > 0) {
-        reader.fieldBytes('Value (Challenge/Response)', actualValSize);
-      }
-      const nameLen = Math.max(0, Math.min(chapLen - 5 - valSize, reader.remaining));
-      if (nameLen > 0) {
-        reader.fieldString('Name', nameLen);
+      if (body.remaining >= 1) {
+        const valSize = body.fieldUint8('Value-Size');
+        const actualValSize = Math.min(valSize, body.remaining);
+        if (actualValSize > 0) {
+          body.fieldBytes('Value (Challenge/Response)', actualValSize);
+        }
+        const nameLen = Math.max(0, Math.min(chapLen - 5 - valSize, body.remaining));
+        if (nameLen > 0) {
+          body.fieldString('Name', nameLen);
+        }
       }
     } else if (code === 3 || code === 4) {
       // Success / Failure: Message (plain text).
-      const msg = reader.readRemaining();
+      const msgOffset = body.absoluteOffset;
+      const msg = body.readRemaining();
       if (msg.length > 0) {
-        reader.customField('Message', bytesToString(msg), `"${bytesToString(msg)}"`, reader.absoluteOffset, msg.length, {
+        body.customField('Message', bytesToString(msg), `"${bytesToString(msg)}"`, msgOffset, msg.length, {
           description: 'CHAP success/failure message',
         });
       }
+    } else if (body.remaining > 0) {
+      const dataOffset = body.absoluteOffset;
+      const data = body.readRemaining();
+      body.customField('Data', bytesToHex(data), `${data.length} bytes`, dataOffset, data.length, {
+        description: 'CHAP packet data',
+      });
     }
+    for (const f of body.fields) reader.addField(f);
+    alignParent(reader, baseCursor, bodyLen);
     summary = `PPP CHAP, ${CHAP_CODES[code] || 'Code ' + code} (ID: ${id})`;
   } else if (!isLcpLike) {
     // Data-plane protocols are routed through the PPP protocol namespace.
@@ -450,6 +492,12 @@ export function parsePPP(reader: PacketReader, context: ParseContext): ParsedLay
     nextProtocol,
     docKey: 'cd_feature_ppp_message_format',
     color: '#8b5cf6',
+    truncated: protoTruncated || reader.truncated ? true : undefined,
+    warnings: protoTruncated
+      ? ['PPP protocol field truncated: missing second byte of the 16-bit protocol']
+      : reader.truncated
+        ? ['PPP frame truncated']
+        : undefined,
   };
 }
 

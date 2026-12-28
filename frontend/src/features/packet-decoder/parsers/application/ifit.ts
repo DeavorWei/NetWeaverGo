@@ -220,6 +220,8 @@ export interface IfitHeaderBlock {
   /** Bytes consumed from the starting reader position (incl. optional leading Rsv). */
   headerLength: number;
   summary: string;
+  /** True when FIEH.Len declares more extension bytes than are captured. */
+  truncated: boolean;
 }
 
 /**
@@ -283,6 +285,7 @@ export function parseIfitHeaderBlock(reader: PacketReader, options: { rsvBytes?:
   let eBit = 0;
   let fBit = 0;
   let fiehLen = 0;
+  let extensionTruncatedFlag = false;
   if (nextHeader === IFIT_NEXT_HEADER_DATAPLANE && reader.remaining >= 4) {
     hasExtension = true;
     const fiehOff = reader.absoluteOffset;
@@ -294,39 +297,64 @@ export function parseIfitHeaderBlock(reader: PacketReader, options: { rsvBytes?:
     const fiehR = (word1 >>> 8) & 0x01;
     fiehLen = (word1 >>> 4) & 0x0f;
     const rsv = word1 & 0x0f;
-    extensionWords = Math.max(1, fiehLen);
+    // Len is counted in 4-byte units from the FIEH start and must be >= 1.
+    // Len=0 is malformed: never silently consume 4 extra bytes.
+    const malformedFiehLen = fiehLen === 0;
+    const declaredExtBytes = fiehLen * 4;
+    const availableExtBytes = 4 + reader.remaining;
+    const extensionTruncated = declaredExtBytes > availableExtBytes;
+    extensionTruncatedFlag = extensionTruncated;
+    const fiehTags = [
+      ...(malformedFiehLen ? ['Malformed'] : []),
+      ...(extensionTruncated ? ['Truncated'] : []),
+    ];
+    extensionWords = fiehLen;
     fields.push({
       name: 'Flow Instruction Extension Header (FIEH)',
       value: word1,
-      displayValue: `FlowIDExt: ${flowIdExt} (${toHex(flowIdExt, 5)}), E: ${eBit}, P: ${pBit}, F: ${fBit}, R: ${fiehR}, Len: ${fiehLen} (${extensionWords * 4} bytes), Rsv: ${toHex(rsv, 2)}`,
+      displayValue: `FlowIDExt: ${flowIdExt} (${toHex(flowIdExt, 5)}), E: ${eBit}, P: ${pBit}, F: ${fBit}, R: ${fiehR}, Len: ${fiehLen} (${fiehLen * 4} bytes)${malformedFiehLen ? ' - MALFORMED: Len=0' : ''}, Rsv: ${toHex(rsv, 2)}`,
       offset: fiehOff,
       length: 4,
+      isError: malformedFiehLen || extensionTruncated || undefined,
+      tags: fiehTags.length > 0 ? fiehTags : undefined,
       children: [
         { name: 'Flow ID Extension', value: flowIdExt, displayValue: `${flowIdExt} (${toHex(flowIdExt, 5)})`, offset: fiehOff, length: 4, bitOffset: 0, bitLength: 20 },
         { name: 'E (Statistics Mode)', value: eBit, displayValue: eBit ? '1 (E2E mode)' : '0 (hop-by-hop mode)', offset: fiehOff, length: 4, bitOffset: 20, bitLength: 1 },
         { name: 'P (Probe Marker Mismatch)', value: pBit, displayValue: pBit ? '1 (mismatch, no statistics)' : '0', offset: fiehOff, length: 4, bitOffset: 21, bitLength: 1 },
         { name: 'F (Forward Flow)', value: fBit, displayValue: fBit ? '1 (forward)' : '0 (reverse)', offset: fiehOff, length: 4, bitOffset: 22, bitLength: 1 },
         { name: 'Reserved (R)', value: fiehR, displayValue: `${fiehR}`, offset: fiehOff, length: 4, bitOffset: 23, bitLength: 1 },
-        { name: 'Len (Extension Length)', value: fiehLen, displayValue: `${fiehLen} (${extensionWords * 4} bytes, 4-byte units)`, offset: fiehOff, length: 4, bitOffset: 24, bitLength: 4 },
+        { name: 'Len (Extension Length)', value: fiehLen, displayValue: `${fiehLen} (${fiehLen * 4} bytes, 4-byte units)${malformedFiehLen ? ' - malformed (must be >= 1)' : ''}`, offset: fiehOff, length: 4, bitOffset: 24, bitLength: 4 },
         { name: 'Reserved (Rsv)', value: rsv, displayValue: toHex(rsv, 2), offset: fiehOff, length: 4, bitOffset: 28, bitLength: 4 },
       ],
     });
     // Extension length is counted from the FIEH start; clamp to what is present
     // so a truncated frame never invents metadata beyond the available bytes.
-    const declaredExtBytes = extensionWords * 4;
-    const availableExtBytes = 4 + reader.remaining;
     const actualExtBytes = Math.min(declaredExtBytes, availableExtBytes);
     const metadataBytes = Math.max(0, actualExtBytes - 4);
     if (metadataBytes > 0) {
       const meta = reader.createSubReader(metadataBytes);
       parseIfitMetadata(meta, fields);
     }
+  } else if (nextHeader === IFIT_NEXT_HEADER_DATAPLANE) {
+    hasExtension = true;
+    extensionTruncatedFlag = true;
+    const remOff = reader.absoluteOffset;
+    const rem = reader.readRemaining();
+    fields.push({
+      name: 'Flow Instruction Extension Header (FIEH)',
+      value: bytesToHex(rem),
+      displayValue: `Truncated FIEH (${rem.length}/4 bytes present)`,
+      offset: remOff,
+      length: rem.length,
+      isError: true,
+      tags: ['Truncated'],
+    });
   }
 
   const headerLength = reader.absoluteOffset - startOffset;
   const summaryParts = [`FlowID: ${flowId} (${toHex(flowId, 5)})`, `L: ${lBit}`, `D: ${dBit}`];
   if (hasExtension) {
-    summaryParts.push(`FIEH: FlowIDExt ${flowIdExt}, E: ${eBit}, F: ${fBit}, Len: ${fiehLen} (${extensionWords * 4}B)`);
+    summaryParts.push(`FIEH: FlowIDExt ${flowIdExt}, E: ${eBit}, F: ${fBit}, Len: ${fiehLen} (${fiehLen * 4}B)${fiehLen === 0 ? ' MALFORMED' : ''}`);
   }
   return {
     fields,
@@ -338,6 +366,7 @@ export function parseIfitHeaderBlock(reader: PacketReader, options: { rsvBytes?:
     extensionWords,
     headerLength,
     summary: summaryParts.join(', '),
+    truncated: extensionTruncatedFlag,
   };
 }
 
@@ -500,6 +529,7 @@ export function parseIFIT(reader: PacketReader): ParsedLayer | null {
     nextProtocol: payload && payload.length > 0 ? nextRef : null,
     docKey: 'cd_feature_ifit_message',
     color: '#0d9488',
+    truncated: block.truncated || reader.truncated ? true : undefined,
   };
 }
 
@@ -828,44 +858,82 @@ export function parseIPFPM(reader: PacketReader): ParsedLayer | null {
   fields.push({ name: 'DCP ID (Data Collecting Point)', value: dcpIp, displayValue: `${dcpIp} (${toHex(dcpId, 8)})`, offset: dcpOff, length: 4 });
 
   // PDU Body: bounded by PDU Length (which includes the 12-byte header) and
-  // by the remaining bytes. TLVs are 16-bit Type + 16-bit Length (body bytes).
+  // by the remaining bytes. Only PDU Type 0x06 (Data Report) is documented to
+  // carry Instance/Auth TLVs; PDU types 0x01-0x05 have no defined body layout
+  // in cd_feature_ipfpm_message and are surfaced as raw payload instead of
+  // being forced through the Instance TLV grammar.
   const bodyLen = Math.max(0, Math.min(pduLength - 12, reader.remaining));
   const area = reader.createSubReader(bodyLen);
   let instanceCount = 0;
   let authCount = 0;
-  let guard = 0;
-  while (area.remaining > 0 && guard++ < 64) {
-    if (area.remaining < 4) {
-      pushTrailingBytes(area, fields, 'PDU Body Trailing Bytes');
-      break;
+  if (pduType !== 0x06) {
+    if (area.remaining > 0) {
+      const bodyOff = area.absoluteOffset;
+      const raw = area.readRemaining();
+      fields.push({
+        name: `PDU Body (Undefined Layout for ${pduName})`,
+        value: bytesToHex(raw),
+        displayValue: `${raw.length} bytes: ${bytesToHex(raw)}`,
+        offset: bodyOff,
+        length: raw.length,
+        description: `cd_feature_ipfpm_message only defines PDU Type 0x06 (Data Report); body layout for PDU Type ${toHex(pduType, 2)} (${pduName}) is unspecified`,
+      });
     }
-    const tlvStart = area.absoluteOffset;
-    const tlvType = area.readUint16();
-    const tlvLen = area.readUint16();
-    const actual = Math.min(tlvLen, area.remaining);
-    const body = area.createSubReader(actual);
-    const isInstance = tlvType === IPFPM_INSTANCE_TLV;
-    const tlvName = isInstance ? 'Instance TLV' : 'Auth TLV';
-    const res: TlvBodyResult = isInstance ? parseIpfpmInstanceBody(body) : parseIpfpmAuthBody(body, tlvType);
-    if (isInstance) instanceCount++;
-    else authCount++;
-    fields.push({
-      name: `IP FPM TLV: ${tlvName}`,
-      value: tlvType,
-      displayValue: res.display,
-      offset: tlvStart,
-      length: 4 + actual,
-      description: `IP FPM ${tlvName} (Type ${toHex(tlvType, 4)}, Length ${tlvLen} bytes)`,
-      children: res.fields.length > 0 ? res.fields : undefined,
-      tags: actual < tlvLen ? ['Truncated'] : undefined,
-    });
+  } else {
+    let guard = 0;
+    while (area.remaining > 0 && guard++ < 64) {
+      if (area.remaining < 4) {
+        pushTrailingBytes(area, fields, 'PDU Body Trailing Bytes');
+        break;
+      }
+      const tlvStart = area.absoluteOffset;
+      const tlvType = area.readUint16();
+      const tlvLen = area.readUint16();
+      const actual = Math.min(tlvLen, area.remaining);
+      const body = area.createSubReader(actual);
+      const isInstance = tlvType === IPFPM_INSTANCE_TLV;
+      // Only the documented Auth TLV type is labelled Auth TLV, and at most one
+      // Auth TLV is allowed per PDU; unknown/extra entries stay Unknown TLV.
+      const isAuth = tlvType === IPFPM_AUTH_TLV && authCount === 0;
+      let tlvName: string;
+      let res: TlvBodyResult;
+      if (isInstance) {
+        tlvName = 'Instance TLV';
+        res = parseIpfpmInstanceBody(body);
+        instanceCount++;
+      } else if (isAuth) {
+        tlvName = 'Auth TLV';
+        res = parseIpfpmAuthBody(body, tlvType);
+        authCount++;
+      } else {
+        tlvName = `Unknown TLV (${toHex(tlvType, 4)})`;
+        const rawFields: ParsedField[] = [];
+        pushTrailingBytes(body, rawFields, 'Unknown TLV Data');
+        res = {
+          fields: rawFields,
+          display: `${tlvName}: ${actual} bytes${tlvType === IPFPM_AUTH_TLV ? ' (extra Auth TLV ignored: at most 1 allowed)' : ' (undefined top-level TLV)'}`,
+        };
+      }
+      fields.push({
+        name: `IP FPM TLV: ${tlvName}`,
+        value: tlvType,
+        displayValue: res.display,
+        offset: tlvStart,
+        length: 4 + actual,
+        description: `IP FPM ${tlvName} (Type ${toHex(tlvType, 4)}, Length ${tlvLen} bytes)`,
+        children: res.fields.length > 0 ? res.fields : undefined,
+        tags: actual < tlvLen ? ['Truncated'] : undefined,
+      });
+    }
+    if (area.remaining > 0) pushTrailingBytes(area, fields, 'PDU Body Trailing Bytes');
   }
-  if (area.remaining > 0) pushTrailingBytes(area, fields, 'PDU Body Trailing Bytes');
 
   const headerLength = reader.absoluteOffset - startOffset;
   const payload = reader.readRemaining();
   const payloadOffset = payload.length > 0 ? reader.absoluteOffset - payload.length : undefined;
-  const summary = `IP FPM ${pduName}, MCP: ${mcpIp}, DCP: ${dcpIp}, ${instanceCount} Instance TLV(s)${authCount > 0 ? `, ${authCount} Auth TLV` : ''}`;
+  const summary = pduType === 0x06
+    ? `IP FPM ${pduName}, MCP: ${mcpIp}, DCP: ${dcpIp}, ${instanceCount} Instance TLV(s)${authCount > 0 ? `, ${authCount} Auth TLV` : ''}`
+    : `IP FPM ${pduName}, MCP: ${mcpIp}, DCP: ${dcpIp}, ${bodyLen} byte(s) raw body (undefined PDU type layout)`;
 
   return {
     id: `ipfpm_${startOffset}`,

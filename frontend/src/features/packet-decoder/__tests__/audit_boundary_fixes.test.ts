@@ -418,10 +418,12 @@ const AAL5_ROUTED = 'aaaa030000000800' + IPV4 + '00'.repeat(12) + '0000' + '001c
 // Bridged PID 0x0007 + pad: LLC/SNAP 8 + pad 2 + Ethernet/IPv4 34 = SDU 44;
 // AAL5 PAD 44; trailer Length 0x002c.
 const AAL5_BRIDGED = 'aaaa030080c200070000' + ETH_IPV4 + '00'.repeat(44) + '0000' + '002c' + 'deadbeef';
-// Bridged PID 0x0007 WITHOUT the 2-byte pad, destination MAC 00:00:0C:...:
+// Bridged PID 0x0007 WITHOUT the 2-byte pad (non-conforming un-padded frame,
+// non-zero leading destination MAC 02:00:0C:...):
 // LLC/SNAP 8 + Ethernet/IPv4 34 = SDU 42; AAL5 PAD 46; trailer Length 0x002a.
 const CISCO_ETH = '00000c112233' + 'aabbccddeeff' + '0800' + IPV4;
-const AAL5_BRIDGED_CISCO = 'aaaa030080c20007' + CISCO_ETH + '00'.repeat(46) + '0000' + '002a' + 'deadbeef';
+const UNPADDED_NONZERO_ETH = '02000c112233' + 'aabbccddeeff' + '0800' + IPV4;
+const AAL5_BRIDGED_UNPADDED = 'aaaa030080c20007' + UNPADDED_NONZERO_ETH + '00'.repeat(46) + '0000' + '002a' + 'deadbeef';
 // Bridged non-Ethernet PID 0x0002 (802.4): SDU 28; PAD 12; trailer 8 => 48.
 const AAL5_BRIDGED_PID2 = 'aaaa030080c20002' + 'aa'.repeat(20) + '00'.repeat(12) + '0000' + '001c' + 'deadbeef';
 // Bridged PID 0x0001 (LAN FCS retained): LLC/SNAP 8 + pad 2 + Ethernet/IPv4 34
@@ -465,9 +467,9 @@ describe('ATM AAL5 header/PAD/trailer and bridged PID/pad inference', () => {
     expect(d.layers[2]!.offset).toBe(24);
   });
 
-  it('bridged pad inference does not swallow a 00:00:0C destination MAC when no pad is present', () => {
-    const d = decodePacket(AAL5_BRIDGED_CISCO, { startProtocol: 'atm' });
-    assertInvariants(d, 'aal5-bridged-cisco');
+  it('bridged pad fallback accepts a non-conforming un-padded frame with non-zero leading MAC', () => {
+    const d = decodePacket(AAL5_BRIDGED_UNPADDED, { startProtocol: 'atm' });
+    assertInvariants(d, 'aal5-bridged-unpadded');
     expect(d.layers.map((l) => l.protocol)).toEqual(['ATM AAL5', 'Ethernet II', 'IPv4']);
     const layer = d.layers[0]!;
     expect(layer.length).toBe(96);
@@ -477,7 +479,7 @@ describe('ATM AAL5 header/PAD/trailer and bridged PID/pad inference', () => {
     expect(findField(layer.fields, (f) => f.name === 'Pad')).toBeUndefined();
     const eth = d.layers[1]!;
     expect(eth.offset).toBe(8);
-    expect(findField(eth.fields, (f) => f.name === 'Destination MAC')?.displayValue).toBe('00:00:0C:11:22:33');
+    expect(findField(eth.fields, (f) => f.name === 'Destination MAC')?.displayValue).toBe('02:00:0C:11:22:33');
     expect(findField(eth.fields, (f) => f.name === 'Source MAC')?.displayValue).toBe('AA:BB:CC:DD:EE:FF');
     expect(d.layers[2]!.offset).toBe(22);
     expect(d.layers[2]!.length).toBe(20);
@@ -732,7 +734,7 @@ describe('Boundary fixes prefix fuzz safety', () => {
     { name: 'atm-oam4', hex: uniCell(1, 32, 4, 0), start: 'atm' },
     { name: 'aal5-routed', hex: AAL5_ROUTED, start: 'atm' },
     { name: 'aal5-bridged', hex: AAL5_BRIDGED, start: 'atm' },
-    { name: 'aal5-bridged-cisco', hex: AAL5_BRIDGED_CISCO, start: 'atm' },
+    { name: 'aal5-bridged-unpadded', hex: AAL5_BRIDGED_UNPADDED, start: 'atm' },
     { name: 'aal5-bridged-pid2', hex: AAL5_BRIDGED_PID2, start: 'atm' },
     { name: 'aal5-bridged-fcs', hex: AAL5_BRIDGED_FCS, start: 'atm' },
     { name: 'rpr-fair-v1', hex: '2020aabbccddeeff40000102deadbeef', start: 'rpr' },

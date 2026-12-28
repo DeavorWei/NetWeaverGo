@@ -29,9 +29,12 @@ export class ProtocolRegistry {
     this.registerDlt(12, 'raw-ip'); // DLT_RAW (BSD)
     this.registerDlt(101, 'raw-ip'); // LINKTYPE_RAW
     this.registerDlt(104, 'hdlc'); // DLT_C_HDLC (Cisco HDLC)
+    this.registerDlt(105, 'ieee80211'); // LINKTYPE_IEEE802_11
     this.registerDlt(107, 'fr'); // DLT_FR (Frame Relay)
+    this.registerDlt(113, 'linux-sll'); // LINKTYPE_LINUX_SLL (cooked capture v1)
     this.registerDlt(228, 'ipv4'); // DLT_IPV4
     this.registerDlt(229, 'ipv6'); // DLT_IPV6
+    this.registerDlt(276, 'linux-sll2'); // LINKTYPE_LINUX_SLL2 (cooked capture v2)
   }
 
   // ------------------------------------------------------------------
@@ -241,20 +244,48 @@ export class ProtocolRegistry {
     context: ParseContext,
   ): ParsedLayer | null {
     const candidates = this.getCandidates(ref).filter((name) => this.parsers.has(name));
+    delete context.metadata['lastParserError'];
+    let lastErr: string | undefined;
     for (const name of candidates) {
       const parser = this.parsers.get(name);
       if (!parser) continue;
       const probed = reader.fork();
+      // Probe each candidate against an isolated copy of the context so a
+      // failed/partial candidate can never leak metadata or hand-off state
+      // into the next candidate (or into the caller on overall failure).
+      const probeContext: ParseContext = {
+        ...context,
+        metadata: { ...context.metadata },
+      };
+      // Never carry a previous candidate's failure into this probe.
+      delete probeContext.metadata['lastParserError'];
       try {
-        const layer = parser(probed, context);
+        const layer = parser(probed, probeContext);
         if (layer) {
+          // Commit the winning candidate's field/metadata changes back to the
+          // shared context only after it returned a non-null layer.
+          const target = context as unknown as Record<string, unknown>;
+          const source = probeContext as unknown as Record<string, unknown>;
+          for (const key of Object.keys(source)) {
+            if (key === 'metadata') continue;
+            target[key] = source[key];
+          }
+          for (const key of Object.keys(context.metadata)) {
+            if (!(key in probeContext.metadata)) delete context.metadata[key];
+          }
+          for (const key of Object.keys(probeContext.metadata)) {
+            context.metadata[key] = probeContext.metadata[key];
+          }
           reader.adopt(probed);
           return layer;
         }
-      } catch {
+      } catch (err) {
         // A failing candidate must not block the remaining candidates.
+        lastErr = err instanceof Error ? err.message : String(err);
       }
     }
+    // Only expose a parser error when every candidate failed.
+    if (lastErr !== undefined) context.metadata['lastParserError'] = lastErr;
     return null;
   }
 

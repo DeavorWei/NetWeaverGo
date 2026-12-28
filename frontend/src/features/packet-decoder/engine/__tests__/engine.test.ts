@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PacketReader } from '../PacketReader';
-import { convertASN1ToFields, decodeOID, getASN1TypeName, parseASN1, parseNestedBER } from '../asn1';
+import { convertASN1ToFields, decodeOID, decodeSignedInteger, getASN1TypeName, parseASN1, parseNestedBER } from '../asn1';
 import { decodePacket, START_PROTOCOL_OPTIONS } from '../decoder';
 import { detectInitialProtocol } from '../detector';
 import { registry } from '../registry';
@@ -19,6 +19,11 @@ import {
   sanitizeHexString,
   toHex,
 } from '../utils';
+import '../../parsers/link/linuxSll';
+import '../../parsers/link/ieee80211';
+import { sanitizeDocHtml } from '../../utils/sanitizeDocHtml';
+import { PROTOCOL_DOC_KEY_MAP, resolveDocKeyForLayer } from '../../utils/docFallback';
+import type { PcapFrame } from '@/shared/api/packetDecoder';
 
 const bytes = (hex: string): Uint8Array => hexToBytes(hex);
 
@@ -422,6 +427,48 @@ describe('registry', () => {
     expect(registry.getProtocolByTcpPort(1, 1)).toBe('port-cand-a');
   });
 
+  it('does not leak a failed candidate error into a later winning candidate metadata', () => {
+    registry.register('port-err-a', () => {
+      throw new Error('boom-a');
+    });
+    const parserOk: ProtocolParserFunc = (reader) => ({
+      id: 'cand-ok',
+      protocol: 'Candidate OK',
+      layerCategory: 'Application',
+      summary: 'ok',
+      headerLength: 0,
+      offset: reader.absoluteOffset,
+      length: 0,
+      fields: [],
+    });
+    registry.register('port-err-b', parserOk);
+    registry.registerTcpPort(4242, 'port-err-a');
+    registry.registerTcpPort(4242, 'port-err-b');
+
+    const context = emptyContext();
+    context.metadata['lastParserError'] = 'stale';
+    const layer = registry.parseLayer(
+      { ns: 'tcp', value: 4242 },
+      new PacketReader(new Uint8Array(4), 0),
+      context,
+    );
+    expect(layer?.protocol).toBe('Candidate OK');
+    expect(context.metadata['lastParserError']).toBeUndefined();
+
+    registry.register('port-err-c', () => {
+      throw new Error('boom-c');
+    });
+    registry.registerTcpPort(4243, 'port-err-c');
+    const failedContext = emptyContext();
+    const failed = registry.parseLayer(
+      { ns: 'tcp', value: 4243 },
+      new PacketReader(new Uint8Array(4), 0),
+      failedContext,
+    );
+    expect(failed).toBeNull();
+    expect(failedContext.metadata['lastParserError']).toBe('boom-c');
+  });
+
   it('pre-registers the standard DLT mappings', () => {
     expect(registry.getProtocolByDlt(1)).toBe('ethernet');
     expect(registry.getProtocolByDlt(9)).toBe('ppp');
@@ -742,5 +789,586 @@ describe('decoder', () => {
     expect(START_PROTOCOL_OPTIONS.some((o) => o.value === 'ethernet')).toBe(true);
     expect(START_PROTOCOL_OPTIONS.some((o) => o.value === 'ipv4')).toBe(true);
     expect(START_PROTOCOL_OPTIONS.some((o) => o.value === 'raw-ip')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------
+// Phase 1 audit fixes (engine / detection / extraction / docs)
+// ---------------------------------------------------------------------
+
+describe('PacketReader audit fixes', () => {
+  it('adopt after fork does not rewind the parent cursor when parent cursor > 0', () => {
+    const parent = new PacketReader(bytes('0001020304050607'), 10);
+    parent.readUint16();
+    expect(parent.cursor).toBe(2);
+    const child = parent.fork();
+    child.readUint16();
+    parent.adopt(child);
+    expect(parent.cursor).toBe(4);
+    expect(parent.absoluteOffset).toBe(14);
+  });
+
+  it('createSubReader marks the parent truncated when the requested length exceeds remaining', () => {
+    const parent = new PacketReader(bytes('00112233'), 0);
+    const sub = parent.createSubReader(10);
+    expect(parent.truncated).toBe(true);
+    expect(parent.cursor).toBe(4);
+    expect(sub.length).toBe(4);
+  });
+});
+
+describe('engine registry probe isolation and decoder context hand-off', () => {
+  it('discards failed-candidate metadata and syncs the winning candidate context', () => {
+    registry.register('ctx-probe-leaky', (reader, ctx) => {
+      ctx.metadata['leaked'] = 'yes';
+      ctx.ipProto = 99;
+      reader.readBytes(1);
+      return null;
+    });
+    const okParser: ProtocolParserFunc = (reader, ctx) => {
+      ctx.metadata['winner'] = 'ok';
+      ctx.ipProto = 17;
+      reader.readBytes(2);
+      return {
+        id: 'ctx-probe-ok-layer',
+        protocol: 'Ctx Ok',
+        layerCategory: 'Application',
+        summary: 'ok',
+        headerLength: 2,
+        offset: reader.baseOffset,
+        length: 2,
+        fields: [],
+        payload: null,
+      };
+    };
+    registry.register('ctx-probe-ok', okParser);
+    registry.registerTcpPort(65001, 'ctx-probe-leaky');
+    registry.registerTcpPort(65001, 'ctx-probe-ok');
+    const ctx = emptyContext();
+    ctx.ipProto = 6;
+    const reader = new PacketReader(new Uint8Array([1, 2, 3, 4]), 0);
+    const layer = registry.parseLayer({ ns: 'tcp', value: 65001 }, reader, ctx);
+    expect(layer?.protocol).toBe('Ctx Ok');
+    expect(ctx.metadata['leaked']).toBeUndefined();
+    expect(ctx.metadata['winner']).toBe('ok');
+    expect(ctx.ipProto).toBe(17);
+    expect(reader.cursor).toBe(2);
+  });
+
+  it('records a candidate exception in context.metadata.lastParserError', () => {
+    registry.register('ctx-probe-throw', () => {
+      throw new Error('probe boom');
+    });
+    registry.registerTcpPort(65002, 'ctx-probe-throw');
+    const ctx = emptyContext();
+    const result = registry.parseLayer(
+      { ns: 'tcp', value: 65002 },
+      new PacketReader(new Uint8Array([1]), 0),
+      ctx,
+    );
+    expect(result).toBeNull();
+    expect(String(ctx.metadata['lastParserError'])).toContain('probe boom');
+  });
+
+  it('refreshes context.ipProto and context.etherType from typed next references', () => {
+    let seenIpProto = -1;
+    let seenEtherType = -1;
+    registry.register('ctx-handoff-ip-src', (reader, ctx) => {
+      ctx.ipProto = 51; // stale AH value must be replaced before the next layer
+      reader.readBytes(1);
+      const rest = reader.readRemaining();
+      return {
+        id: 'ctx-handoff-src',
+        protocol: 'Ctx Handoff Src',
+        layerCategory: 'Network',
+        summary: 'src',
+        headerLength: 1,
+        offset: reader.baseOffset,
+        length: 1 + rest.length,
+        fields: [],
+        payload: rest,
+        payloadOffset: reader.absoluteOffset,
+        nextProtocol: { ns: 'ipproto', value: 115 },
+      };
+    });
+    registry.register('ctx-handoff-ip-dst', (reader, ctx) => {
+      seenIpProto = ctx.ipProto ?? -1;
+      reader.readBytes(1);
+      const rest = reader.readRemaining();
+      return {
+        id: 'ctx-handoff-ip',
+        protocol: 'Ctx Handoff IP',
+        layerCategory: 'Network',
+        summary: 'ip',
+        headerLength: 1,
+        offset: reader.baseOffset,
+        length: 1 + rest.length,
+        fields: [],
+        payload: rest,
+        payloadOffset: reader.absoluteOffset,
+        nextProtocol: { ns: 'ethertype', value: 0x88b5 },
+      };
+    });
+    registry.register('ctx-handoff-eth-dst', (reader, ctx) => {
+      seenEtherType = ctx.etherType ?? -1;
+      reader.readBytes(1);
+      return {
+        id: 'ctx-handoff-eth',
+        protocol: 'Ctx Handoff Eth',
+        layerCategory: 'Link',
+        summary: 'eth',
+        headerLength: 1,
+        offset: reader.baseOffset,
+        length: 1,
+        fields: [],
+        payload: null,
+      };
+    });
+    registry.registerIpProto(115, 'ctx-handoff-ip-dst');
+    registry.registerEtherType(0x88b5, 'ctx-handoff-eth-dst');
+    const result = decodePacket('aabbcc', { startProtocol: 'ctx-handoff-ip-src' });
+    expect(result.layers.map((l) => l.protocol)).toEqual([
+      'Ctx Handoff Src',
+      'Ctx Handoff IP',
+      'Ctx Handoff Eth',
+    ]);
+    expect(seenIpProto).toBe(115);
+    expect(seenEtherType).toBe(0x88b5);
+  });
+
+  it('emits only one odd-length hex warning through decodePacket', () => {
+    const result = decodePacket('45003');
+    expect(result.warnings.filter((w) => w.toLowerCase().includes('odd'))).toHaveLength(1);
+  });
+
+  it('registers Linux SLL/SLL2 and IEEE 802.11 DLTs and parses their headers', () => {
+    expect(registry.getProtocolByDlt(105)).toBe('ieee80211');
+    expect(registry.getProtocolByDlt(113)).toBe('linux-sll');
+    expect(registry.getProtocolByDlt(276)).toBe('linux-sll2');
+
+    const inner = ipv4TcpPacket('');
+    const sllV1 = '0000' + '0001' + '0006' + '0011223344550000' + '0800' + inner;
+    const d1 = decodePacket(sllV1, { linkType: 113 });
+    expect(d1.detection.initialProtocol).toBe('linux-sll');
+    expect(d1.layers[0]?.protocol).toBe('Linux Cooked Capture v1');
+    expect(d1.layers[0]?.headerLength).toBe(16);
+    expect(d1.layers[0]?.nextProtocol).toEqual({ ns: 'ethertype', value: 0x0800 });
+    expect(d1.layers[1]?.protocol).toBe('IPv4');
+
+    const sllV2 = '0800' + '0000' + '00000001' + '0001' + '00' + '06' + '0011223344550000' + inner;
+    const d2 = decodePacket(sllV2, { linkType: 276 });
+    expect(d2.detection.initialProtocol).toBe('linux-sll2');
+    expect(d2.layers[0]?.protocol).toBe('Linux Cooked Capture v2');
+    expect(d2.layers[0]?.headerLength).toBe(20);
+    expect(d2.layers[1]?.protocol).toBe('IPv4');
+
+    // IEEE 802.11 Data frame (24-byte header) carrying LLC/SNAP (AA AA 03).
+    const dot11 = '0800' + '0000' + '001122334455' + '66778899aabb' + 'ccddeeff0011' + '1000' + 'aaaa03';
+    const d3 = decodePacket(dot11, { linkType: 105 });
+    expect(d3.detection.initialProtocol).toBe('ieee80211');
+    expect(d3.layers[0]?.protocol).toBe('IEEE 802.11');
+    expect(d3.layers[0]?.headerLength).toBe(24);
+    expect(d3.layers[0]?.nextProtocol).toBe('llc');
+
+    // Data frame with ToDS+FromDS (Address 4) and QoS subtype bit 3.
+    const dot11Qos =
+      '8803' + '0000' + '001122334455' + '66778899aabb' + 'ccddeeff0011' + '0000' +
+      '010203040506' + '0000' + 'aabbcc';
+    const d4 = decodePacket(dot11Qos, { linkType: 105 });
+    expect(d4.layers[0]?.protocol).toBe('IEEE 802.11');
+    expect(d4.layers[0]?.headerLength).toBe(32);
+    expect(d4.layers[0]?.fields.some((f) => f.name === 'Address 4')).toBe(true);
+    expect(d4.layers[0]?.fields.some((f) => f.name === 'QoS Control')).toBe(true);
+  });
+});
+
+describe('detector audit fixes', () => {
+  it('accepts VRRP with priority 0 and matches v2/v3 address-list lengths', () => {
+    // VRRPv2: 8B header + 1 VIP (4B) + 8B auth data, priority 0 is legal.
+    const v2 = '2101000100010000' + 'c0a80101' + '0000000000000000';
+    expect(detectInitialProtocol(bytes(v2)).initialProtocol).toBe('vrrp');
+
+    // VRRPv3 IPv4: 8B header + 1 VIP (4B); byte 4 is reserved, not a count.
+    const v3v4 = '310a640100000000' + 'c0a80101';
+    expect(detectInitialProtocol(bytes(v3v4)).initialProtocol).toBe('vrrp');
+
+    // VRRPv3 IPv6: 8B header + 1 VIP (16B); b[4] must not be treated as count.
+    const v3v6 = '310a640100000000' + '20010db8000000000000000000000001';
+    expect(detectInitialProtocol(bytes(v3v6)).initialProtocol).toBe('vrrp');
+  });
+
+  it('validates RSVP via reserved byte 5, extended message types and length', () => {
+    const rsvp = '1001123440000008';
+    expect(detectInitialProtocol(bytes(rsvp)).initialProtocol).toBe('rsvp');
+    const rsvpExtended = '1043123440000008';
+    expect(detectInitialProtocol(bytes(rsvpExtended)).initialProtocol).toBe('rsvp');
+    // Non-zero reserved byte must not match even with a self-consistent length.
+    expect(detectInitialProtocol(bytes('1001123440010008')).initialProtocol).not.toBe('rsvp');
+  });
+
+  it('detects single and multiple EVPN NLRIs with 1-byte lengths including Type 5', () => {
+    const type1 = '01' + '19' + '11'.repeat(25);
+    const type3 = '03' + '11' + '22'.repeat(17);
+    const type5 = '05' + '22' + '33'.repeat(34);
+    expect(detectInitialProtocol(bytes(type1)).initialProtocol).toBe('evpn');
+    expect(detectInitialProtocol(bytes(type5)).initialProtocol).toBe('evpn');
+    const multi = type1 + type3 + type5;
+    const det = detectInitialProtocol(bytes(multi));
+    expect(det.initialProtocol).toBe('evpn');
+    expect(det.reason).toContain('3 route');
+  });
+
+  it('accepts valid ERPS R-APS v0/v1 with arbitrary MD level and End TLV', () => {
+    const body = 'b0' + '80' + '001122334455' + '00'.repeat(24);
+    const v1 = 'e1280020' + body + '00';
+    expect(detectInitialProtocol(bytes(v1)).initialProtocol).toBe('erps');
+    const v0 = '00280020' + body + '00';
+    expect(detectInitialProtocol(bytes(v0)).initialProtocol).toBe('erps');
+    // Missing End TLV must not be accepted as ERPS.
+    const noEnd = '00280020' + body;
+    expect(detectInitialProtocol(bytes(noEnd)).initialProtocol).not.toBe('erps');
+  });
+
+  it('accepts BIER nibble 0 and 5 and removes the SRH hard hdrExtLen cap', () => {
+    const bier5 = '01000040' + '5010' + '00000004000a' + '0000000000000001';
+    const bier0 = '01000040' + '0010' + '00000004000a' + '0000000000000001';
+    expect(detectInitialProtocol(bytes(bier5)).initialProtocol).toBe('bierv6');
+    expect(detectInitialProtocol(bytes(bier0)).initialProtocol).toBe('bierv6');
+
+    const srh = new Uint8Array(88);
+    srh[0] = 0x3b; // No Next Header
+    srh[1] = 10; // Hdr Ext Len > 8 (11 * 8 = 88 bytes)
+    srh[2] = 4; // Routing Type 4
+    srh[3] = 0; // Segments Left
+    srh[4] = 0; // Last Entry
+    expect(detectInitialProtocol(srh).initialProtocol).toBe('srv6');
+  });
+
+  it('detects NetStream with NS_ID 0x00/0x80 and v5/v8/v9/v10 versions', () => {
+    const v5 = '80' + '05' + '0001' + '00'.repeat(20) + '00'.repeat(48);
+    expect(detectInitialProtocol(bytes(v5)).initialProtocol).toBe('netstream');
+
+    const v8 = new Uint8Array(28);
+    v8[0] = 0x00; v8[1] = 8; v8[3] = 1;
+    expect(detectInitialProtocol(v8).initialProtocol).toBe('netstream');
+
+    const v9 = new Uint8Array(20);
+    v9[0] = 0x80; v9[1] = 9; v9[3] = 1;
+    expect(detectInitialProtocol(v9).initialProtocol).toBe('netstream');
+
+    const v10 = new Uint8Array(16);
+    v10[0] = 0x00; v10[1] = 10; v10[2] = 0; v10[3] = 16;
+    expect(detectInitialProtocol(v10).initialProtocol).toBe('netstream');
+  });
+
+  it('only accepts L2TP when its length field matches the buffer', () => {
+    const valid = 'c8020018' + '00'.repeat(20);
+    expect(detectInitialProtocol(bytes(valid)).initialProtocol).toBe('l2tp');
+    const truncated = 'c8020018' + '00'.repeat(4);
+    expect(detectInitialProtocol(bytes(truncated)).initialProtocol).not.toBe('l2tp');
+  });
+
+  it('prefers exact-length bare UDP over loose bare TCP and tightens TCP flags', () => {
+    // 20-byte UDP datagram: exact UDP length, byte12=0x50 (data offset 5, reserved 0)
+    // and byte13=0x08 (PSH only) used to pass the old loose TCP probe.
+    const udp = '0035003500140000' + 'aabbccdd' + '5008' + 'eeff00112233';
+    expect(detectInitialProtocol(bytes(udp)).initialProtocol).toBe('udp');
+
+    // Reserved bits non-zero must not pass as a bare TCP segment (byte 12 =
+    // 0x52: data offset 5 with reserved bit 1 set; 0x51 is the allowed NS bit).
+    const badTcp = 'c00000b3' + '00000001' + '00000002' + '5202' + '7110' + '0000' + '0000';
+    expect(detectInitialProtocol(bytes(badTcp)).initialProtocol).not.toBe('tcp');
+  });
+
+  it('detects the HTTP/2 connection preface and NTP Mode 6/7 control/private packets', () => {
+    const preface = '505249202a20485454502f322e300d0a0d0a534d0d0a0d0a';
+    expect(detectInitialProtocol(bytes(preface)).initialProtocol).toBe('http');
+
+    const mode6 = '2602' + '0001' + '0000' + '0000' + '0000' + '0000';
+    expect(detectInitialProtocol(bytes(mode6)).initialProtocol).toBe('ntp');
+    const mode7 = '2702' + '0001' + '0000' + '0000';
+    expect(detectInitialProtocol(bytes(mode7)).initialProtocol).toBe('ntp');
+  });
+});
+
+describe('independent re-audit regressions', () => {
+  it('detects EVPN route types 6, 7 and 8 with structural body validation', () => {
+    const src = '20c0000201';
+    const grp = '20ef010101';
+    const origin = '200a000001';
+    const type6Body = '0000000100000001' + '0000000a' + src + grp + origin + '0f';
+    const type7Body = '0000000100000001' + '00010203040506070809' + '0000000a' + src + grp + origin + '07';
+    const type8Body = '0000000100000001' + '00010203040506070809' + '0000000a' + src + grp + origin + '00000000' + '32' + '07';
+    const entry = (type: number, body: string): string =>
+      type.toString(16).padStart(2, '0') + (body.length / 2).toString(16).padStart(2, '0') + body;
+    const type6 = entry(6, type6Body);
+    const type7 = entry(7, type7Body);
+    const type8 = entry(8, type8Body);
+    expect(detectInitialProtocol(bytes(type6)).initialProtocol).toBe('evpn');
+    expect(detectInitialProtocol(bytes(type7)).initialProtocol).toBe('evpn');
+    expect(detectInitialProtocol(bytes(type8)).initialProtocol).toBe('evpn');
+    const det = detectInitialProtocol(bytes(type6 + type7 + type8));
+    expect(det.initialProtocol).toBe('evpn');
+    expect(det.reason).toContain('3 route');
+    // A truncated Type 6 body must not be accepted.
+    expect(detectInitialProtocol(bytes('060c' + '00'.repeat(12))).initialProtocol).not.toBe('evpn');
+  });
+
+  it('accepts ERPS R-APS optional TLVs before the End TLV and rejects missing End', () => {
+    const body = 'b0' + '80' + '001122334455' + '00'.repeat(24);
+    const optionalTlv = '01' + '0002' + 'abcd';
+    expect(detectInitialProtocol(bytes('00280020' + body + optionalTlv + '00' + '0000')).initialProtocol).toBe('erps');
+    expect(detectInitialProtocol(bytes('00280020' + body + optionalTlv)).initialProtocol).not.toBe('erps');
+    expect(detectInitialProtocol(bytes('00280020' + body + optionalTlv + '00' + '0001')).initialProtocol).not.toBe('erps');
+  });
+
+  it('requires an 8-byte body for SCTP ECNE/CWR and 4-byte ACK chunks', () => {
+    const common = '12345678' + '00000000' + '00000000';
+    expect(detectInitialProtocol(bytes(common + '0c000008' + '00000001')).initialProtocol).toBe('sctp');
+    expect(detectInitialProtocol(bytes(common + '0d000008' + '00000002')).initialProtocol).toBe('sctp');
+    expect(detectInitialProtocol(bytes(common + '0c000004')).initialProtocol).not.toBe('sctp');
+    expect(detectInitialProtocol(bytes(common + '0d000004')).initialProtocol).not.toBe('sctp');
+    for (const chunk of ['08000004', '0b000004', '0e000004']) {
+      expect(detectInitialProtocol(bytes(common + chunk)).initialProtocol).toBe('sctp');
+    }
+  });
+
+  it('accepts TCP ECN flag combinations and NS but rejects reserved bits', () => {
+    const tcp = (byte12: string, flags: string): string =>
+      'c00000b3' + '00000001' + '00000002' + byte12 + flags + '7110' + '0000' + '0000';
+    for (const flags of ['52', 'd2', '50', '90', 'c2']) {
+      expect(detectInitialProtocol(bytes(tcp('50', flags))).initialProtocol).toBe('tcp');
+    }
+    expect(detectInitialProtocol(bytes(tcp('51', '02'))).initialProtocol).toBe('tcp');
+    expect(detectInitialProtocol(bytes(tcp('52', '02'))).initialProtocol).not.toBe('tcp');
+  });
+
+  it('accepts the added SRH IPv6 next-header values', () => {
+    for (const nextHeader of [143, 132, 47, 50, 51]) {
+      const srh = new Uint8Array(88);
+      srh[0] = nextHeader;
+      srh[1] = 10;
+      srh[2] = 4;
+      expect(detectInitialProtocol(srh).initialProtocol).toBe('srv6');
+    }
+  });
+
+  it('parses IEEE 802.11 control frames by subtype-specific header length', () => {
+    const ra = '001122334455';
+    const ta = '66778899aabb';
+    const controlCases: { fc0: string; withTa: boolean; headerLength: number }[] = [
+      { fc0: 'd4', withTa: false, headerLength: 10 }, // ACK
+      { fc0: 'c4', withTa: false, headerLength: 10 }, // CTS
+      { fc0: 'b4', withTa: true, headerLength: 16 }, // RTS
+      { fc0: 'a4', withTa: true, headerLength: 16 }, // PS-Poll
+      { fc0: 'e4', withTa: true, headerLength: 16 }, // CF-End
+      { fc0: 'f4', withTa: true, headerLength: 16 }, // CF-End+CF-Ack
+      { fc0: '84', withTa: true, headerLength: 16 }, // BlockAckReq
+      { fc0: '94', withTa: true, headerLength: 16 }, // BlockAck
+    ];
+    for (const control of controlCases) {
+      const frame = control.fc0 + '00' + '0000' + ra + (control.withTa ? ta : '');
+      const decoded = decodePacket(frame, { linkType: 105 });
+      const layer = decoded.layers[0];
+      expect(layer?.protocol).toBe('IEEE 802.11');
+      expect(layer?.headerLength).toBe(control.headerLength);
+      expect(layer?.fields.some((field) => field.name === 'Address 1 (RA)')).toBe(true);
+      expect(layer?.fields.some((field) => field.name === 'Address 2 (TA)')).toBe(control.withTa);
+      expect(layer?.nextProtocol).toBeNull();
+    }
+    // Other control subtypes: 10-byte base, TA only when 16+ bytes are present.
+    const generic16 = decodePacket('0400' + '0000' + ra + ta, { linkType: 105 });
+    expect(generic16.layers[0]?.headerLength).toBe(16);
+    expect(generic16.layers[0]?.fields.some((field) => field.name === 'Address 2 (TA)')).toBe(true);
+    const genericPayload = decodePacket('0400' + '0000' + ra + '010203', { linkType: 105 });
+    expect(genericPayload.layers[0]?.headerLength).toBe(10);
+    const payloadField = genericPayload.layers[0]?.fields.find((field) => field.name === 'Control Payload');
+    expect(payloadField?.length).toBe(3);
+    expect(payloadField?.displayValue).toBe('010203');
+  });
+
+  it('parses IEEE 802.11 management/data HT Control and protects LLC dispatch', () => {
+    const ra = '001122334455';
+    const ta = '66778899aabb';
+    const bssid = 'ccddeeff0011';
+    const management = '8080' + '0000' + ra + ta + bssid + '1000' + '01020304' + 'aabb';
+    const decodedManagement = decodePacket(management, { linkType: 105 });
+    expect(decodedManagement.layers[0]?.headerLength).toBe(28);
+    expect(decodedManagement.layers[0]?.fields.some((field) => field.name === 'HT Control')).toBe(true);
+
+    const managementNoOrder = '8000' + '0000' + ra + ta + bssid + '1000';
+    expect(decodePacket(managementNoOrder, { linkType: 105 }).layers[0]?.headerLength).toBe(24);
+
+    const qosOrder = '8880' + '0000' + ra + ta + bssid + '1000' + '0000' + '01020304' + 'aabb';
+    const decodedQos = decodePacket(qosOrder, { linkType: 105 });
+    expect(decodedQos.layers[0]?.headerLength).toBe(30);
+    expect(decodedQos.layers[0]?.fields.some((field) => field.name === 'QoS Control')).toBe(true);
+    expect(decodedQos.layers[0]?.fields.some((field) => field.name === 'HT Control')).toBe(true);
+
+    const llcPayload = 'aaaa030000000800';
+    const protectedData = '0840' + '0000' + ra + ta + bssid + '1000' + llcPayload;
+    expect(decodePacket(protectedData, { linkType: 105 }).layers[0]?.nextProtocol).toBeNull();
+    const unprotectedData = '0800' + '0000' + ra + ta + bssid + '1000' + llcPayload;
+    expect(decodePacket(unprotectedData, { linkType: 105 }).layers[0]?.nextProtocol).toBe('llc');
+  });
+
+  it('maps Linux SLL ARPHRD values to the if_arp.h names', () => {
+    const expected: [number, string][] = [
+      [1, 'Ethernet'],
+      [6, 'IEEE 802'],
+      [7, 'ARCNET'],
+      [8, 'LocalTalk'],
+      [15, 'Frame Relay DLCI'],
+      [19, 'ATM'],
+      [24, 'IEEE 1394 (FireWire)'],
+      [256, 'SLIP'],
+      [512, 'PPP'],
+      [519, 'Raw IP'],
+      [768, 'IP-in-IP Tunnel'],
+      [769, 'IPv6 Tunnel'],
+      [772, 'Loopback'],
+      [774, 'FDDI'],
+      [776, 'IPv6-in-IPv4 (SIT)'],
+      [778, 'IPGRE'],
+      [801, 'IEEE 802.11'],
+      [803, 'IEEE 802.11 Radiotap'],
+      [823, 'IPv6 GRE (IP6GRE)'],
+      [65534, 'None'],
+    ];
+    const inner = ipv4TcpPacket('');
+    for (const [arp, name] of expected) {
+      const arpHex = arp.toString(16).padStart(4, '0');
+      const sll = '0000' + arpHex + '0006' + '0011223344550000' + '0800' + inner;
+      const decoded = decodePacket(sll, { linkType: 113 });
+      const field = decoded.layers[0]?.fields.find((candidate) => candidate.name === 'ARPHRD Type');
+      expect(field?.displayValue).toBe(name + ' (0x' + arpHex + ')');
+    }
+  });
+});
+
+describe('hex extractor and ASN.1 audit fixes', () => {
+  it('does not treat single-line colon-grouped hex as an offset hexdump', () => {
+    const r = extractHexFromInput('0011:2233:4455');
+    expect(r.hex).toBe('001122334455');
+    expect(r.detectedFormat).not.toContain('hexdump');
+  });
+
+  it('handles Wireshark 2-space ASCII columns and caps the final line by column width', () => {
+    const dump = [
+      '0000  00 11 22 33 44 55 66 77  88 99 aa bb cc dd ee ff  |.."3DUfw........|',
+      '0010  45 00 00 28 1c 46 40 00  40 06 00 00 c0 a8 01 02  |E..(.F@.@.......|',
+    ].join('\n');
+    const r = extractHexFromInput(dump);
+    expect(r.detectedFormat).toBe('wireshark-hexdump');
+    expect(r.hex).toBe(
+      '00112233445566778899aabbccddeeff' + '450000281c46400040060000c0a80102',
+    );
+  });
+
+  it('ignores plain English words and extracts only the C-array initializer body', () => {
+    expect(extractHexFromInput('hello').hex).toBe('');
+    const carray = extractHexFromInput('uint8_t pkt[] = { 0x45, 0x00, 0x3c };');
+    expect(carray.hex).toBe('45003c');
+    expect(carray.detectedFormat).toBe('c-array');
+  });
+
+  it('rejects prose blobs instead of mining hex-only words out of sentences', () => {
+    expect(extractHexFromInput('Please decode dead beef').hex).toBe('');
+    expect(sanitizeHexString('Please decode dead beef')).toBe('');
+    expect(hexToBytes('Please decode dead beef')).toHaveLength(0);
+    // A declaration prefix outside the C-array initializer body is still fine.
+    expect(extractHexFromInput('uint8_t pkt[] = { 0xde, 0xad, 0xbe, 0xef };').hex).toBe('deadbeef');
+  });
+
+  it('bounds ASN.1 oversized integers, OID subidentifiers and >6-byte lengths', () => {
+    const huge = decodeSignedInteger(new Uint8Array(65).fill(0xff));
+    expect(typeof huge).toBe('string');
+    expect(String(huge)).toContain('0x');
+    expect(String(huge).length).toBeLessThan(200);
+
+    const oidBytes = new Uint8Array(24).fill(0x81);
+    oidBytes[23] = 0x00;
+    const oid = decodeOID(oidBytes);
+    expect(typeof oid).toBe('string');
+    expect(oid.length).toBeLessThan(200);
+
+    const tooLongLength = new Uint8Array([0x02, 0x87, 1, 2, 3, 4, 5, 6, 7, 0x00]);
+    expect(parseASN1(tooLongLength)).toBeNull();
+  });
+});
+
+describe('sanitizer and doc fallback audit fixes', () => {
+  it('uses a positive allowlist and drops title/plaintext/xmp/noembed/noframes', () => {
+    const clean = sanitizeDocHtml(
+      '<title>TITLEBAD</title><xmp>XMPBAD</xmp><noembed>NOEMBEDBAD</noembed>' +
+        '<noframes>NOFRAMESBAD</noframes><unknown-tag>ok</unknown-tag>' +
+        '<span>keep</span><font>legacy</font>',
+    );
+    expect(clean).not.toContain('TITLEBAD');
+    expect(clean).not.toContain('XMPBAD');
+    expect(clean).not.toContain('NOEMBEDBAD');
+    expect(clean).not.toContain('NOFRAMESBAD');
+    expect(clean).not.toContain('<unknown-tag');
+    expect(clean).not.toContain('<font');
+    expect(clean).toContain('<span>keep</span>');
+    expect(clean).toContain('ok');
+    expect(clean).toContain('legacy');
+
+    const plaintext = sanitizeDocHtml('<p>before</p><plaintext>PLAINTEXTBAD');
+    expect(plaintext).not.toContain('PLAINTEXTBAD');
+  });
+
+  it('covers all parser-emitted protocol names with doc fallback keys', () => {
+    const keys = [
+      'PPPOE DISCOVERY',
+      'PPPOE SESSION',
+      'MPLS LSP PING',
+      'HTTP',
+      'HTTP/2',
+      'SYSLOG',
+      'VRRPV2',
+      'VRRPV3',
+      'L2TPV3 CONTROL',
+      'NETSTREAM V8',
+      'IGMPV1',
+      'IGMPV2',
+      'IGMPV3',
+      'MLDV1',
+      'MLDV2',
+      'LINUX COOKED CAPTURE V1',
+      'LINUX COOKED CAPTURE V2',
+      'IEEE 802.11',
+    ];
+    for (const key of keys) {
+      expect(Object.prototype.hasOwnProperty.call(PROTOCOL_DOC_KEY_MAP, key)).toBe(true);
+    }
+    const http2Layer = {
+      id: 'http2',
+      protocol: 'HTTP/2',
+      layerCategory: 'Application' as const,
+      summary: '',
+      headerLength: 1,
+      offset: 0,
+      length: 1,
+      fields: [],
+    };
+    expect(resolveDocKeyForLayer(http2Layer)).toBe('cd_feature_application-layer');
+  });
+
+  it('keeps nanosecond timestamp precision fields on PcapFrame', () => {
+    const frame: PcapFrame = {
+      index: 0,
+      timestampUs: 1_000_000_001_500,
+      timestampSec: 1000,
+      timestampNsec: 1500,
+      capturedLen: 1,
+      originalLen: 1,
+      linkType: 1,
+      linkTypeName: 'Ethernet',
+      hex: '00',
+    };
+    expect(frame.timestampUs).toBe(1_000_000_001_500);
+    expect(frame.timestampSec).toBe(1000);
+    expect(frame.timestampNsec).toBe(1500);
   });
 });

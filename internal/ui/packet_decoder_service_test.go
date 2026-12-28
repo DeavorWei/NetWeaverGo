@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -323,5 +324,202 @@ func TestPacketDecoderServiceImportPcapExactSizeLimit(t *testing.T) {
 	}
 	if res.FrameCount != 3 || !res.Truncated || res.TotalFrames <= 3 {
 		t.Fatalf("恰好等于上限文件解析结果错误: frame=%d total=%d truncated=%v", res.FrameCount, res.TotalFrames, res.Truncated)
+	}
+}
+
+// fakeReadlinkFromMap 构造按路径查表的重解析点读取函数，并记录访问过的路径。
+func fakeReadlinkFromMap(t *testing.T, links map[string]string) (func(string) (string, error), map[string]bool) {
+	t.Helper()
+	normalized := make(map[string]string, len(links))
+	for p, target := range links {
+		normalized[filepath.Clean(p)] = target
+	}
+	visited := map[string]bool{}
+	fn := func(p string) (string, error) {
+		clean := filepath.Clean(p)
+		visited[clean] = true
+		if target, ok := normalized[clean]; ok {
+			return target, nil
+		}
+		return "", os.ErrNotExist
+	}
+	return fn, visited
+}
+
+// 多跳重解析检查：UNC、前向斜杠 UNC 与设备命名空间前缀一律拒绝；
+// 本地绝对目标允许放行；检查过程只调用 readlink，不访问 UNC 路径本身。
+func TestRejectReparseToUNCDirectTargets(t *testing.T) {
+	base := t.TempDir()
+	cases := []struct {
+		name    string
+		target  string
+		wantErr bool
+	}{
+		{"unc-backslash", `\\server\share\capture.pcap`, true},
+		{"unc-forward", "//server/share/capture.pcap", true},
+		{"device-extended", `\\?\C:\capture\a.pcap`, true},
+		{"device-nt", `\??\C:\capture\a.pcap`, true},
+		{"device-dos", `\\.\PhysicalDrive0`, true},
+		{"mixed-unc-backslash-slash", `\/server\share\cap.pcap`, true},
+		{"mixed-unc-slash-backslash", `/\server\share\cap.pcap`, true},
+		{"mixed-device-nt", `\??/C:\foo`, true},
+		{"mixed-device-dos", "//./pipe/x", true},
+		{"drive-relative", "C:foo.pcap", true},
+		{"local-absolute", filepath.Join(base, "target.pcap"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			link := filepath.Join(base, "a", "link.pcap")
+			readlink, visited := fakeReadlinkFromMap(t, map[string]string{link: tc.target})
+			err := rejectReparseToUNCWith(filepath.Join(link, "child.pcap"), readlink)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("rejectReparseToUNCWith(%q) err=%v, wantErr=%v", tc.target, err, tc.wantErr)
+			}
+			for p := range visited {
+				if isUNCPathString(p) {
+					t.Errorf("检查过程不应访问 UNC 路径: %q", p)
+				}
+			}
+		})
+	}
+}
+
+// 相对目标多跳：每一跳都基于当前段父目录规范化，并继续检查目标链的每一段；
+// 链尾指向 UNC 时必须拒绝。
+func TestRejectReparseToUNCMultiHopRelativeChain(t *testing.T) {
+	base := t.TempDir()
+	link1 := filepath.Join(base, "root", "a", "link1")
+	link2 := filepath.Join(base, "root", "b", "link2")
+	link3 := filepath.Join(base, "root", "b", "sub", "link3")
+	readlink, visited := fakeReadlinkFromMap(t, map[string]string{
+		link1: filepath.Join("..", "b", "link2"),
+		link2: filepath.Join("sub", "link3"),
+		link3: `\\server\share\final.pcap`,
+	})
+	err := rejectReparseToUNCWith(filepath.Join(link1, "leaf.pcap"), readlink)
+	if err == nil {
+		t.Fatal("多跳相对链接最终指向 UNC 时必须拒绝")
+	}
+	if !visited[filepath.Clean(link1)] || !visited[filepath.Clean(link2)] || !visited[filepath.Clean(link3)] {
+		t.Fatalf("应逐跳检查链接链上的每个目标: %v", visited)
+	}
+	for p := range visited {
+		if isUNCPathString(p) {
+			t.Errorf("检查过程不应访问 UNC 路径: %q", p)
+		}
+	}
+}
+
+// 相对目标解析到本地文件时放行（无安全告警）。
+func TestRejectReparseToUNCAllowsLocalRelativeChain(t *testing.T) {
+	base := t.TempDir()
+	link1 := filepath.Join(base, "a", "link1")
+	link2 := filepath.Join(base, "b", "link2")
+	readlink, visited := fakeReadlinkFromMap(t, map[string]string{
+		link1: filepath.Join("..", "b", "link2"),
+		link2: "real.pcap",
+	})
+	if err := rejectReparseToUNCWith(filepath.Join(link1, "leaf.pcap"), readlink); err != nil {
+		t.Fatalf("本地相对链接不应被拒绝: %v", err)
+	}
+	if !visited[filepath.Clean(link2)] {
+		t.Fatal("应继续检查相对目标链上的后续链接")
+	}
+}
+
+// 链接环/超长链在达到 maxReparseHops 后报错，不得无限循环。
+func TestRejectReparseToUNCRejectsLoopAndExcessHops(t *testing.T) {
+	base := t.TempDir()
+	loop := filepath.Join(base, "loop")
+	readlink, _ := fakeReadlinkFromMap(t, map[string]string{loop: "loop"})
+	err := rejectReparseToUNCWith(filepath.Join(loop, "leaf.pcap"), readlink)
+	if err == nil || !strings.Contains(err.Error(), "最大深度") {
+		t.Fatalf("链接环应在最大深度处报错，实际: %v", err)
+	}
+	// 恰好 40 跳的正常链应放行，第 41 跳报错。
+	start := filepath.Join(base, "hop0")
+	links := map[string]string{}
+	for i := 0; i < maxReparseHops; i++ {
+		links[filepath.Join(base, fmt.Sprintf("hop%d", i))] = filepath.Join(base, fmt.Sprintf("hop%d", i+1))
+	}
+	readlink, _ = fakeReadlinkFromMap(t, links)
+	if err := rejectReparseToUNCWith(start, readlink); err != nil {
+		t.Fatalf("%d 跳链应允许: %v", maxReparseHops, err)
+	}
+	links[filepath.Join(base, fmt.Sprintf("hop%d", maxReparseHops))] = filepath.Join(base, fmt.Sprintf("hop%d", maxReparseHops+1))
+	readlink, _ = fakeReadlinkFromMap(t, links)
+	if err := rejectReparseToUNCWith(start, readlink); err == nil || !strings.Contains(err.Error(), "最大深度") {
+		t.Fatalf("%d 跳链应报错，实际: %v", maxReparseHops+1, err)
+	}
+}
+
+// 校验与打开之间文件被替换为另一个文件时，os.SameFile 必须拒绝打开。
+func TestOpenValidatedPcapFileRejectsReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	original := writeTestPcap(t, dir, "original.pcap", 1)
+	replacement := writeTestPcap(t, dir, "replacement.pcap", 2)
+	info, err := os.Stat(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := openValidatedPcapFile(replacement, info)
+	if err == nil {
+		_ = f.Close()
+		t.Fatal("校验后文件被替换时必须拒绝")
+	}
+	if !strings.Contains(err.Error(), "替换") {
+		t.Fatalf("替换错误信息不明确: %v", err)
+	}
+	if _, err := openValidatedPcapFile(original, nil); err == nil {
+		t.Fatal("缺少校验 FileInfo 时必须拒绝")
+	}
+	// 一致时正常返回可读文件句柄。
+	f, err = openValidatedPcapFile(original, info)
+	if err != nil {
+		t.Fatalf("同一文件应允许打开: %v", err)
+	}
+	_ = f.Close()
+}
+
+// validatePcapImportPath 必须返回校验时的 FileInfo 且与解析路径一致。
+func TestValidatePcapImportPathReturnsValidatedInfo(t *testing.T) {
+	dir := t.TempDir()
+	path := writeTestPcap(t, dir, "validated.pcap", 1)
+	resolved, info, err := validatePcapImportPath(path)
+	if err != nil {
+		t.Fatalf("validatePcapImportPath: %v", err)
+	}
+	if info == nil {
+		t.Fatal("必须返回校验时的 FileInfo")
+	}
+	stat, err := os.Stat(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(info, stat) {
+		t.Fatal("返回的 FileInfo 必须对应解析后的文件")
+	}
+}
+
+// isWindowsDriveRelative 跨平台识别盘符相对路径（C:foo），绝对路径与相对路径不误判。
+func TestIsWindowsDriveRelative(t *testing.T) {
+	cases := []struct {
+		target string
+		want   bool
+	}{
+		{"C:foo.pcap", true},
+		{"c:foo", true},
+		{"C:", true},
+		{`C:\foo.pcap`, false},
+		{"C:/foo.pcap", false},
+		{"CC:foo", false},
+		{"1:foo", false},
+		{`foo:bar`, false},
+		{`\\server\share`, false},
+	}
+	for _, tc := range cases {
+		if got := isWindowsDriveRelative(tc.target); got != tc.want {
+			t.Errorf("isWindowsDriveRelative(%q) = %v, want %v", tc.target, got, tc.want)
+		}
 	}
 }

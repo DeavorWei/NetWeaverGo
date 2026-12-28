@@ -16,18 +16,28 @@ function hx(value: number, width: number): string {
 /** Well-known EtherType names. */
 export const ETHER_TYPE_NAMES: Record<number, string> = {
   0x0800: 'IPv4 (Internet Protocol version 4)',
+  0x0801: 'X.75 Internet',
+  0x0805: 'X.25 Level 3',
   0x0806: 'ARP (Address Resolution Protocol)',
+  0x0808: 'Frame Relay ARP',
   0x0842: 'Wake-on-LAN',
   0x22f3: 'TRILL (Transparent Interconnection of Lots of Links)',
   0x22f4: 'IS-IS over Ethernet',
   0x6003: 'DECnet Phase IV',
+  0x6558: 'Transparent Ethernet Bridging (Trans Ether Bridging)',
+  0x6559: 'Raw Frame Relay',
   0x8035: 'RARP (Reverse Address Resolution Protocol)',
   0x809b: 'AppleTalk (EtherTalk)',
   0x80f3: 'AARP (AppleTalk Address Resolution Protocol)',
   0x8100: '802.1Q (VLAN-tagged frame)',
   0x8137: 'Novell IPX',
+  0x8138: 'Novell, Inc.',
+  0x814c: 'SNMP over Ethernet',
   0x86dd: 'IPv6 (Internet Protocol version 6)',
-  0x8808: 'Ethernet Flow Control (Pause Frame)',
+  0x876b: 'TCP/IP Compression',
+  0x876c: 'IP Autonomous Systems',
+  0x876d: 'Secure Data',
+  0x8808: 'Ethernet Flow Control (Pause Frame) / EPON (IEEE 802.3)',
   0x8809: 'Slow Protocols (LACP / EFM OAM / Marker)',
   0x8847: 'MPLS Unicast',
   0x8848: 'MPLS Multicast',
@@ -37,8 +47,12 @@ export const ETHER_TYPE_NAMES: Record<number, string> = {
   0x887b: 'HomePNA / HomePlug',
   0x888e: 'EAP over LAN (802.1X)',
   0x88a8: '802.1ad (Provider Bridging / S-VLAN / QinQ)',
+  0x880b: 'PPP (Point-to-Point Protocol)',
+  0x880c: 'GSMP (General Switch Management Protocol)',
   0x88b8: 'GOOSE (IEC 61850)',
   0x88ba: 'GSE (IEC 61850)',
+  0x88b7: 'IEEE 802 OUI Extended EtherType',
+  0x88c7: 'IEEE 802.11 Pre-Authentication (802.11i)',
   0x88cc: 'LLDP (Link Layer Discovery Protocol)',
   0x88cd: 'SERCOS III',
   0x88e1: 'HomePlug AV MME',
@@ -62,6 +76,14 @@ export const ETHER_TYPE_NAMES: Record<number, string> = {
 };
 
 const VLAN_TPIDS: ReadonlySet<number> = new Set([0x8100, 0x88a8, 0x9100, 0x9200, 0x9300]);
+
+/** Display label distinguishing 802.1ad S-Tags from legacy QinQ TPIDs. */
+function vlanTpidLabel(tpid: number): string {
+  if (tpid === 0x8100) return 'IEEE 802.1Q / C-Tag';
+  if (tpid === 0x88a8) return 'IEEE 802.1ad / S-Tag';
+  if (tpid === 0x9100 || tpid === 0x9200 || tpid === 0x9300) return 'QinQ / Legacy double-tag TPID';
+  return 'VLAN TPID';
+}
 
 /** DSAP values that commonly start an IEEE 802.2 LLC payload. */
 const LLC_DSAP_HEURISTIC: ReadonlySet<number> = new Set([
@@ -145,10 +167,12 @@ export function parseEthernet(reader: PacketReader, context: ParseContext): Pars
   let currentType = reader.readUint16();
   const vlanTags: VlanTagInfo[] = [];
   let hasInnerType = true;
+  let hasVlanTpid = false;
 
   while (VLAN_TPIDS.has(currentType) && reader.remaining >= 2) {
     const tagOffset = reader.absoluteOffset - 2;
     const tpid = currentType;
+    hasVlanTpid = true;
     const tciOffset = reader.absoluteOffset;
     const tci = reader.readUint16();
     const pcp = (tci >> 13) & 0x07;
@@ -158,15 +182,17 @@ export function parseEthernet(reader: PacketReader, context: ParseContext): Pars
 
     const tagName = tpid === 0x8100
       ? '802.1Q VLAN Tag'
-      : '802.1ad Service VLAN Tag (QinQ)';
+      : tpid === 0x88a8
+        ? '802.1ad Service VLAN Tag (S-Tag)'
+        : `QinQ VLAN Tag (${hx(tpid, 4)})`;
     reader.customField(tagName, tci, `VID: ${vid}, CoS: ${pcp}`, tagOffset, 4, {
       description: `VLAN encapsulation (TPID ${hx(tpid, 4)}, VID ${vid})`,
       children: [
         {
           name: 'TPID (Tag Protocol Identifier)',
           value: tpid,
-          displayValue: `${hx(tpid, 4)} (${tpid === 0x8100 ? 'IEEE 802.1Q / C-Tag' : 'IEEE 802.1ad / S-Tag'})`,
-          description: 'VLAN tag protocol identifier (0x8100 = 802.1Q, 0x88A8 = 802.1ad)',
+          displayValue: `${hx(tpid, 4)} (${vlanTpidLabel(tpid)})`,
+          description: 'VLAN tag protocol identifier (0x8100 = 802.1Q C-Tag, 0x88A8 = 802.1ad S-Tag, 0x9100/0x9200 = legacy QinQ TPID)',
           offset: tagOffset,
           length: 2,
         },
@@ -219,6 +245,12 @@ export function parseEthernet(reader: PacketReader, context: ParseContext): Pars
       hasInnerType = false;
       break;
     }
+  }
+
+  if (VLAN_TPIDS.has(currentType) && reader.remaining < 2) {
+    // Truncated VLAN tag: the TPID we just read is not an inner EtherType.
+    hasInnerType = false;
+    hasVlanTpid = true;
   }
 
   const headerLength = reader.cursor - initialCursor;
@@ -309,9 +341,11 @@ export function parseEthernet(reader: PacketReader, context: ParseContext): Pars
     nextProtocol,
     docKey: vlanTags.length >= 2
       ? 'cd_feature_eth_qinq'
-      : vlanTags.length === 1
+      : vlanTags.length === 1 || hasVlanTpid
         ? 'cd_feature_eth_vlan'
-        : 'cd_feature_eth_II',
+        : is8023
+          ? 'cd_feature_eth_format'
+          : 'cd_feature_eth_II',
     color: '#3b82f6',
   };
 }

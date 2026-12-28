@@ -78,15 +78,23 @@ function parseRawPacketHeader(record: PacketReader, base: number): { children: P
   const protocol = record.readUint32();
   const frameLength = record.readUint32();
   const stripped = record.readUint32();
-  const originalLength = record.readUint32();
-  const headerBytes = record.createSubReader(record.remaining).readRemaining();
+  // Field 4 is the captured header length (Huawei docs call it Original packet
+  // length): it bounds the captured header slice. Field 2 (Frame Length) is the
+  // full on-wire frame size used in summaries.
+  const capturedLength = record.readUint32();
+  const headerBytes = record.readBytes(Math.min(capturedLength, record.remaining));
   children.push(
     { name: 'Header Protocol', value: protocol, displayValue: HEADER_PROTOCOLS[protocol] ?? `${protocol}`, offset: base, length: 4 },
     { name: 'Frame Length', value: frameLength, displayValue: `${frameLength} bytes`, offset: base + 4, length: 4 },
     { name: 'Stripped Bytes', value: stripped, displayValue: `${stripped} bytes`, offset: base + 8, length: 4 },
-    { name: 'Original Packet Length', value: originalLength, displayValue: `${originalLength} bytes`, offset: base + 12, length: 4 },
+    { name: 'Captured Header Length', value: capturedLength, displayValue: `${capturedLength} bytes`, offset: base + 12, length: 4, description: 'Huawei doc field 4 (Original packet length): number of captured header bytes' },
     { name: 'Header Bytes', value: bytesToHex(headerBytes), displayValue: `${headerBytes.length} bytes captured`, offset: base + 16, length: headerBytes.length },
   );
+  if (record.remaining > 0) {
+    const off = record.absoluteOffset;
+    const pad = record.readRemaining();
+    children.push({ name: 'Record Trailing Bytes', value: bytesToHex(pad), displayValue: `${pad.length} bytes`, offset: off, length: pad.length });
+  }
   let summary: string | null = null;
   if (protocol === 1 && headerBytes.length >= 14) {
     const dstMac = bytesToMac(headerBytes.subarray(0, 6));
@@ -97,7 +105,7 @@ function parseRawPacketHeader(record: PacketReader, base: number): { children: P
       { name: 'Inner Source MAC', value: srcMac, displayValue: srcMac, offset: base + 22, length: 6 },
       { name: 'Inner EtherType', value: etherType, displayValue: toHex(etherType, 4), offset: base + 28, length: 2 },
     );
-    summary = `Ethernet frame ${srcMac} -> ${dstMac}, EtherType ${toHex(etherType, 4)}, ${originalLength} bytes`;
+    summary = `Ethernet frame ${srcMac} -> ${dstMac}, EtherType ${toHex(etherType, 4)}, ${frameLength} bytes`;
   } else if (protocol === 11 && headerBytes.length >= 20) {
     const ihl = ((headerBytes[0] ?? 0) & 0x0f) * 4;
     const ttl = headerBytes[8] ?? 0;
@@ -111,7 +119,7 @@ function parseRawPacketHeader(record: PacketReader, base: number): { children: P
       { name: 'Inner Source IP', value: src, displayValue: src, offset: base + 28, length: 4 },
       { name: 'Inner Destination IP', value: dst, displayValue: dst, offset: base + 32, length: 4 },
     );
-    summary = `IPv4 packet ${src} -> ${dst}, protocol ${proto}, ${originalLength} bytes`;
+    summary = `IPv4 packet ${src} -> ${dst}, protocol ${proto}, ${frameLength} bytes`;
   } else if (protocol === 12 && headerBytes.length >= 40) {
     const src = bytesToIPv6(headerBytes.subarray(8, 24));
     const dst = bytesToIPv6(headerBytes.subarray(24, 40));
@@ -119,7 +127,7 @@ function parseRawPacketHeader(record: PacketReader, base: number): { children: P
       { name: 'Inner Source IPv6', value: src, displayValue: src, offset: base + 24, length: 16 },
       { name: 'Inner Destination IPv6', value: dst, displayValue: dst, offset: base + 40, length: 16 },
     );
-    summary = `IPv6 packet ${src} -> ${dst}, ${originalLength} bytes`;
+    summary = `IPv6 packet ${src} -> ${dst}, ${frameLength} bytes`;
   }
   return { children, summary };
 }
@@ -132,9 +140,104 @@ function parseFlowRecord(enterprise: number, format: number, record: PacketReade
     const raw = parseRawPacketHeader(record, base);
     children.push(...raw.children);
     summary = raw.summary;
-  } else if (enterprise === 0 && (format === 2 || format === 3 || format === 4)) {
-    const data = record.createSubReader(record.remaining).readRemaining();
-    children.push({ name: FLOW_FORMATS[format] ?? `Format ${format}`, value: bytesToHex(data), displayValue: `${data.length} bytes`, offset: base, length: data.length });
+  } else if (enterprise === 0 && format === 2) {
+    // Ethernet Frame Data (sFlow format 2, 24-byte body: MAC fields are XDR-padded to 8 bytes).
+    const bodyLen = record.remaining;
+    if (bodyLen >= 20) {
+      const padded = bodyLen >= 24;
+      const lengthOff = record.absoluteOffset;
+      const macPacketLength = record.readUint32();
+      const srcOff = record.absoluteOffset;
+      const srcMac = record.readMac();
+      if (padded) record.readBytes(2);
+      const dstOff = record.absoluteOffset;
+      const dstMac = record.readMac();
+      if (padded) record.readBytes(2);
+      const typeOff = record.absoluteOffset;
+      const etherType = record.readUint32();
+      children.push(
+        { name: 'Length of MAC Packet', value: macPacketLength, displayValue: `${macPacketLength} bytes`, offset: lengthOff, length: 4 },
+        { name: 'Source MAC Address', value: srcMac, displayValue: srcMac, offset: srcOff, length: 6 },
+        { name: 'Destination MAC Address', value: dstMac, displayValue: dstMac, offset: dstOff, length: 6 },
+        { name: 'Ethernet Packet Type', value: etherType, displayValue: `${etherType} (${toHex(etherType & 0xffff, 4)})`, offset: typeOff, length: 4 },
+      );
+      summary = `Ethernet frame ${srcMac} -> ${dstMac}, EtherType ${toHex(etherType & 0xffff, 4)}, ${macPacketLength} bytes`;
+    } else if (bodyLen > 0) {
+      const data = record.readRemaining();
+      children.push({ name: 'Ethernet Frame Data (truncated)', value: bytesToHex(data), displayValue: `${data.length} bytes`, offset: base, length: data.length });
+    }
+  } else if (enterprise === 0 && format === 3) {
+    // IPv4 Data (sFlow format 3, 32-byte body).
+    const bodyLen = record.remaining;
+    if (bodyLen >= 32) {
+      const lengthOff = record.absoluteOffset;
+      const ipLength = record.readUint32();
+      const protoOff = record.absoluteOffset;
+      const ipProto = record.readUint32();
+      const srcOff = record.absoluteOffset;
+      const src = record.readIPv4();
+      const dstOff = record.absoluteOffset;
+      const dst = record.readIPv4();
+      const srcPortOff = record.absoluteOffset;
+      const srcPort = record.readUint32();
+      const dstPortOff = record.absoluteOffset;
+      const dstPort = record.readUint32();
+      const flagsOff = record.absoluteOffset;
+      const tcpFlags = record.readUint32();
+      const tosOff = record.absoluteOffset;
+      const tos = record.readUint32();
+      const protoText = ipProto === 6 ? 'TCP' : ipProto === 17 ? 'UDP' : ipProto === 1 ? 'ICMP' : `${ipProto}`;
+      children.push(
+        { name: 'Length of IP Packet', value: ipLength, displayValue: `${ipLength} bytes`, offset: lengthOff, length: 4 },
+        { name: 'IP Protocol', value: ipProto, displayValue: `${protoText} (${ipProto})`, offset: protoOff, length: 4 },
+        { name: 'Source IP Address', value: src, displayValue: src, offset: srcOff, length: 4 },
+        { name: 'Destination IP Address', value: dst, displayValue: dst, offset: dstOff, length: 4 },
+        { name: 'Source Port', value: srcPort, displayValue: `${srcPort}`, offset: srcPortOff, length: 4 },
+        { name: 'Destination Port', value: dstPort, displayValue: `${dstPort}`, offset: dstPortOff, length: 4 },
+        { name: 'TCP Flags', value: tcpFlags, displayValue: toHex(tcpFlags, 8), offset: flagsOff, length: 4 },
+        { name: 'Type of Service', value: tos, displayValue: toHex(tos, 8), offset: tosOff, length: 4 },
+      );
+      summary = `IPv4 ${src}:${srcPort} -> ${dst}:${dstPort}, protocol ${protoText}, ${ipLength} bytes`;
+    } else if (bodyLen > 0) {
+      const data = record.readRemaining();
+      children.push({ name: 'IPv4 Data (truncated)', value: bytesToHex(data), displayValue: `${data.length} bytes`, offset: base, length: data.length });
+    }
+  } else if (enterprise === 0 && format === 4) {
+    // IPv6 Data (sFlow format 4, 56-byte body).
+    const bodyLen = record.remaining;
+    if (bodyLen >= 56) {
+      const lengthOff = record.absoluteOffset;
+      const ipLength = record.readUint32();
+      const nextOff = record.absoluteOffset;
+      const nextHeader = record.readUint32();
+      const srcOff = record.absoluteOffset;
+      const src = record.readIPv6();
+      const dstOff = record.absoluteOffset;
+      const dst = record.readIPv6();
+      const srcPortOff = record.absoluteOffset;
+      const srcPort = record.readUint32();
+      const dstPortOff = record.absoluteOffset;
+      const dstPort = record.readUint32();
+      const flagsOff = record.absoluteOffset;
+      const tcpFlags = record.readUint32();
+      const prioOff = record.absoluteOffset;
+      const priority = record.readUint32();
+      const nextText = nextHeader === 6 ? 'TCP' : nextHeader === 17 ? 'UDP' : nextHeader === 58 ? 'ICMPv6' : `${nextHeader}`;
+      children.push(
+        { name: 'Length of IP Packet', value: ipLength, displayValue: `${ipLength} bytes`, offset: lengthOff, length: 4 },
+        { name: 'Next Header', value: nextHeader, displayValue: `${nextText} (${nextHeader})`, offset: nextOff, length: 4 },
+        { name: 'Source IPv6 Address', value: src, displayValue: src, offset: srcOff, length: 16 },
+        { name: 'Destination IPv6 Address', value: dst, displayValue: dst, offset: dstOff, length: 16 },
+        { name: 'Source Port', value: srcPort, displayValue: `${srcPort}`, offset: srcPortOff, length: 4 },
+        { name: 'Destination Port', value: dstPort, displayValue: `${dstPort}`, offset: dstPortOff, length: 4 },
+        { name: 'TCP Flags', value: tcpFlags, displayValue: toHex(tcpFlags, 8), offset: flagsOff, length: 4 },
+        { name: 'Priority', value: priority, displayValue: toHex(priority, 8), offset: prioOff, length: 4 },
+      );
+      summary = `IPv6 [${src}]:${srcPort} -> [${dst}]:${dstPort}, next header ${nextText}, ${ipLength} bytes`;
+    } else if (bodyLen > 0) {
+      const data = record.readRemaining();
+      children.push({ name: 'IPv6 Data (truncated)', value: bytesToHex(data), displayValue: `${data.length} bytes`, offset: base, length: data.length });
+    }
   } else if (enterprise === 0 && format === 1001 && record.remaining >= 16) { // Extended Switch
     const srcVlan = record.readUint32();
     const srcPrio = record.readUint32();
@@ -171,23 +274,26 @@ function parseFlowRecord(enterprise: number, format: number, record: PacketReade
       );
     }
     if (record.remaining >= 4) {
+      const pathOff = record.absoluteOffset;
       const pathLen = record.readUint32();
       const asPath: number[] = [];
       for (let i = 0; i < pathLen && record.remaining >= 4; i++) asPath.push(record.readUint32());
-      children.push({ name: 'AS Path', value: asPath.length, displayValue: asPath.map((x) => `AS ${x}`).join(' '), offset: base, length: 4 + asPath.length * 4 });
+      children.push({ name: 'AS Path', value: asPath.length, displayValue: asPath.map((x) => `AS ${x}`).join(' '), offset: pathOff, length: 4 + asPath.length * 4 });
     }
     if (record.remaining >= 4) {
+      const commOff = record.absoluteOffset;
       const comLen = record.readUint32();
       const communities: string[] = [];
       for (let i = 0; i < comLen && record.remaining >= 4; i++) {
         const c = record.readUint32();
         communities.push(`${c >> 16}:${c & 0xffff}`);
       }
-      children.push({ name: 'Communities', value: communities.length, displayValue: communities.join(' '), offset: base, length: 4 + communities.length * 4 });
+      children.push({ name: 'Communities', value: communities.length, displayValue: communities.join(' '), offset: commOff, length: 4 + communities.length * 4 });
     }
     if (record.remaining >= 4) {
+      const localPrefOff = record.absoluteOffset;
       const localPref = record.readUint32();
-      children.push({ name: 'Local Preference', value: localPref, displayValue: `${localPref}`, offset: base, length: 4 });
+      children.push({ name: 'Local Preference', value: localPref, displayValue: `${localPref}`, offset: localPrefOff, length: 4 });
     }
   } else if (enterprise === 0 && format === 1006) { // Extended MPLS
     if (record.remaining >= 4) {
@@ -196,13 +302,14 @@ function parseFlowRecord(enterprise: number, format: number, record: PacketReade
     }
     for (const label of ['In', 'Out'] as const) {
       if (record.remaining >= 4) {
+        const stackOff = record.absoluteOffset;
         const stackLen = record.readUint32();
         const labels: string[] = [];
         for (let i = 0; i < stackLen && record.remaining >= 4; i++) {
           const word = record.readUint32();
           labels.push(`${word >>> 12}`);
         }
-        children.push({ name: `${label} MPLS Label Stack`, value: labels.length, displayValue: labels.join(', ') || '(empty)', offset: base, length: 4 + labels.length * 4 });
+        children.push({ name: `${label} MPLS Label Stack`, value: labels.length, displayValue: labels.join(', ') || '(empty)', offset: stackOff, length: 4 + labels.length * 4 });
       }
     }
   } else if (record.remaining > 0) {
@@ -297,6 +404,7 @@ export function parseSFlow(reader: PacketReader, context: ParseContext): ParsedL
   const version = reader.readUint32();
   if (version !== 5) return null;
   const addrType = reader.readUint32();
+  if (addrType === 2 && reader.remaining < 32) return null;
   const agentIpOffset = reader.absoluteOffset;
   let agentIp: string;
   if (addrType === 2 && reader.remaining >= 16) {
@@ -310,6 +418,7 @@ export function parseSFlow(reader: PacketReader, context: ParseContext): ParsedL
   const seqNum = reader.fieldUint32('Sequence Number', { displayValue: (v) => `${v}` });
   const sysUptime = reader.fieldUint32('System Uptime', { displayValue: (v) => `${v} ms (${(v / 1000).toFixed(2)} s)` });
   const samplesCount = reader.fieldUint32('Samples Count', { displayValue: (v) => `${v} sample(s)` });
+  const samplesStart = reader.absoluteOffset;
 
   const sampleChildren: ParsedField[] = [];
   const sampleSummaries: string[] = [];
@@ -397,13 +506,14 @@ export function parseSFlow(reader: PacketReader, context: ParseContext): ParsedL
         // the DECLARED length and only skip when the remaining bytes allow it.
         const consumed = record.length;
         const pad = (4 - (rLen % 4)) % 4;
-        if (sample.remaining >= pad) sample.skip(pad);
+        const hasPad = sample.remaining >= pad;
+        if (hasPad) sample.skip(pad);
         itemChildren.push({
           name: `${isFlow ? 'Flow' : 'Counter'} Record: ${(isFlow ? FLOW_FORMATS : COUNTER_FORMATS)[rFormat] ?? `Format ${rFormat}`}`,
           value: rLen,
           displayValue: `${(isFlow ? FLOW_FORMATS : COUNTER_FORMATS)[rFormat] ?? `Format ${rFormat}`} (${rEnterprise === 0 ? 'standard' : `enterprise ${rEnterprise}`}, ${rLen} bytes)`,
           offset: rStart,
-          length: 8 + consumed + (sample.remaining >= pad ? pad : 0),
+          length: 8 + consumed + (hasPad ? pad : 0),
           children: bodyChildren.length > 0 ? bodyChildren : undefined,
         });
       }
@@ -422,7 +532,7 @@ export function parseSFlow(reader: PacketReader, context: ParseContext): ParsedL
     });
   }
   if (reader.remaining > 0) reader.skip(reader.remaining);
-  reader.customField('sFlow Samples', sampleChildren.length, `${sampleChildren.length} sample(s): ${sampleSummaries.join(', ')}`, startOffset + 28, reader.absoluteOffset - startOffset - 28, {
+  reader.customField('sFlow Samples', sampleChildren.length, `${sampleChildren.length} sample(s): ${sampleSummaries.join(', ')}`, samplesStart, reader.absoluteOffset - samplesStart, {
     description: '采样数据报文里的 sample 列表',
     children: sampleChildren.length > 0 ? sampleChildren : undefined,
   });

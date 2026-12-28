@@ -88,7 +88,8 @@ function readU32(bytes: Uint8Array, pos: number): number {
 /** 读取 AVP 流 (含分组 AVP 递归), 返回字段列表 */
 function parseAvpStream(reader: PacketReader, endOffset: number, depth: number): ParsedField[] {
   const out: ParsedField[] = [];
-  while (reader.absoluteOffset < endOffset && reader.remaining >= 8) {
+  const streamEnd = Math.min(endOffset, reader.baseOffset + reader.length);
+  while (reader.absoluteOffset < streamEnd && streamEnd - reader.absoluteOffset >= 8 && reader.remaining >= 8) {
     const avpStart = reader.absoluteOffset;
     const avpCode = reader.readUint32();
     const avpFlags = reader.readUint8();
@@ -102,7 +103,7 @@ function parseAvpStream(reader: PacketReader, endOffset: number, depth: number):
     let vendorId = 0;
 
     if (isVendor) {
-      if (reader.remaining < 4) break;
+      if (reader.remaining < 4 || streamEnd - reader.absoluteOffset < 4) break;
       vendorId = reader.readUint32();
       headerSize = 12;
     }
@@ -113,14 +114,17 @@ function parseAvpStream(reader: PacketReader, endOffset: number, depth: number):
     }
 
     const dataLen = avpLen - headerSize;
-    const actualDataLen = Math.min(dataLen, reader.remaining);
+    const dataAvail = Math.max(0, Math.min(streamEnd - reader.absoluteOffset, reader.remaining));
+    const actualDataLen = Math.min(dataLen, dataAvail);
     const valOffset = reader.absoluteOffset;
     const valBytes = reader.readBytes(actualDataLen);
 
     // Skip padding (pad to multiple of 4 bytes)
     const padding = (4 - (avpLen % 4)) % 4;
-    if (padding > 0 && reader.remaining >= padding) {
-      reader.skip(padding);
+    if (padding > 0) {
+      const padAvail = Math.max(0, Math.min(streamEnd - reader.absoluteOffset, reader.remaining));
+      const padToSkip = Math.min(padding, padAvail);
+      if (padToSkip > 0) reader.skip(padToSkip);
     }
 
     const avpName = DIAMETER_AVPS[avpCode] || `AVP (${avpCode})`;

@@ -15,25 +15,147 @@ export const IP_PROTOCOLS: Record<number, string> = {
   7: 'CBT (Core-Based Trees)',
   8: 'EGP (Exterior Gateway Protocol)',
   9: 'IGP (Interior Gateway Protocol)',
+  10: 'BBN-RCC-MON (BBN RCC Monitoring)',
+  11: 'NVP-II (Network Voice Protocol)',
+  12: 'PUP (PARC Universal Packet)',
+  13: 'ARGUS (ARGUS)',
+  14: 'EMCON (EMCON)',
+  15: 'XNET (Cross Net Debugger)',
+  16: 'CHAOS (Chaos)',
   17: 'UDP (User Datagram Protocol)',
+  18: 'MUX (Multiplexing)',
+  19: 'DCN-MEAS (DCN Measurement Subsystems)',
+  20: 'HMP (Host Monitoring Protocol)',
+  21: 'PRM (Packet Radio Measurement)',
+  22: 'XNS-IDP (XEROX NS IDP)',
+  23: 'TRUNK-1 (Trunk-1)',
+  24: 'TRUNK-2 (Trunk-2)',
+  25: 'LEAF-1 (Leaf-1)',
+  26: 'LEAF-2 (Leaf-2)',
+  27: 'RDP (Reliable Data Protocol)',
+  28: 'IRTP (Internet Reliable Transaction Protocol)',
+  29: 'ISO-TP4 (ISO Transport Protocol Class 4)',
+  30: 'NETBLT (Bulk Data Transfer Protocol)',
+  31: 'MFE-NSP (MFE Network Services Protocol)',
+  32: 'MERIT-INP (MERIT Internodal Protocol)',
+  33: 'DCCP (Datagram Congestion Control Protocol)',
+  34: '3PC (Third Party Connect Protocol)',
+  35: 'IDPR (Inter-Domain Policy Routing Protocol)',
+  36: 'XTP (XTP)',
+  37: 'DDP (Datagram Delivery Protocol)',
+  38: 'IDPR-CMTP (IDPR Control Message Transport Protocol)',
+  39: 'TP++ (TP++ Transport Protocol)',
+  40: 'IL (IL Transport Protocol)',
   41: 'IPv6 (IPv6 Encapsulation / 6to4)',
+  42: 'SDRP (Source Demand Routing Protocol)',
   43: 'IPv6-Route (Routing Header for IPv6)',
   44: 'IPv6-Frag (Fragment Header for IPv6)',
+  45: 'IDRP (Inter-Domain Routing Protocol)',
   46: 'RSVP (Resource Reservation Protocol)',
   47: 'GRE (Generic Routing Encapsulation)',
+  48: 'DSR (Dynamic Source Routing Protocol)',
+  49: 'BNA (Border Gateway Protocol)',
   50: 'ESP (Encapsulating Security Payload)',
   51: 'AH (Authentication Header)',
+  52: 'I-NLSP (Integrated Net Layer Security Protocol)',
+  53: 'SWIPE (IP with Encryption)',
+  54: 'NARP (NBMA Address Resolution Protocol)',
+  55: 'MOBILE (Min-IPv4 / IP Mobility)',
+  56: 'TLSP (Transport Layer Security Protocol)',
+  57: 'SKIP (Simple Key-Management for Internet Protocols)',
   58: 'ICMPv6 (ICMP for IPv6)',
   59: 'IPv6-NoNxt (No Next Header for IPv6)',
   60: 'IPv6-Opts (Destination Options for IPv6)',
+  61: 'any host internal protocol',
+  62: 'CFTP (CFTP)',
+  63: 'any local network',
+  64: 'SAT-EXPAK (SATNET and Backroom EXPAK)',
+  65: 'KRYPTOLAN (Kryptolan)',
+  66: 'RVD (MIT Remote Virtual Disk Protocol)',
+  67: 'IPPC (Internet Pluribus Packet Core)',
+  68: 'any distributed file system',
+  69: 'SAT-MON (SATNET Monitoring)',
+  70: 'VISA (VISA Protocol)',
+  71: 'IPCV (Internet Packet Core Utility)',
+  72: 'CPNX (Computer Protocol Network Executive)',
+  73: 'CPHB (Computer Protocol Heart Beat)',
+  74: 'WSN (Wang Span Network)',
+  75: 'PVP (Packet Video Protocol)',
+  76: 'BR-SAT-MON (Backroom SATNET Monitoring)',
+  77: 'SUN-ND (SUN ND PROTOCOL-Temporary)',
+  78: 'WB-MON (WIDEBAND Monitoring)',
+  79: 'WB-EXPAK (WIDEBAND EXPAK)',
+  80: 'ISO-IP (ISO Internet Protocol)',
+  81: 'VMTP (VMTP)',
+  82: 'SECURE-VMTP (SECURE-VMTP)',
+  83: 'VINES (VINES)',
+  84: 'TTP (Transaction Transport Protocol)',
+  85: 'NSFNET-IGP (NSFNET-IGP)',
+  86: 'DGP (Dissimilar Gateway Protocol)',
+  87: 'TCF (TCF)',
+  97: 'ETHERIP (Ethernet-within-IP Encapsulation)',
   88: 'EIGRP (Enhanced Interior Gateway Routing Protocol)',
   89: 'OSPF (Open Shortest Path First)',
+  90: 'Sprite-RPC (Sprite RPC Protocol)',
+  91: 'LARP (Locus Address Resolution Protocol)',
+  92: 'MTP (Multicast Transport Protocol)',
+  93: 'AX.25 (AX.25 Frames)',
+  94: 'IPIP (IP-within-IP Encapsulation Protocol)',
+  95: 'MICP (Mobile Internetworking Control Protocol)',
+  96: 'SCC-SP (Semaphore Communications Sec. Protocol)',
+  98: 'ENCAP (ENCAP)',
+  99: 'any private encryption scheme',
+  100: 'GMTP (GMTP)',
+  101: 'IFMP (Ipsilon Flow Management Protocol)',
+  102: 'PNNI (PNNI over IP)',
   103: 'PIM (Protocol Independent Multicast)',
+  104: 'ARIS (ARIS)',
+  105: 'SCPS (SCPS)',
+  106: 'QNX (QNX)',
+  107: 'A/N (Active Networks)',
+  108: 'IPComp (IP Payload Compression Protocol)',
+  109: 'SNP (Sitara Networks Protocol)',
+  110: 'Compaq-Peer (Compaq Peer Protocol)',
+  111: 'IPX-in-IP (IPX in IP)',
   112: 'VRRP (Virtual Router Redundancy Protocol)',
+  113: 'PGM (PGM Reliable Transport Protocol)',
+  114: 'any 0-hop protocol',
   115: 'L2TP (Layer Two Tunneling Protocol)',
+  116: 'DDX (D-II Data Exchange)',
+  117: 'IATP (Interactive Agent Transfer Protocol)',
+  118: 'STP (Schedule Transfer Protocol)',
+  119: 'SRP (SpectraLink Radio Protocol)',
+  120: 'UTI (UTI)',
+  121: 'SMP (Simple Message Protocol)',
+  122: 'SM (Simple Multicast Protocol)',
+  123: 'PTP (Performance Transparency Protocol)',
+  124: 'ISIS over IPv4',
+  125: 'FIRE (FIRE)',
+  126: 'CRTP (Combat Radio Transport Protocol)',
+  127: 'CRUDP (Combat Radio User Datagram)',
+  128: 'SSCOPMCE (SSCOPMCE)',
+  129: 'IPLT (IPLT)',
+  130: 'SPS (Secure Packet Shield)',
+  131: 'PIPE (Private IP Encapsulation within IP)',
   132: 'SCTP (Stream Control Transmission Protocol)',
+  133: 'FC (Fibre Channel)',
+  134: 'RSVP-E2E-IGNORE (RSVP-E2E-IGNORE)',
   135: 'Mobility (IPv6 Mobility)',
+  136: 'UDPLite (User Datagram Protocol Lite)',
   137: 'MPLS-in-IP (MPLS in IP Encapsulation)',
+  138: 'manet (MANET Protocols)',
+  139: 'HIP (Host Identity Protocol)',
+  140: 'Shim6 (Shim6 Protocol)',
+  141: 'WESP (Wrapped Encapsulating Security Payload)',
+  142: 'ROHC (Robust Header Compression)',
+  143: 'Ethernet (SRv6 / BIERv6)',
+  144: 'AGGFRAG (Aggregation and Fragmentation for ESP)',
+  145: 'NSH (Network Service Header)',
+  146: 'Homa (Homa)',
+  147: 'BIT-EMU (BIT-EMU)',
+  253: 'Use for experimentation and testing',
+  254: 'Use for experimentation and testing',
+  255: 'Reserved',
 };
 
 export const DSCP_NAMES: Record<number, string> = {
@@ -483,6 +605,68 @@ export function parseIPv4(reader: PacketReader, context: ParseContext): ParsedLa
               }
             }
           }
+        } else if (optType === 130) {
+          // Security option (RFC 1108 / Huawei IPv4 option table): SSS (2B),
+          // CCC (2B), HHH (2B), TCC (3B); total option length is 11 bytes.
+          optName = 'Security';
+          optDesc = '安全和处理限制选项 (RFC 1108)';
+          if (optData.length >= 9) {
+            const sss = ((optData[0] ?? 0) << 8) | (optData[1] ?? 0);
+            const ccc = ((optData[2] ?? 0) << 8) | (optData[3] ?? 0);
+            const hhh = ((optData[4] ?? 0) << 8) | (optData[5] ?? 0);
+            const tcc = ((optData[6] ?? 0) << 16) | ((optData[7] ?? 0) << 8) | (optData[8] ?? 0);
+            customDetail = `: SSS=${toHex(sss, 4)}, CCC=${toHex(ccc, 4)}, HHH=${toHex(hhh, 4)}, TCC=${toHex(tcc, 6)}`;
+            optDetailChildren.push(
+              {
+                name: 'Security (SSS)',
+                value: sss,
+                displayValue: `${toHex(sss, 4)}`,
+                description: '安全域 (Security)',
+                offset: optStart + 2,
+                length: 2,
+              },
+              {
+                name: 'Compartments (CCC)',
+                value: ccc,
+                displayValue: `${toHex(ccc, 4)}`,
+                description: '分隔域 (Compartments), 未分隔时为 0',
+                offset: optStart + 4,
+                length: 2,
+              },
+              {
+                name: 'Handling Restrictions (HHH)',
+                value: hhh,
+                displayValue: `${toHex(hhh, 4)}`,
+                description: '操作限制域 (Handling Restrictions)',
+                offset: optStart + 6,
+                length: 2,
+              },
+              {
+                name: 'Transmission Control Code (TCC)',
+                value: tcc,
+                displayValue: `${toHex(tcc, 6)}`,
+                description: '传输控制码 (Transmission Control Code)',
+                offset: optStart + 8,
+                length: 3,
+              },
+            );
+          }
+        } else if (optType === 136) {
+          // Stream ID option: fixed 2-byte Stream ID after Type + Length.
+          optName = 'Stream ID Option';
+          optDesc = '流标识选项 (RFC 791)';
+          if (optData.length >= 2) {
+            const streamId = ((optData[0] ?? 0) << 8) | (optData[1] ?? 0);
+            customDetail = `: Stream ID ${streamId} (${toHex(streamId, 4)})`;
+            optDetailChildren.push({
+              name: 'Stream ID',
+              value: streamId,
+              displayValue: `${streamId} (${toHex(streamId, 4)})`,
+              description: 'SATNET 流标识符',
+              offset: optStart + 2,
+              length: 2,
+            });
+          }
         }
 
         const totalOptLen = 2 + dataLen;
@@ -525,10 +709,31 @@ export function parseIPv4(reader: PacketReader, context: ParseContext): ParsedLa
   context.metadata.ipSrc = srcIp;
   context.metadata.ipDst = dstIp;
 
-  // 计算载荷: 严格按 Total Length 截取, 不越过捕获剩余字节
-  const payloadLen = lengthError
-    ? 0
-    : Math.max(0, Math.min(totalLength - headerLength, reader.remaining));
+  // 计算载荷: 严格按 Total Length 截取, 不越过捕获剩余字节;
+  // 声明长度大于实际剩余字节时标记截断并给出 warning。
+  const declaredPayloadLen = lengthError ? 0 : totalLength - headerLength;
+  const availableForPayload = reader.remaining;
+  const payloadTruncated = declaredPayloadLen > availableForPayload;
+  const payloadLen = Math.max(0, Math.min(declaredPayloadLen, availableForPayload));
+  const warnings: string[] = [];
+  if (payloadTruncated) {
+    const missing = declaredPayloadLen - availableForPayload;
+    warnings.push(
+      `IPv4 Total Length ${totalLength} declares ${declaredPayloadLen} payload byte(s), but only ${availableForPayload} byte(s) remain (${missing} byte(s) truncated)`,
+    );
+    reader.customField(
+      'Truncation Warning',
+      totalLength,
+      `Total Length ${totalLength} exceeds the captured packet by ${missing} byte(s) (truncated)`,
+      totalLengthOffset,
+      2,
+      {
+        description: 'IP 总长度声明的载荷超过实际捕获字节数, 报文被截断',
+        tags: ['Warning'],
+        isError: true,
+      },
+    );
+  }
   const payloadOffset = reader.absoluteOffset;
   const payload = reader.readBytes(payloadLen);
 
@@ -577,6 +782,8 @@ export function parseIPv4(reader: PacketReader, context: ParseContext): ParsedLa
     nextProtocol,
     color: '#0284c7',
     docKey: 'cd_feature_ip_message_format',
+    truncated: payloadTruncated || reader.truncated ? true : undefined,
+    warnings: warnings.length > 0 ? warnings : undefined,
   };
 }
 

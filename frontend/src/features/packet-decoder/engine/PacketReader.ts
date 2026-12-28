@@ -598,6 +598,9 @@ export class PacketReader {
    * min(max(0, length), remaining) bytes and returns the child reader.
    */
   createSubReader(length?: number): PacketReader {
+    if (length !== undefined && length > this.remaining) {
+      this._truncated = true;
+    }
     const len = length === undefined ? this.remaining : Math.min(Math.max(0, length), this.remaining);
     const start = this._cursor;
     const sub = this.buffer.subarray(start, start + len);
@@ -611,7 +614,10 @@ export class PacketReader {
    * successful multi-candidate probe.
    */
   adopt(child: PacketReader): void {
-    this._cursor = Math.max(0, Math.min(child._cursor, child.buffer.length));
+    this._cursor = Math.max(
+      0,
+      Math.min(child.baseOffset - this.baseOffset + child._cursor, this.buffer.length),
+    );
     if (child._truncated) this._truncated = true;
     for (const field of child._fields) this._fields.push(field);
   }

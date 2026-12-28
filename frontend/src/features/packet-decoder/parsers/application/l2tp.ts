@@ -72,14 +72,43 @@ const L2TP_BEARER_TYPES: Record<number, string> = { 1: 'Digital', 2: 'Analog', 3
 const L2TP_AUTH_TYPES: Record<number, string> = { 0: 'Reserved', 1: 'Text', 2: 'PPP CHAP', 3: 'PPP PAP', 4: 'PPP MSCHAP', 5: 'MSCHAPv2', 6: 'EAP' };
 
 /** L2TPv2 control: decode one AVP (RFC 2661 Section 5). */
-function parseV2Avp(avp: PacketReader, mandatory: boolean, hidden: boolean, vendor: number, type: number, avpStart: number): ParsedField {
+function parseV2Avp(avp: PacketReader, mandatory: boolean, hidden: boolean, vendor: number, type: number, avpStart: number, rawFlags: number): ParsedField {
   const name = L2TP_AVP_NAMES[type] ?? `AVP ${type}`;
-  const children: ParsedField[] = [];
+  const children: ParsedField[] = [
+    { name: 'Mandatory (M)', value: mandatory ? 1 : 0, displayValue: `${mandatory ? 1 : 0}`, offset: avpStart, length: 2, bitOffset: 0, bitLength: 1 },
+    { name: 'Hidden (H)', value: hidden ? 1 : 0, displayValue: `${hidden ? 1 : 0}`, offset: avpStart, length: 2, bitOffset: 1, bitLength: 1 },
+    { name: 'Reserved', value: (rawFlags >>> 10) & 0x0f, displayValue: toHex((rawFlags >>> 10) & 0x0f, 1), offset: avpStart, length: 2, bitOffset: 2, bitLength: 4 },
+    { name: 'Length', value: rawFlags & 0x03ff, displayValue: `${rawFlags & 0x03ff} bytes`, offset: avpStart, length: 2, bitOffset: 6, bitLength: 10 },
+    { name: 'Vendor ID', value: vendor, displayValue: `${vendor}`, offset: avpStart + 2, length: 2 },
+    { name: 'Attribute Type', value: type, displayValue: `${type}`, offset: avpStart + 4, length: 2 },
+  ];
   // Capture the value cursor BEFORE each read so every child field's
   // offset/length always describes the bytes actually consumed, even when
   // the AVP body is truncated by the enclosing packet.
   const at = (): number => avp.absoluteOffset;
   const actual = (off: number): number => avp.absoluteOffset - off;
+  if (hidden) {
+    // RFC 2661: an H-bit AVP carries an encrypted value whose plaintext
+    // layout is unknown to the receiver. Show it as hex and skip the
+    // normal plaintext type decoding entirely.
+    const off = at();
+    const encrypted = avp.readRemaining();
+    const encryptedHex = bytesToHex(encrypted);
+    if (encrypted.length > 0) {
+      children.push({ name: 'Hidden AVP Data (Encrypted)', value: encryptedHex, displayValue: encryptedHex, offset: off, length: encrypted.length });
+    }
+    return {
+      name: `AVP: ${name}`,
+      value: type,
+      displayValue: `${name} (Type ${type}${vendor !== 0 ? `, Vendor ${vendor}` : ''}, Hidden, Length ${avp.length + 6}): ${encrypted.length > 0 ? encryptedHex : '(empty)'}`,
+      description: 'Hidden AVP: value is encrypted, plaintext layout decoding skipped',
+      offset: avpStart,
+      length: avp.length + 6,
+      tags: mandatory ? ['Mandatory', 'Hidden'] : ['Hidden'],
+      isError: true,
+      children: children.length > 0 ? children : undefined,
+    };
+  }
   if (type === 0 && avp.remaining >= 2) {
     const off = at();
     const mt = avp.readUint16();
@@ -110,7 +139,37 @@ function parseV2Avp(avp: PacketReader, mandatory: boolean, hidden: boolean, vend
   } else if ((type === 3 || type === 4) && avp.remaining >= 4) {
     const off = at();
     const caps = avp.readUint32();
-    children.push({ name: 'Capabilities', value: caps, displayValue: toHex(caps, 8), offset: off, length: actual(off) });
+    if (type === 3) {
+      // Framing Capabilities (RFC 2661): bit 0 = S (Synchronous), bit 1 = A (Asynchronous).
+      const syncCap = (caps & 0x00000001) !== 0;
+      const asyncCap = (caps & 0x00000002) !== 0;
+      children.push({
+        name: 'Framing Capabilities',
+        value: caps,
+        displayValue: `${toHex(caps, 8)} (Synchronous: ${syncCap ? 1 : 0}, Asynchronous: ${asyncCap ? 1 : 0})`,
+        offset: off,
+        length: actual(off),
+        children: [
+          { name: 'Synchronous Framing Capable (S)', value: syncCap ? 1 : 0, displayValue: `${syncCap ? 1 : 0}`, offset: off + 3, length: 1, bitOffset: 7, bitLength: 1 },
+          { name: 'Asynchronous Framing Capable (A)', value: asyncCap ? 1 : 0, displayValue: `${asyncCap ? 1 : 0}`, offset: off + 3, length: 1, bitOffset: 6, bitLength: 1 },
+        ],
+      });
+    } else {
+      // Bearer Capabilities (RFC 2661): bit 0 = D (Digital), bit 1 = A (Analog).
+      const digitalCap = (caps & 0x00000001) !== 0;
+      const analogCap = (caps & 0x00000002) !== 0;
+      children.push({
+        name: 'Bearer Capabilities',
+        value: caps,
+        displayValue: `${toHex(caps, 8)} (Digital: ${digitalCap ? 1 : 0}, Analog: ${analogCap ? 1 : 0})`,
+        offset: off,
+        length: actual(off),
+        children: [
+          { name: 'Digital Bearer Capable (D)', value: digitalCap ? 1 : 0, displayValue: `${digitalCap ? 1 : 0}`, offset: off + 3, length: 1, bitOffset: 7, bitLength: 1 },
+          { name: 'Analog Bearer Capable (A)', value: analogCap ? 1 : 0, displayValue: `${analogCap ? 1 : 0}`, offset: off + 3, length: 1, bitOffset: 6, bitLength: 1 },
+        ],
+      });
+    }
   } else if (type === 5 && avp.remaining >= 8) {
     const off = at();
     const tie = avp.readBytes(8);
@@ -217,14 +276,13 @@ function parseV3ControlBody(reader: PacketReader, startOffset: number, flagsWord
     const avpLen = flags & 0x03ff;
     if (avpLen < 6) break;
     const body = avpArea.createSubReader(avpLen - 6);
-    avpFields.push(parseV2Avp(body, (flags & 0x8000) !== 0, (flags & 0x4000) !== 0, vendor, type, avpStart));
+    avpFields.push(parseV2Avp(body, (flags & 0x8000) !== 0, (flags & 0x4000) !== 0, vendor, type, avpStart, flags));
   }
   if (avpArea.remaining > 0) avpArea.skip(avpArea.remaining);
   reader.skip(reader.remaining);
   const firstAvp = avpFields[0];
-  const msgType = firstAvp !== undefined && firstAvp.name === 'AVP: Message Type'
-    ? (typeof firstAvp.children?.[0]?.value === 'number' ? firstAvp.children[0].value : 0)
-    : 0;
+  const msgTypeField = firstAvp?.children?.find((c) => c.name === 'Message Type');
+  const msgType = typeof msgTypeField?.value === 'number' ? msgTypeField.value : 0;
   const msgName = L2TP_CONTROL_MESSAGES[msgType] ?? 'Control Message';
   return {
     id: `layer_l2tpv3_${startOffset}`,
@@ -382,14 +440,13 @@ function parseL2TPv2(reader: PacketReader, context: ParseContext): ParsedLayer |
         break;
       }
       const body = avpArea.createSubReader(avpLen - 6);
-      avpFields.push(parseV2Avp(body, (flags & 0x8000) !== 0, (flags & 0x4000) !== 0, vendor, type, avpStart));
+      avpFields.push(parseV2Avp(body, (flags & 0x8000) !== 0, (flags & 0x4000) !== 0, vendor, type, avpStart, flags));
     }
     if (avpArea.remaining > 0) avpArea.skip(avpArea.remaining);
     reader.skip(reader.remaining);
     const firstAvp = avpFields[0];
-    const msgType = firstAvp !== undefined && firstAvp.name === 'AVP: Message Type'
-      ? (typeof firstAvp.children?.[0]?.value === 'number' ? firstAvp.children[0].value : 0)
-      : 0;
+    const msgTypeField = firstAvp?.children?.find((c) => c.name === 'Message Type');
+    const msgType = typeof msgTypeField?.value === 'number' ? msgTypeField.value : 0;
     const msgName = L2TP_CONTROL_MESSAGES[msgType] ?? 'Control Message';
     return {
       id: `layer_l2tp_${startOffset}`,
@@ -408,6 +465,10 @@ function parseL2TPv2(reader: PacketReader, context: ParseContext): ParsedLayer |
     };
   }
   // Data message: payload is a PPP frame (L2TPv2 carries PPP).
+  // Capture the header length BEFORE reading the remaining payload so
+  // headerLength never includes the PPP payload bytes.
+  const payloadOffset = reader.absoluteOffset;
+  const headerLength = payloadOffset - startOffset;
   const payload = reader.readRemaining();
   const next: NextRef = payload.length > 0 ? 'ppp' : null;
   void next; // referenced below as nextProtocol: next
@@ -416,12 +477,12 @@ function parseL2TPv2(reader: PacketReader, context: ParseContext): ParsedLayer |
     protocol: 'L2TP Data',
     layerCategory: 'Application',
     summary: `L2TPv2 Data, Tunnel ${tunnelId}, Session ${sessionId}, ${payload.length} bytes PPP payload`,
-    headerLength: reader.absoluteOffset - startOffset,
+    headerLength,
     offset: startOffset,
-    length: reader.absoluteOffset - startOffset,
+    length: headerLength + payload.length,
     fields: reader.fields,
     payload: payload.length > 0 ? payload : null,
-    payloadOffset: payload.length > 0 ? startOffset + (reader.absoluteOffset - startOffset) - payload.length : undefined,
+    payloadOffset: payload.length > 0 ? payloadOffset : undefined,
     nextProtocol: next,
     docKey: 'cd_feature_l2tp-message_format',
     color: '#ec4899',

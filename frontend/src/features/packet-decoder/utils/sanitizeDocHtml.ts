@@ -36,27 +36,73 @@ const DROP_TAGS: ReadonlySet<string> = new Set([
   'applet',
   'template',
   'noscript',
+  'plaintext',
+  'xmp',
+  'noembed',
+  'noframes',
+  'title',
 ]);
 
-/** Elements unwrapped: children are preserved, the wrapper is discarded. */
-const UNWRAP_TAGS: ReadonlySet<string> = new Set([
-  'html',
-  'head',
-  'body',
-  'font',
-  'big',
-  'strike',
-  'tt',
-  'nobr',
-  'center',
-  'dir',
-  'menu',
-  'acronym',
-  'marquee',
-  'article',
-  'aside',
-  'nav',
-  'main',
+/**
+ * Strict positive tag allowlist: only these inert formatting/document tags
+ * are kept. Every other tag (except DROP_TAGS, removed with their subtree)
+ * is unwrapped so its text children survive without the unknown wrapper.
+ */
+const ALLOWED_TAGS: ReadonlySet<string> = new Set([
+  'a',
+  'abbr',
+  'area',
+  'b',
+  'blockquote',
+  'br',
+  'caption',
+  'cite',
+  'code',
+  'col',
+  'colgroup',
+  'dd',
+  'div',
+  'dl',
+  'dt',
+  'em',
+  'figcaption',
+  'figure',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'hr',
+  'i',
+  'img',
+  'kbd',
+  'li',
+  'map',
+  'mark',
+  'ol',
+  'p',
+  'pre',
+  'q',
+  's',
+  'samp',
+  'small',
+  'span',
+  'strong',
+  'sub',
+  'sup',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'time',
+  'tr',
+  'u',
+  'ul',
+  'var',
+  'wbr',
 ]);
 
 /** Attributes kept on sanitized elements. */
@@ -126,7 +172,7 @@ function walk(element: Element): void {
       child.remove();
       continue;
     }
-    if (UNWRAP_TAGS.has(tag)) {
+    if (!ALLOWED_TAGS.has(tag)) {
       const parent = child.parentElement;
       while (child.firstChild !== null) {
         parent?.insertBefore(child.firstChild, child);

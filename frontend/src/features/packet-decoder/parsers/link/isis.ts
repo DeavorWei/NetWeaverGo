@@ -31,22 +31,28 @@ export const ISIS_TLV_NAMES: Record<number, string> = {
   1: 'Area Addresses',
   2: 'IS Neighbors (LSP)',
   3: 'ES Neighbors',
+  4: 'Partition Designated Level 2 IS',
   6: 'IS Neighbors (MAC Hello)',
+  7: 'IS Neighbors (SNPA Address)',
   8: 'Padding',
   9: 'LSP Entries',
   10: 'Authentication Information',
   22: 'Extended IS Reachability',
+  23: 'IS Neighbor Attribute',
   27: 'SRv6 Locator',
   128: 'IP Internal Reachability',
   129: 'Protocols Supported (NLPID)',
   130: 'IP External Reachability',
+  131: 'Inter-Domain Routing Protocol Information',
   132: 'IP Interface Address',
   134: 'Traffic Engineering Router ID',
   135: 'Extended IP Reachability',
   137: 'Dynamic Hostname',
+  141: 'Inter-AS Reachability Information',
   149: 'SID/Label Binding',
   211: 'Restart Signaling',
   222: 'Multi Topology IS Reachability',
+  223: 'MT IS Neighbor Attribute',
   232: 'IPv6 Interface Address',
   236: 'IPv6 Reachability',
   237: 'Multi Topology Reachable IPv6 Prefixes',
@@ -55,21 +61,31 @@ export const ISIS_TLV_NAMES: Record<number, string> = {
 };
 
 function formatSystemId(bytes: Uint8Array): string {
-  const hex = bytesToHex(bytes);
-  if (hex.length < 12) return hex;
-  return `${hex.slice(0, 4)}.${hex.slice(4, 8)}.${hex.slice(8, 12)}`;
+  if (bytes.length === 0) return '(empty)';
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 2) {
+    parts.push(bytesToHex(bytes.subarray(i, Math.min(i + 2, bytes.length))));
+  }
+  return parts.join('.');
 }
 
 function formatLanId(bytes: Uint8Array): string {
-  const hex = bytesToHex(bytes);
-  if (hex.length < 14) return hex;
-  return `${hex.slice(0, 4)}.${hex.slice(4, 8)}.${hex.slice(8, 12)}.${hex.slice(12, 14)}`;
+  if (bytes.length === 0) return '(empty)';
+  if (bytes.length === 1) return '.' + bytesToHex(bytes);
+  return `${formatSystemId(bytes.subarray(0, bytes.length - 1))}.${bytesToHex(bytes.subarray(bytes.length - 1))}`;
 }
 
 function formatLspId(bytes: Uint8Array): string {
-  const hex = bytesToHex(bytes);
-  if (hex.length < 16) return hex;
-  return `${hex.slice(0, 4)}.${hex.slice(4, 8)}.${hex.slice(8, 12)}.${hex.slice(12, 14)}-${hex.slice(14, 16)}`;
+  if (bytes.length === 0) return '(empty)';
+  if (bytes.length === 1) return bytesToHex(bytes);
+  return `${formatLanId(bytes.subarray(0, bytes.length - 1))}-${bytesToHex(bytes.subarray(bytes.length - 1))}`;
+}
+
+/** Decode one ISO 10589 narrow metric octet (bit 8 = unsupported, low 6 bits = metric). */
+function decodeIsisMetric(octet: number): { value: number; text: string } {
+  const supported = (octet & 0x80) === 0;
+  const value = octet & 0x3f;
+  return { value, text: supported ? String(value) : 'Not supported' };
 }
 
 /** Format an IPv6 prefix of `prefixLen` bits carried in `bytes`. */
@@ -102,7 +118,7 @@ interface TlvResult {
 }
 
 /** Parse the value of a single IS-IS TLV inside a bounded sub reader. */
-function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): TlvResult {
+function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number, sysIdLen: number): TlvResult {
   const children: ParsedField[] = [];
   let display: string;
   let docKeyHint: string | undefined;
@@ -119,49 +135,121 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
       children.push({ name: `Area Address ${areaList.length}`, value: areaHex, displayValue: areaHex, offset: off, length: aLen });
     }
     display = areaList.join(', ');
-  } else if (tlvType === 2 && tlv.remaining >= 11) {
-    // IS Neighbors (LSP): 11-byte entries (virtual flag, neighbor ID, metrics).
+  } else if (tlvType === 2 && tlv.remaining >= 1) {
+    // IS Neighbors (LSP, ISO 10589 §9.8): the TLV starts with a single
+    // Virtual Flag octet, then N x 11-byte entries for the normal 6-byte
+    // System ID: 4 one-octet metrics (Default/Delay/Expense/Error) followed
+    // by the 7-byte Neighbor LAN ID (System ID + pseudonode).
+    const virtualOffset = tlv.absoluteOffset;
+    const virtualFlag = tlv.readUint8();
+    children.push({
+      name: 'Virtual Flag',
+      value: virtualFlag,
+      displayValue: virtualFlag === 0 ? '0 (Not Virtual)' : virtualFlag === 1 ? '1 (Virtual)' : String(virtualFlag),
+      offset: virtualOffset,
+      length: 1,
+    });
+    const entryLen = 4 + sysIdLen + 1;
+    const neighborIds: string[] = [];
     let idx = 1;
-    while (tlv.remaining >= 11) {
+    while (tlv.remaining >= entryLen) {
       const off = tlv.absoluteOffset;
-      const virtualFlag = tlv.readUint8();
-      const neighborBytes = tlv.readBytes(6);
-      const pseudoNode = tlv.readUint8();
-      const metricOctets = tlv.readBytes(3);
-      const metric = (metricOctets[0] ?? 0) & 0x3f;
-      const neighbor = formatLanId(new Uint8Array([...neighborBytes, pseudoNode]));
+      const defMetric = decodeIsisMetric(tlv.readUint8());
+      const delayMetric = decodeIsisMetric(tlv.readUint8());
+      const expenseMetric = decodeIsisMetric(tlv.readUint8());
+      const errorMetric = decodeIsisMetric(tlv.readUint8());
+      const neighbor = formatLanId(tlv.readBytes(sysIdLen + 1));
+      neighborIds.push(neighbor);
       children.push({
         name: `Neighbor ${idx}`,
         value: neighbor,
-        displayValue: `${neighbor} (Virtual: ${virtualFlag}, Metric: ${metric})`,
+        displayValue: `${neighbor} (Default Metric: ${defMetric.text}, Delay: ${delayMetric.text}, Expense: ${expenseMetric.text}, Error: ${errorMetric.text})`,
         offset: off,
-        length: 11,
+        length: entryLen,
+        children: [
+          { name: 'Default Metric', value: defMetric.value, displayValue: defMetric.text, offset: off, length: 1 },
+          { name: 'Delay Metric', value: delayMetric.value, displayValue: delayMetric.text, offset: off + 1, length: 1 },
+          { name: 'Expense Metric', value: expenseMetric.value, displayValue: expenseMetric.text, offset: off + 2, length: 1 },
+          { name: 'Error Metric', value: errorMetric.value, displayValue: errorMetric.text, offset: off + 3, length: 1 },
+          { name: 'Neighbor ID', value: neighbor, displayValue: neighbor, offset: off + 4, length: sysIdLen + 1 },
+        ],
       });
       idx++;
     }
-    display = `${idx - 1} neighbor(s)`;
-  } else if (tlvType === 6 && tlv.remaining >= 6) {
-    // IS Neighbors (MAC hello): 6-byte neighbor MACs.
+    if (tlv.remaining > 0) {
+      const off = tlv.absoluteOffset;
+      const rest = tlv.readRemaining();
+      children.push({ name: 'Trailing', value: bytesToHex(rest), displayValue: bytesToHex(rest), offset: off, length: rest.length });
+    }
+    display = `${neighborIds.length} neighbor(s)`;
+  } else if (tlvType === 3 && tlv.remaining >= 4 + sysIdLen) {
+    // ES Neighbors (LSP, ISO 10589 §9.8): each 10-byte entry for a 6-byte
+    // System ID is 4 one-octet metrics (Default/Delay/Expense/Error) + the
+    // 6-byte ES System ID (no TLV-level Virtual Flag).
+    const entryLen = 4 + sysIdLen;
+    const ids: string[] = [];
+    let idx = 1;
+    while (tlv.remaining >= entryLen) {
+      const off = tlv.absoluteOffset;
+      const defMetric = decodeIsisMetric(tlv.readUint8());
+      const delayMetric = decodeIsisMetric(tlv.readUint8());
+      const expenseMetric = decodeIsisMetric(tlv.readUint8());
+      const errorMetric = decodeIsisMetric(tlv.readUint8());
+      const id = formatSystemId(tlv.readBytes(sysIdLen));
+      ids.push(id);
+      children.push({
+        name: `ES Neighbor ${idx}`,
+        value: id,
+        displayValue: `${id} (Default Metric: ${defMetric.text}, Delay: ${delayMetric.text}, Expense: ${expenseMetric.text}, Error: ${errorMetric.text})`,
+        offset: off,
+        length: entryLen,
+        children: [
+          { name: 'Default Metric', value: defMetric.value, displayValue: defMetric.text, offset: off, length: 1 },
+          { name: 'Delay Metric', value: delayMetric.value, displayValue: delayMetric.text, offset: off + 1, length: 1 },
+          { name: 'Expense Metric', value: expenseMetric.value, displayValue: expenseMetric.text, offset: off + 2, length: 1 },
+          { name: 'Error Metric', value: errorMetric.value, displayValue: errorMetric.text, offset: off + 3, length: 1 },
+          { name: 'ES System ID', value: id, displayValue: id, offset: off + 4, length: sysIdLen },
+        ],
+      });
+      idx++;
+    }
+    if (tlv.remaining > 0) {
+      const off = tlv.absoluteOffset;
+      const rest = tlv.readRemaining();
+      children.push({ name: 'Trailing', value: bytesToHex(rest), displayValue: bytesToHex(rest), offset: off, length: rest.length });
+    }
+    display = ids.length > 0 ? ids.join(', ') : '(none)';
+  } else if (tlvType === 4 && tlv.remaining >= sysIdLen + 1) {
+    // Partition Designated Level 2 IS (ISO 10589): System ID +
+    // 1-byte pseudonode number (LAN ID format).
+    const off = tlv.absoluteOffset;
+    const lanId = formatLanId(tlv.readBytes(sysIdLen + 1));
+    children.push({ name: 'Partition Designated Level 2 IS', value: lanId, displayValue: lanId, offset: off, length: sysIdLen + 1 });
+    display = lanId;
+  } else if ((tlvType === 6 || tlvType === 7) && tlv.remaining >= 6) {
+    // IS Neighbors (MAC hello / SNPA): 6-byte neighbor addresses.
     const macs: string[] = [];
     let idx = 1;
     while (tlv.remaining >= 6) {
       const off = tlv.absoluteOffset;
       const macHex = bytesToHex(tlv.readBytes(6));
       macs.push(macHex);
-      children.push({ name: `Neighbor MAC ${idx}`, value: macHex, displayValue: macHex, offset: off, length: 6 });
+      children.push({ name: `${tlvType === 6 ? 'Neighbor MAC' : 'Neighbor SNPA'} ${idx}`, value: macHex, displayValue: macHex, offset: off, length: 6 });
       idx++;
     }
     display = macs.join(', ');
   } else if (tlvType === 8) {
     // Padding.
     display = `Padding (${tlv.remaining} bytes)`;
-  } else if (tlvType === 9 && tlv.remaining >= 16) {
-    // LSP Entries: 16-byte entries (lifetime 2, LSP ID 8, sequence 4, checksum 2).
+  } else if (tlvType === 9 && tlv.remaining >= sysIdLen + 10) {
+    // LSP Entries: 16-byte entries for the normal 6-byte System ID
+    // (lifetime 2, LSP ID System ID + pseudonode + fragment, sequence 4, checksum 2).
+    const entryLen = sysIdLen + 10;
     let idx = 1;
-    while (tlv.remaining >= 16) {
+    while (tlv.remaining >= entryLen) {
       const off = tlv.absoluteOffset;
       const lifetime = tlv.readUint16();
-      const lspId = formatLspId(tlv.readBytes(8));
+      const lspId = formatLspId(tlv.readBytes(sysIdLen + 2));
       const seq = tlv.readUint32();
       const checksum = tlv.readUint16();
       children.push({
@@ -169,7 +257,7 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
         value: lspId,
         displayValue: `${lspId}, Lifetime: ${lifetime}s, Seq: ${hx(seq, 8)}, Chksum: ${hx(checksum, 4)}`,
         offset: off,
-        length: 16,
+        length: entryLen,
       });
       idx++;
     }
@@ -185,27 +273,28 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
       const dataDisplay = authType === 1 ? `"${bytesToString(data)}"` : bytesToHex(data);
       children.push({ name: 'Authentication Data', value: dataDisplay, displayValue: dataDisplay, offset: baseOffset + 3, length: data.length });
     }
-  } else if ((tlvType === 22 || tlvType === 222) && tlv.remaining >= (tlvType === 222 ? 2 : 11)) {
-    // Extended IS Reachability (RFC 5305 §3): 7B Neighbor ID + 3B Metric + 1B Sub-TLVs Length + Sub-TLVs.
-    // TLV 222 (RFC 5120 / docs): 2B MT-ID (4b Reserved + 12b MT-ID) followed by the same entries.
-    if (tlvType === 222) {
+  } else if ((tlvType === 22 || tlvType === 23 || tlvType === 222 || tlvType === 223) && tlv.remaining >= ((tlvType === 222 || tlvType === 223) ? 2 : sysIdLen + 5)) {
+    // Extended IS Reachability (RFC 5305 §3) / IS Neighbor Attribute
+    // (RFC 5311, identical format): 7B Neighbor ID + 3B Metric + 1B Sub-TLVs
+    // Length + Sub-TLVs. TLV 222/223 (RFC 5120 / RFC 5311) prepend 2B MT-ID.
+    if (tlvType === 222 || tlvType === 223) {
       const mtOff = tlv.absoluteOffset;
       const mtRaw = tlv.readUint16();
       const mtId = mtRaw & 0x0fff;
       children.push({ name: 'MT-ID', value: mtId, displayValue: `${mtId}`, offset: mtOff, length: 2 });
     }
     let idx = 1;
-    while (tlv.remaining >= 11) {
+    while (tlv.remaining >= sysIdLen + 5) {
       const off = tlv.absoluteOffset;
-      const neighborBytes = tlv.readBytes(6);
+      const neighborBytes = tlv.readBytes(sysIdLen);
       const pseudoNode = tlv.readUint8();
       const metric = (tlv.readUint8() << 16) | (tlv.readUint8() << 8) | tlv.readUint8();
       const subLen = tlv.readUint8();
       const neighbor = formatLanId(new Uint8Array([...neighborBytes, pseudoNode]));
       const actualSubLen = Math.min(subLen, tlv.remaining);
-      const entryLen = 11 + actualSubLen;
+      const entryLen = (sysIdLen + 5) + actualSubLen;
       const entryChildren: ParsedField[] = [
-        { name: 'Neighbor ID', value: neighbor, displayValue: `${neighbor} (Metric: ${metric}, Sub-TLVs: ${subLen}B)`, offset: off, length: 11 },
+        { name: 'Neighbor ID', value: neighbor, displayValue: `${neighbor} (Metric: ${metric}, Sub-TLVs: ${subLen}B)`, offset: off, length: sysIdLen + 5 },
       ];
       if (actualSubLen > 0) {
         const sub = tlv.createSubReader(actualSubLen);
@@ -244,6 +333,31 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
     const protos = Array.from(tlv.readRemaining()).map((b) => (b === 0xcc ? 'IPv4 (0xCC)' : b === 0x8e ? 'IPv6 (0x8E)' : hx(b, 2)));
     display = protos.join(', ');
     children.push({ name: 'Supported NLPIDs', value: protos, displayValue: display, offset: baseOffset + 2, length: protos.length });
+  } else if (tlvType === 131 && tlv.remaining >= 1) {
+    // Inter-Domain Routing Protocol Information (RFC 1195 Annex A.1):
+    // Inter-Domain Information Type (1B), then either a local/opaque external
+    // information string (type 1) or a 2-octet AS Number Tag (type 2).
+    const typeOff = tlv.absoluteOffset;
+    const infoType = tlv.readUint8();
+    const typeNames: Record<number, string> = {
+      0: 'Reserved', 1: 'Local (routing-domain specific format)', 2: 'AS Number Tag',
+    };
+    const typeName = typeNames[infoType] ?? `Unassigned (${infoType})`;
+    children.push({ name: 'Inter-Domain Information Type', value: infoType, displayValue: `${infoType} (${typeName})`, offset: typeOff, length: 1 });
+    if (infoType === 2 && tlv.remaining >= 2) {
+      const asOff = tlv.absoluteOffset;
+      const asNumber = tlv.readUint16();
+      children.push({ name: 'Autonomous System Number', value: asNumber, displayValue: `${asNumber}`, offset: asOff, length: 2 });
+      display = `AS Number Tag: ${asNumber}`;
+    } else {
+      const data = tlv.readRemaining();
+      if (data.length > 0) {
+        const dataOff = tlv.absoluteOffset - data.length;
+        const dataHex = bytesToHex(data);
+        children.push({ name: 'External Information', value: dataHex, displayValue: dataHex, offset: dataOff, length: data.length });
+      }
+      display = typeName + (data.length > 0 ? `: ${bytesToHex(data.subarray(0, Math.min(data.length, 16)))}` : '');
+    }
   } else if (tlvType === 132 && tlv.remaining >= 4) {
     // IP Interface Address: 4-byte IPv4 entries.
     let idx = 1;
@@ -293,6 +407,45 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
       idx++;
     }
     display = `${idx - 1} prefix(es)`;
+  } else if (tlvType === 141 && tlv.remaining >= 9) {
+    // Inter-AS Reachability Information TLV (RFC 9346 Section 3.2):
+    // Router ID(4) | Default Metric(3) | Flags(1: S|D|Reserved) |
+    // Sub-TLVs Length(1) | Sub-TLVs. Sub-TLVs include the adjacency/SRv6
+    // End.X attributes, so they are parsed with the adjacency helper.
+    const ridOff = tlv.absoluteOffset;
+    const routerId = bytesToIPv4(tlv.readBytes(4));
+    const metricOff = tlv.absoluteOffset;
+    const metric = tlv.readUint24();
+    const flagsOff = tlv.absoluteOffset;
+    const flags = tlv.readUint8();
+    const subLenOff = tlv.absoluteOffset;
+    const subLen = tlv.readUint8();
+    const sBit = (flags & 0x80) !== 0;
+    const dBit = (flags & 0x40) !== 0;
+    children.push(
+      { name: 'Router ID', value: routerId, displayValue: routerId, offset: ridOff, length: 4 },
+      { name: 'Default Metric', value: metric, displayValue: String(metric), offset: metricOff, length: 3 },
+      {
+        name: 'Flags (S / D)',
+        value: flags,
+        displayValue: `S: ${sBit ? 1 : 0}, D: ${dBit ? 1 : 0}, Reserved: ${hx(flags & 0x3f, 2)}`,
+        offset: flagsOff,
+        length: 1,
+        children: [
+          { name: 'S (Flooding Scope)', value: sBit ? 1 : 0, displayValue: sBit ? '1' : '0', offset: flagsOff, length: 1, bitOffset: 0, bitLength: 1 },
+          { name: 'D (Leaked L2->L1)', value: dBit ? 1 : 0, displayValue: dBit ? '1' : '0', offset: flagsOff, length: 1, bitOffset: 1, bitLength: 1 },
+        ],
+      },
+      { name: 'Sub-TLVs Length', value: subLen, displayValue: `${subLen} bytes`, offset: subLenOff, length: 1 },
+    );
+    const actualSubLen = Math.min(subLen, tlv.remaining);
+    if (actualSubLen > 0) {
+      const sub = tlv.createSubReader(actualSubLen);
+      const subResult = parseIsisAdjSubTlvs(sub);
+      children.push(...subResult.fields);
+      docKeyHint = mergeDocKeyHint(docKeyHint, subResult.docKeyHint);
+    }
+    display = `Router ID ${routerId}, Metric ${metric}, Sub-TLVs: ${actualSubLen}B`;
   } else if (tlvType === 137 && tlv.remaining > 0) {
     // Dynamic Hostname.
     const name = bytesToString(tlv.readRemaining());
@@ -386,12 +539,12 @@ function parseTlvValue(tlv: PacketReader, tlvType: number, baseOffset: number): 
       const extLocalCircuitId = tlv.readUint32();
       children.push({ name: 'Extended Local Circuit ID', value: extLocalCircuitId, displayValue: `${extLocalCircuitId} (${hx(extLocalCircuitId, 8)})`, offset: off, length: 4 });
     }
-    if ((state === 0 || state === 1) && tlv.remaining >= 10) {
+    if ((state === 0 || state === 1) && tlv.remaining >= sysIdLen + 4) {
       const off = tlv.absoluteOffset;
-      const neighborSys = formatSystemId(tlv.readBytes(6));
+      const neighborSys = formatSystemId(tlv.readBytes(sysIdLen));
       const neighborCircuitId = tlv.readUint32();
-      children.push({ name: 'Neighbor System ID', value: neighborSys, displayValue: neighborSys, offset: off, length: 6 });
-      children.push({ name: 'Neighbor Extended Local Circuit ID', value: neighborCircuitId, displayValue: `${neighborCircuitId}`, offset: off + 6, length: 4 });
+      children.push({ name: 'Neighbor System ID', value: neighborSys, displayValue: neighborSys, offset: off, length: sysIdLen });
+      children.push({ name: 'Neighbor Extended Local Circuit ID', value: neighborCircuitId, displayValue: `${neighborCircuitId}`, offset: off + sysIdLen, length: 4 });
     }
   } else {
     // Unknown TLV: raw hex.
@@ -429,7 +582,15 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
   });
   context.metadata['isisLengthIndicator'] = lengthIndicator;
   reader.fieldUint8('Version / Protocol ID Extension', { displayValue: (v) => `${v}` });
-  reader.fieldUint8('ID Length', { displayValue: (v) => `${v} (${v === 0 ? '6-byte System ID' : v + ' bytes'})` });
+  const idLen = reader.fieldUint8('ID Length', {
+    displayValue: (v) =>
+      v === 255
+        ? '0 bytes (null System ID, raw 255)'
+        : `${v} (${v === 0 ? '6-byte System ID' : v + ' bytes'})`,
+  });
+  // ISO 10589 / Huawei cd_feature_isis_message_general: 0 => 6 bytes,
+  // 1..8 => N bytes, 255 => 0 bytes (null System ID).
+  const sysIdLen = idLen === 0 ? 6 : idLen === 255 ? 0 : idLen;
 
   const pduByteOffset = reader.absoluteOffset;
   const pduByte = reader.readUint8();
@@ -451,15 +612,16 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
   let docKeyHint: string | undefined;
 
   // 2. PDU-specific header.
-  if ((pduType === 15 || pduType === 16) && reader.remaining >= 19) {
-    // LAN Hello: 19 bytes.
+  if ((pduType === 15 || pduType === 16) && reader.remaining >= 2 * sysIdLen + 7) {
+    // LAN Hello: 19 bytes for the normal 6-byte System ID (circuit type 1 +
+    // source System ID + holding time 2 + PDU length 2 + priority 1 + LAN ID).
     reader.fieldUint8('Circuit Type', {
       displayValue: (v) => `${v & 0x03} (${(v & 0x03) === 1 ? 'Level 1 only' : (v & 0x03) === 2 ? 'Level 2 only' : 'Level 1 and 2'})`,
       description: 'Circuit type (masked to 2 bits)',
     });
     const srcIdOffset = reader.absoluteOffset;
-    const srcIdStr = formatSystemId(reader.readBytes(6));
-    reader.customField('Source System ID', srcIdStr, srcIdStr, srcIdOffset, 6);
+    const srcIdStr = formatSystemId(reader.readBytes(sysIdLen));
+    reader.customField('Source System ID', srcIdStr, srcIdStr, srcIdOffset, sysIdLen);
     const holdingTime = reader.fieldUint16('Holding Time', { displayValue: (v) => `${v}s` });
     pduLen = reader.fieldUint16('PDU Length', { displayValue: (v) => `${v} bytes` });
     reader.fieldUint8('Priority', {
@@ -467,28 +629,28 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
       description: 'Priority (masked to 7 bits)',
     });
     const lanIdOffset = reader.absoluteOffset;
-    const lanIdStr = formatLanId(reader.readBytes(7));
-    reader.customField('Designated IS (LAN ID)', lanIdStr, lanIdStr, lanIdOffset, 7);
+    const lanIdStr = formatLanId(reader.readBytes(sysIdLen + 1));
+    reader.customField('Designated IS (LAN ID)', lanIdStr, lanIdStr, lanIdOffset, sysIdLen + 1);
     summary = `IS-IS ${pduType === 15 ? 'L1' : 'L2'} LAN Hello, Src: ${srcIdStr}, DIS: ${lanIdStr}, Hold: ${holdingTime}s`;
-  } else if (pduType === 17 && reader.remaining >= 12) {
-    // P2P Hello: exactly 12 bytes.
+  } else if (pduType === 17 && reader.remaining >= sysIdLen + 6) {
+    // P2P Hello: exactly 12 bytes for the normal 6-byte System ID.
     reader.fieldUint8('Circuit Type', {
       displayValue: (v) => `${v & 0x03} (${(v & 0x03) === 1 ? 'Level 1 only' : (v & 0x03) === 2 ? 'Level 2 only' : 'Level 1 and 2'})`,
     });
     const srcIdOffset = reader.absoluteOffset;
-    const srcIdStr = formatSystemId(reader.readBytes(6));
-    reader.customField('Source System ID', srcIdStr, srcIdStr, srcIdOffset, 6);
+    const srcIdStr = formatSystemId(reader.readBytes(sysIdLen));
+    reader.customField('Source System ID', srcIdStr, srcIdStr, srcIdOffset, sysIdLen);
     reader.fieldUint16('Holding Time', { displayValue: (v) => `${v}s` });
     pduLen = reader.fieldUint16('PDU Length');
     const localCircuitId = reader.fieldUint8('Local Circuit ID');
     summary = `IS-IS P2P Hello, Src: ${srcIdStr}, Circuit: ${localCircuitId}`;
-  } else if ((pduType === 18 || pduType === 20) && reader.remaining >= 19) {
-    // LSP: 19 bytes.
+  } else if ((pduType === 18 || pduType === 20) && reader.remaining >= sysIdLen + 13) {
+    // LSP: 19 bytes for the normal 6-byte System ID.
     pduLen = reader.fieldUint16('PDU Length');
     const remLife = reader.fieldUint16('Remaining Lifetime', { displayValue: (v) => `${v}s` });
     const lspIdOffset = reader.absoluteOffset;
-    const lspIdStr = formatLspId(reader.readBytes(8));
-    reader.customField('LSP ID', lspIdStr, lspIdStr, lspIdOffset, 8);
+    const lspIdStr = formatLspId(reader.readBytes(sysIdLen + 2));
+    reader.customField('LSP ID', lspIdStr, lspIdStr, lspIdOffset, sysIdLen + 2);
     const seq = reader.fieldUint32('Sequence Number', { displayValue: (v) => `${hx(v, 8)} (${v})` });
     reader.fieldUint16('Checksum', { displayValue: (v) => `${hx(v, 4)}` });
 
@@ -507,25 +669,25 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
       ],
     });
     summary = `IS-IS ${pduType === 18 ? 'L1' : 'L2'} LSP, LSP-ID: ${lspIdStr}, Seq: ${hx(seq, 8)}, Lifetime: ${remLife}s`;
-  } else if ((pduType === 24 || pduType === 25) && reader.remaining >= 25) {
-    // CSNP: 25 bytes.
+  } else if ((pduType === 24 || pduType === 25) && reader.remaining >= 3 * sysIdLen + 7) {
+    // CSNP: 25 bytes for the normal 6-byte System ID.
     pduLen = reader.fieldUint16('PDU Length');
     const srcIdOffset = reader.absoluteOffset;
-    const srcIdStr = formatLanId(reader.readBytes(7));
-    reader.customField('Source ID', srcIdStr, srcIdStr, srcIdOffset, 7);
+    const srcIdStr = formatLanId(reader.readBytes(sysIdLen + 1));
+    reader.customField('Source ID', srcIdStr, srcIdStr, srcIdOffset, sysIdLen + 1);
     const startOffsetLsp = reader.absoluteOffset;
-    const startLspStr = formatLspId(reader.readBytes(8));
-    reader.customField('Start LSP ID', startLspStr, startLspStr, startOffsetLsp, 8);
+    const startLspStr = formatLspId(reader.readBytes(sysIdLen + 2));
+    reader.customField('Start LSP ID', startLspStr, startLspStr, startOffsetLsp, sysIdLen + 2);
     const endOffsetLsp = reader.absoluteOffset;
-    const endLspStr = formatLspId(reader.readBytes(8));
-    reader.customField('End LSP ID', endLspStr, endLspStr, endOffsetLsp, 8);
+    const endLspStr = formatLspId(reader.readBytes(sysIdLen + 2));
+    reader.customField('End LSP ID', endLspStr, endLspStr, endOffsetLsp, sysIdLen + 2);
     summary = `IS-IS ${pduType === 24 ? 'L1' : 'L2'} CSNP, Src: ${srcIdStr}`;
-  } else if ((pduType === 26 || pduType === 27) && reader.remaining >= 9) {
-    // PSNP: 9 bytes.
+  } else if ((pduType === 26 || pduType === 27) && reader.remaining >= sysIdLen + 3) {
+    // PSNP: 9 bytes for the normal 6-byte System ID.
     pduLen = reader.fieldUint16('PDU Length');
     const srcIdOffset = reader.absoluteOffset;
-    const srcIdStr = formatLanId(reader.readBytes(7));
-    reader.customField('Source ID', srcIdStr, srcIdStr, srcIdOffset, 7);
+    const srcIdStr = formatLanId(reader.readBytes(sysIdLen + 1));
+    reader.customField('Source ID', srcIdStr, srcIdStr, srcIdOffset, sysIdLen + 1);
     summary = `IS-IS ${pduType === 26 ? 'L1' : 'L2'} PSNP, Src: ${srcIdStr}`;
   }
 
@@ -552,7 +714,7 @@ export function parseISIS(reader: PacketReader, context: ParseContext): ParsedLa
       }
       const tlvBase = tlvArea.cursor;
       const tlv = tlvArea.createSubReader(tlvLen);
-      const result = parseTlvValue(tlv, tlvType, tlvStart);
+      const result = parseTlvValue(tlv, tlvType, tlvStart, sysIdLen);
       docKeyHint = mergeDocKeyHint(docKeyHint, result.docKeyHint);
 
       // Align the TLV-area cursor past the bounded TLV.

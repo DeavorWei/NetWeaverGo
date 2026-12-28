@@ -57,6 +57,10 @@ export interface DocSearchResult {
 export interface PcapFrame {
   index: number
   timestampUs: number
+  /** Whole seconds part of the capture timestamp. Optional for older callers/fixtures. */
+  timestampSec?: number
+  /** Nanoseconds part of the capture timestamp (0-999999999). Optional for older callers/fixtures. */
+  timestampNsec?: number
   capturedLen: number
   originalLen: number
   linkType: number
@@ -233,6 +237,8 @@ export async function importPcapFile(
     frames: (raw.frames ?? []).map((f) => ({
       index: f.no,
       timestampUs: f.sec * 1_000_000 + Math.floor(f.nsec / 1000),
+      timestampSec: f.sec,
+      timestampNsec: f.nsec,
       capturedLen: f.capLen,
       originalLen: f.origLen,
       linkType: f.linkType,

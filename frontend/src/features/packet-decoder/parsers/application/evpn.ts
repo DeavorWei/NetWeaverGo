@@ -304,32 +304,51 @@ export function parseEvpnNlriEntry(reader: PacketReader): ParsedField | null {
       }
       break;
     }
-    case 6: { // SMET Route - RFC 9251 section 7.4
+    case 6: { // SMET Route - RFC 9251 section 9.1
+      // RD (8B) + Ethernet Tag ID (4B) + Multicast Source (len-prefixed) +
+      // Multicast Group (len-prefixed) + Originating Router (len-prefixed) + Flags (1B).
       if (sub.remaining >= 8) {
         const off = sub.absoluteOffset;
         const rd = formatRouteDistinguisher(sub.readBytes(8));
         addField(children, 'Route Distinguisher (RD)', rd, rd, off, 8);
+      }
+      if (sub.remaining >= 4) {
+        const off = sub.absoluteOffset;
+        const tag = sub.readUint32();
+        addField(children, 'Ethernet Tag ID', tag, `${tag} (${toHex(tag, 8)})`, off, 4);
       }
       const src = readLenPrefixedAddress(sub, children, 'Multicast Source');
       const grp = readLenPrefixedAddress(sub, children, 'Multicast Group');
       readLenPrefixedAddress(sub, children, 'Originating Router IP');
+      if (sub.remaining >= 1) {
+        const off = sub.absoluteOffset;
+        const flags = sub.readUint8();
+        addField(children, 'Flags', flags, toHex(flags, 2), off, 1);
+      }
       if (grp) summary = `Type 6 (SMET): Group ${grp}${src ? `, Source ${src}` : ''}`;
       break;
     }
-    case 7: { // IGMP Join Synch Route - RFC 9251 section 7.5 / RFC 9572
+    case 7: { // Multicast Membership Report Synch (IGMP Join Synch) Route - RFC 9251 section 9.2
+      // RD (8B) + ESI (10B) + Ethernet Tag ID (4B) + Multicast Source +
+      // Multicast Group + Originating Router + Flags (1B).
       if (sub.remaining >= 8) {
         const off = sub.absoluteOffset;
         const rd = formatRouteDistinguisher(sub.readBytes(8));
         addField(children, 'Route Distinguisher (RD)', rd, rd, off, 8);
       }
+      if (sub.remaining >= 10) {
+        const off = sub.absoluteOffset;
+        const esi = formatESI(sub.readBytes(10));
+        addField(children, 'Ethernet Segment Identifier (ESI)', esi, esi, off, 10);
+      }
+      if (sub.remaining >= 4) {
+        const off = sub.absoluteOffset;
+        const tag = sub.readUint32();
+        addField(children, 'Ethernet Tag ID', tag, `${tag} (${toHex(tag, 8)})`, off, 4);
+      }
       readLenPrefixedAddress(sub, children, 'Multicast Source');
       const grp = readLenPrefixedAddress(sub, children, 'Multicast Group');
       readLenPrefixedAddress(sub, children, 'Originating Router IP');
-      if (sub.remaining >= 1) {
-        const off = sub.absoluteOffset;
-        const maxResp = sub.readUint8();
-        addField(children, 'Max Response Time', maxResp, `${maxResp} s`, off, 1);
-      }
       if (sub.remaining >= 1) {
         const off = sub.absoluteOffset;
         const flags = sub.readUint8();
@@ -338,15 +357,38 @@ export function parseEvpnNlriEntry(reader: PacketReader): ParsedField | null {
       if (grp) summary = `Type 7 (IGMP Join Synch): Group ${grp}`;
       break;
     }
-    case 8: { // IGMP Leave Synch Route - RFC 9251 section 7.6 / RFC 9572
+    case 8: { // Multicast Leave Synch Route - RFC 9251 section 9.3
+      // RD (8B) + ESI (10B) + Ethernet Tag ID (4B) + Multicast Source +
+      // Multicast Group + Originating Router + Reserved (4B) +
+      // Maximum Response Time (1B) + Flags (1B).
       if (sub.remaining >= 8) {
         const off = sub.absoluteOffset;
         const rd = formatRouteDistinguisher(sub.readBytes(8));
         addField(children, 'Route Distinguisher (RD)', rd, rd, off, 8);
       }
+      if (sub.remaining >= 10) {
+        const off = sub.absoluteOffset;
+        const esi = formatESI(sub.readBytes(10));
+        addField(children, 'Ethernet Segment Identifier (ESI)', esi, esi, off, 10);
+      }
+      if (sub.remaining >= 4) {
+        const off = sub.absoluteOffset;
+        const tag = sub.readUint32();
+        addField(children, 'Ethernet Tag ID', tag, `${tag} (${toHex(tag, 8)})`, off, 4);
+      }
       readLenPrefixedAddress(sub, children, 'Multicast Source');
       const grp = readLenPrefixedAddress(sub, children, 'Multicast Group');
       readLenPrefixedAddress(sub, children, 'Originating Router IP');
+      if (sub.remaining >= 4) {
+        const off = sub.absoluteOffset;
+        const reserved = sub.readUint32();
+        addField(children, 'Reserved', reserved, toHex(reserved, 8), off, 4);
+      }
+      if (sub.remaining >= 1) {
+        const off = sub.absoluteOffset;
+        const maxResp = sub.readUint8();
+        addField(children, 'Max Response Time', maxResp, `${maxResp} s`, off, 1);
+      }
       if (sub.remaining >= 1) {
         const off = sub.absoluteOffset;
         const flags = sub.readUint8();

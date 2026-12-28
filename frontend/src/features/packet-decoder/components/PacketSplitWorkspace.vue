@@ -16,8 +16,11 @@ function onDividerDown(which: 'tree' | 'hex'): (event: PointerEvent) => void {
   return (event: PointerEvent) => {
     dragging = which;
     event.preventDefault();
+    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('lostpointercapture', onPointerUp);
   };
 }
 
@@ -39,6 +42,8 @@ function onPointerUp(): void {
   dragging = null;
   window.removeEventListener('pointermove', onPointerMove);
   window.removeEventListener('pointerup', onPointerUp);
+  window.removeEventListener('pointercancel', onPointerUp);
+  window.removeEventListener('lostpointercapture', onPointerUp);
 }
 
 onUnmounted(() => {

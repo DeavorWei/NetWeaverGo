@@ -74,6 +74,7 @@ interface CwInfo {
   offset: number;
   zero4: number;
   // Preferred Control Word (N:1 cell mode / AAL5 SDU mode)
+  flags: number;
   t: number;
   e: number;
   c: number;
@@ -99,6 +100,7 @@ function readControlWord(reader: PacketReader): CwInfo {
     raw,
     offset,
     zero4: (raw >>> 28) & 0x0f,
+    flags: (raw >>> 24) & 0x0f,
     t: (raw >>> 27) & 0x01,
     e: (raw >>> 26) & 0x01,
     c: (raw >>> 25) & 0x01,
@@ -155,6 +157,31 @@ function pushPreferredControlWord(cw: CwInfo, fields: ParsedField[]): void {
       { name: "U (Command/Response)", value: cw.u, displayValue: String(cw.u), offset: cw.offset, length: 1, bitOffset: 7, bitLength: 1 },
       { name: "FRG (Fragmentation)", value: cw.res2, displayValue: String(cw.res2), offset: cw.offset + 1, length: 1, bitOffset: 0, bitLength: 2 },
       { name: "Length", value: cw.len, displayValue: cw.len === 0 ? "0 (full frame / not signalled)" : cw.len + " bytes", offset: cw.offset + 1, length: 1, bitOffset: 2, bitLength: 6 },
+      { name: "Sequence Number", value: cw.seq, displayValue: String(cw.seq), offset: cw.offset + 2, length: 2 },
+    ],
+  });
+}
+
+/**
+ * Push the Preferred Control Word fields with the N:1 cell-mode naming from
+ * cd_feature_ATM_PWE3-N-1: the 4-bit field is Flags (unused), the 6-bit
+ * field is Length (unused / must be 0 in N:1) and only Sequence Number is
+ * meaningful. The T/E/C/U names apply to AAL5 SDU mode, not N:1.
+ */
+function pushN1ControlWord(cw: CwInfo, fields: ParsedField[]): void {
+  const flags = (cw.raw >>> 24) & 0x0f;
+  fields.push({
+    name: "PWE3 Control Word",
+    value: cw.raw,
+    displayValue: "Sequence: " + cw.seq + ", Flags: " + cw.flags + ", Length: " + cw.len,
+    description: "RFC 4717 Preferred Control Word in N:1 cell mode (Flags and Length are unused and must be 0)",
+    offset: cw.offset,
+    length: 4,
+    children: [
+      { name: "Leading 0000", value: cw.zero4, displayValue: String(cw.zero4), offset: cw.offset, length: 1, bitOffset: 0, bitLength: 4, description: "Control word must start with 0000 (RFC 4385)" },
+      { name: "Flags (unused in N:1)", value: flags, displayValue: flags === 0 ? "0 (unused in N:1)" : flags + " (unexpected in N:1)", offset: cw.offset, length: 1, bitOffset: 4, bitLength: 4 },
+      { name: "Reserved", value: cw.res2, displayValue: String(cw.res2), offset: cw.offset + 1, length: 1, bitOffset: 0, bitLength: 2 },
+      { name: "Length (unused in N:1)", value: cw.len, displayValue: cw.len === 0 ? "0 (unused in N:1)" : cw.len + " (unexpected in N:1)", offset: cw.offset + 1, length: 1, bitOffset: 2, bitLength: 6 },
       { name: "Sequence Number", value: cw.seq, displayValue: String(cw.seq), offset: cw.offset + 2, length: 2 },
     ],
   });
@@ -254,6 +281,38 @@ function inferAtmPwe3Mode(cw: CwInfo, afterCw: Uint8Array): string {
 
   // Default: try AAL5 SDU classification (falls back to General if unknown).
   return "sdu";
+}
+
+/**
+ * Detect an N:1 cell stream that omits the optional PW control word.
+ *
+ * With a CW the total is 4 + 52*k; without a CW it is 52*k. A total that is
+ * an exact multiple of 52 can therefore never be a CW + N:1 stream. For a
+ * single 52-byte frame the layout is inherently ambiguous with a CW + 48-byte
+ * (1:1 / PDU / SDU) payload, so a CW is preferred unless the leading nibble
+ * rules a PW control word out (or N:1 was explicitly requested). Multi-cell
+ * streams (>= 104 bytes) are unambiguous and always treated as no-CW N:1.
+ */
+function detectNoCwN1(total: number, bytes: Uint8Array, requested: string | null): boolean {
+  if (requested !== null && requested !== 'n1') return false;
+  if (total < 52 || total % 52 !== 0) return false;
+  if ((total - 4) % 52 === 0) return false;
+  if (requested === 'n1') return true;
+  if (total >= 104) return true;
+  // Single 52-byte frame: only a non-zero leading nibble definitively rules
+  // out a PW control word.
+  const first = bytes[0] ?? 0;
+  if (((first >> 4) & 0x0f) !== 0) return true;
+  if ((first & 0x0f) !== 0) {
+    // A non-zero low nibble could be Preferred-CW flags (SDU mode). Keep the
+    // CW when the following bytes look like a known AAL5 SDU payload.
+    const after = bytes.subarray(4);
+    if (isLlc(after) || isPppoaLlc(after) || isPppoaVcMux(after)) return false;
+    const nibble = after.length > 0 ? ((after[0] ?? 0) >> 4) & 0x0f : 0;
+    if (nibble === 4 || nibble === 6) return false;
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -587,12 +646,23 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
   const startOffset = reader.absoluteOffset;
   const fields: ParsedField[] = [];
 
-  const cw = readControlWord(reader);
   const requested = requestedMode(context);
-  // Bytes remaining after the 4-byte control word, inspected BEFORE any
-  // branch consumes anything (this is where mode inference happens).
-  const afterCw = reader.peekBytes(reader.remaining);
-  let modeKey: string = requested !== null ? requested : inferAtmPwe3Mode(cw, afterCw);
+  const totalPayload = reader.remaining;
+  const rawPayload = reader.peekBytes(totalPayload);
+  const noCwN1 = detectNoCwN1(totalPayload, rawPayload, requested);
+  let cw: CwInfo | null = null;
+  let modeKey: string;
+  if (noCwN1) {
+    // N:1 cell stream without the optional control word: all 52*k bytes are
+    // cells (4B cell header + 48B payload); no CW was consumed.
+    modeKey = "n1";
+  } else {
+    cw = readControlWord(reader);
+    // Bytes remaining after the 4-byte control word, inspected BEFORE any
+    // branch consumes anything (this is where mode inference happens).
+    const afterCw = reader.peekBytes(reader.remaining);
+    modeKey = requested !== null ? requested : inferAtmPwe3Mode(cw, afterCw);
+  }
   let docKey: string;
   let next: ProtocolRef | string | null;
   let encap: string;
@@ -602,17 +672,11 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
   // Header length excluding AAL5 PAD/trailer (set by the PDU/SDU/general
   // branches); N:1 and 1:1 keep the consumed-bytes-before-payload rule.
   let explicitHeaderLength: number | null = null;
-
-  if (modeKey === "1to1" || modeKey === "pdu") {
-    // 1:1 / AAL5 PDU use the 4-byte Generic Control Word (the ATM-specific
-    // byte is its 4th byte; no extra 5th header octet is consumed).
-    pushGenericControlWord(cw, fields, modeKey === "pdu" ? "pdu" : "1to1");
-  } else {
-    // N:1 / SDU / General use the Preferred Control Word (Flags|Res|Length|Seq).
-    pushPreferredControlWord(cw, fields);
-  }
+  const warnings: string[] = [];
 
   if (modeKey === "n1") {
+    // N:1 uses the Preferred CW layout when the optional CW is present.
+    if (!noCwN1) pushN1ControlWord(cw as CwInfo, fields);
     const r = parseN1Cells(reader, context, fields);
     next = r.next;
     encap = r.encap;
@@ -625,7 +689,10 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
     docKey = "cd_feature_ATM_PWE3-N-1";
     context.metadata["atmPwe3ResolvedMode"] = "n1";
   } else if (modeKey === "1to1") {
-    const r = parseOneToOneCells(reader, cw, fields);
+    // 1:1 uses the 4-byte Generic Control Word (the ATM-specific byte is its
+    // 4th byte; no extra 5th header octet is consumed).
+    pushGenericControlWord(cw as CwInfo, fields, "1to1");
+    const r = parseOneToOneCells(reader, cw as CwInfo, fields);
     next = r.next;
     encap = r.encap;
     cellCount = r.cells;
@@ -637,10 +704,12 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
     docKey = "cd_feature_ATM_PWE3-1-1";
     context.metadata["atmPwe3ResolvedMode"] = "1-1";
   } else if (modeKey === "pdu") {
+    pushGenericControlWord(cw as CwInfo, fields, "pdu");
     // AAL5 CPCS-PDU frame mode: Generic CW (ATM-specific byte inside the CW)
     // followed directly by the CPCS-PDU (multiple of 48 bytes, 8-byte trailer).
     const pdu = reader.peekBytes(reader.remaining);
-    if (pdu.length >= 8 && trailerOk(pdu)) {
+    const pduMultiple48 = pdu.length % 48 === 0;
+    if (pdu.length >= 8 && pduMultiple48 && trailerOk(pdu)) {
       const pduRegion = reader.createSubReader(pdu.length);
       const pduLength = pdu.length - 8;
       // CPCS-SDU Length trims the AAL5 padding before the trailer; the PDU
@@ -663,33 +732,55 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
       pushAal5TrailerTail(pduRegion, fields);
       encap = "AAL5 CPCS-PDU frame mode (" + cls.encap + "), PDU: " + pdu.length + " bytes";
     } else {
-      // No valid trailer: classify in place and keep the remainder as payload.
+      // No valid trailer or not a 48-byte multiple: classify in place and keep
+      // the remainder as payload. Flag the structural mismatch as a warning.
+      if (!pduMultiple48) warnings.push("ATM PWE3 AAL5 PDU length is not a multiple of 48 bytes (" + pdu.length + "B)");
       const cls = classifyAal5Payload(reader, fields);
       next = cls.next;
       explicitHeaderLength = 4 + cls.headerLen;
-      encap = "AAL5 CPCS-PDU frame mode (" + cls.encap + ", no valid trailer)";
+      encap = "AAL5 CPCS-PDU frame mode (" + cls.encap + (pduMultiple48 ? ", no valid trailer" : ", length not a multiple of 48 bytes") + ")";
     }
     modeKey = "AAL5 PDU";
     docKey = "cd_feature_ATM_PWE3-pdu";
     context.metadata["atmPwe3ResolvedMode"] = "pdu";
   } else if (modeKey === "sdu") {
-    // AAL5 CPCS-SDU frame mode: the SDU directly follows the Preferred CW.
-    const cls = classifyAal5Payload(reader, fields);
-    next = cls.next;
-    explicitHeaderLength = 4 + cls.headerLen;
-    if (cls.encap === "unrecognised") {
-      // Unrecognised SDU: report the general ATM PWE3 fallback.
-      encap = "general (unrecognised SDU)";
-      modeKey = "General";
-      docKey = "cd_feature_ATM_PWE3-general";
-      context.metadata["atmPwe3ResolvedMode"] = "general";
-    } else {
-      encap = "AAL5 CPCS-SDU frame mode (" + cls.encap + ")";
+    // AAL5 SDU mode uses the Preferred CW (Flags: T/E/C/U).
+    pushPreferredControlWord(cw as CwInfo, fields);
+    if ((cw as CwInfo).t === 1) {
+      // T=1: the payload is an ATM cell (admin cell) encapsulated according
+      // to N-to-one cell relay (RFC 4717 10.1): 52-byte cells after the CW.
+      const r = parseN1Cells(reader, context, fields);
+      next = r.next;
+      cellCount = r.cells;
+      if (r.payload !== null && r.payloadOffset !== null) {
+        payloadBytes = r.payload;
+        embeddedPayloadOffset = r.payloadOffset;
+      }
+      encap = "AAL5 CPCS-SDU frame mode (ATM cell: " + r.encap + ")";
       modeKey = "AAL5 SDU";
       docKey = "cd_feature_ATM_PWE3-sdu";
       context.metadata["atmPwe3ResolvedMode"] = "sdu";
+    } else {
+      // T=0: the SDU directly follows the Preferred CW.
+      const cls = classifyAal5Payload(reader, fields);
+      next = cls.next;
+      explicitHeaderLength = 4 + cls.headerLen;
+      if (cls.encap === "unrecognised") {
+        // Unrecognised SDU: report the general ATM PWE3 fallback.
+        encap = "general (unrecognised SDU)";
+        modeKey = "General";
+        docKey = "cd_feature_ATM_PWE3-general";
+        context.metadata["atmPwe3ResolvedMode"] = "general";
+      } else {
+        encap = "AAL5 CPCS-SDU frame mode (" + cls.encap + ")";
+        modeKey = "AAL5 SDU";
+        docKey = "cd_feature_ATM_PWE3-sdu";
+        context.metadata["atmPwe3ResolvedMode"] = "sdu";
+      }
     }
   } else {
+    // General / fallback uses the Preferred CW.
+    pushPreferredControlWord(cw as CwInfo, fields);
     const cls = classifyAal5Payload(reader, fields);
     next = cls.next;
     explicitHeaderLength = 4 + cls.headerLen;
@@ -722,8 +813,10 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
     : reader.absoluteOffset;
 
   context.metadata["atmPwe3Cells"] = cellCount;
-  const summarySeq = modeKey === "1:1" || modeKey === "AAL5 PDU" ? cw.seq16 : cw.seq;
-  const summary = "ATM PWE3 (" + modeKey + "), Seq: " + summarySeq + ", " + encap;
+  const cwInfo = cw as CwInfo | null;
+  const summarySeq = cwInfo === null ? 0 : (modeKey === "1:1" || modeKey === "AAL5 PDU" ? cwInfo.seq16 : cwInfo.seq);
+  const summary = "ATM PWE3 (" + modeKey + ")" + (noCwN1 ? ", no Control Word" : "") + ", Seq: " + summarySeq + ", " + encap;
+  const allWarnings = [...warnings, ...(reader.truncated ? ["ATM PWE3 payload truncated"] : [])];
   return {
     id: "layer_atm_pwe3_" + startOffset,
     protocol: "ATM PWE3",
@@ -739,7 +832,7 @@ export function parseAtmPwe3(reader: PacketReader, context: ParseContext): Parse
     docKey,
     color: "#6366f1",
     truncated: reader.truncated ? true : undefined,
-    warnings: reader.truncated ? ["ATM PWE3 payload truncated"] : undefined,
+    warnings: allWarnings.length > 0 ? allWarnings : undefined,
   };
 }
 

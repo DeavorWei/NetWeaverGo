@@ -32,11 +32,17 @@ const emit = defineEmits<{
   'copied': [kind: 'value' | 'hex'];
 }>();
 
-const expanded = ref(props.depth < 2);
+// A tree-wide expand/collapse issued before this node mounts must win over the
+// depth-based default so lazily mounted deep descendants stay expanded.
+const expanded = ref(
+  props.expandCommand.seq > 0
+    ? props.expandCommand.action === 'expand'
+    : props.depth < 2,
+);
 watch(
   () => props.expandCommand,
   (cmd) => {
-    expanded.value = cmd.action === 'expand';
+    if (cmd.seq > 0) expanded.value = cmd.action === 'expand';
   },
 );
 
@@ -115,6 +121,7 @@ async function copyHex(): Promise<void> {
   <div v-if="isVisible">
     <div
       :data-field-id="fieldKey"
+      tabindex="0"
       class="group flex min-h-6 items-center gap-1 rounded-md pr-1 text-[12px] leading-5 outline-none"
       :class="[
         isSelected ? 'bg-accent-bg' : '',
@@ -124,6 +131,8 @@ async function copyHex(): Promise<void> {
       ]"
       :style="{ paddingLeft: props.depth * 14 + 4 + 'px' }"
       @click="emit('select-field', props.field)"
+      @keydown.enter.prevent.self="emit('select-field', props.field)"
+      @keydown.space.prevent.self="emit('select-field', props.field)"
       @mouseover="onHover(true)"
       @mouseleave="onHover(false)"
     >

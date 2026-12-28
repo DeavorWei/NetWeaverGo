@@ -98,6 +98,15 @@ const BINDING_FLAGS: { name: string; mask: number }[] = [
   { name: 'A (Attached)', mask: 0x08 },
 ];
 
+/** Prefix Attribute Flags sub-TLV (RFC 7794 / RFC 9352 Section 6). */
+const PREFIX_ATTR_FLAGS: { name: string; mask: number }[] = [
+  { name: 'X (External Prefix)', mask: 0x80 },
+  { name: 'R (Re-advertisement)', mask: 0x40 },
+  { name: 'N (Node)', mask: 0x20 },
+  { name: 'E (ELC)', mask: 0x10 },
+  { name: 'A (Anycast)', mask: 0x08 },
+];
+
 /** Router Capability TLV flags (RFC 7981 Section 2): S = 0x01, D = 0x02. */
 const ROUTER_CAP_FLAGS: { name: string; mask: number }[] = [
   { name: 'S (Flooded across domain)', mask: 0x01 },
@@ -152,7 +161,8 @@ function parseSidLabelSubTlv(sub: PacketReader): ParsedField {
   }
   if (data.length === 3) {
     const [d0 = 0, d1 = 0, d2 = 0] = data;
-    const label = ((d0 & 0xff) << 16) | ((d1 & 0xff) << 8) | (d2 & 0xff);
+    // 3-octet SID/Label: only the rightmost 20 bits are the MPLS label / SID.
+    const label = (((d0 & 0xff) << 16) | ((d1 & 0xff) << 8) | (d2 & 0xff)) & 0xfffff;
     return { name: 'SID/Label', value: label, displayValue: `Label ${label} (${toHex(label, 6)})`, offset: off, length: 3 };
   }
   return { name: 'SID/Label', value: bytesToHex(data), displayValue: bytesToHex(data), offset: off, length: data.length };
@@ -178,18 +188,42 @@ function parseRangeBlocks(sub: PacketReader, label: string): ParsedField[] {
     const rangeChildren: ParsedField[] = [];
     let rangeLength = 3;
     if (sub.remaining >= 2) {
+      const subTypeOff = sub.absoluteOffset;
       const subType = sub.readUint8();
       const subLen = sub.readUint8();
-      if (subLen <= sub.remaining) {
+      if (subLen > sub.remaining) {
+        // Truncated sub-TLV: consume every remaining byte so the outer range
+        // loop never re-interprets the sub-TLV value as another range header,
+        // and report the actual bytes present consistently in length/offset.
+        const actualLen = sub.remaining;
+        const data = sub.readBytes(actualLen);
+        rangeChildren.push({
+          name: `Sub-TLV ${subType}`,
+          value: data,
+          displayValue: `${subLen}B declared, ${actualLen}B present (truncated)`,
+          offset: subTypeOff,
+          length: 2 + actualLen,
+          isError: true,
+          tags: ['Truncated'],
+        });
+        rangeLength += 2 + actualLen;
+      } else {
+        const subValOff = sub.absoluteOffset;
         const subVal = sub.createSubReader(subLen);
         if (subType === 1) {
           rangeChildren.push(parseSidLabelSubTlv(subVal));
         } else {
           const data = subVal.readRemaining();
-          rangeChildren.push({ name: `Sub-TLV ${subType}`, value: bytesToHex(data), displayValue: `${subLen}B`, offset: subVal.absoluteOffset - subLen, length: subLen });
+          rangeChildren.push({ name: `Sub-TLV ${subType}`, value: bytesToHex(data), displayValue: `${subLen}B`, offset: subValOff, length: subLen });
         }
         rangeLength += 2 + subLen;
       }
+    } else if (sub.remaining > 0) {
+      // 1-2 stray bytes after a range: consume them so the cursor advances.
+      const strayOff = sub.absoluteOffset;
+      const stray = sub.readRemaining();
+      rangeChildren.push({ name: 'Trailing', value: stray, displayValue: bytesToHex(stray), offset: strayOff, length: stray.length });
+      rangeLength += stray.length;
     }
     children.push({
       name: `${label} Range ${idx}`,
@@ -201,18 +235,28 @@ function parseRangeBlocks(sub: PacketReader, label: string): ParsedField[] {
     });
     idx++;
   }
+  if (sub.remaining > 0) {
+    const restOff = sub.absoluteOffset;
+    const rest = sub.readRemaining();
+    children.push({ name: `${label} Trailing`, value: rest, displayValue: bytesToHex(rest), offset: restOff, length: rest.length });
+  }
   return children;
 }
 
-/** Router Capability (TLV 242) sub-TLVs (RFC 4971 / RFC 8667 / RFC 9352). */
-function parseRouterCapabilitySubTlvs(sub: PacketReader): ParsedField[] {
+/** Router Capability (TLV 242) sub-TLVs (RFC 4971 / RFC 8667 / RFC 9352 / RFC 9350). */
+function parseRouterCapabilitySubTlvs(sub: PacketReader): { fields: ParsedField[]; hasSrv6SubTlv: boolean } {
   const fields: ParsedField[] = [];
+  let hasSrv6SubTlv = false;
   while (sub.remaining >= 2) {
     const stType = sub.readUint8();
     const stLen = sub.readUint8();
     if (stLen > sub.remaining) break;
     const stOff = sub.absoluteOffset;
     const val = sub.createSubReader(stLen);
+    // SRv6 Capabilities (25), Node/Link MSD (23) and FAD (26) make the
+    // enclosing Router Capability advertisement SRv6-related; SR-MPLS uses
+    // SR-Capabilities (2), SR-Algorithm (19), SRLB (22), etc.
+    if (stType === 23 || stType === 25 || stType === 26) hasSrv6SubTlv = true;
 
     if (stType === 2) {
       fields.push({ name: 'SR-Capabilities Sub-TLV (2)', value: stType, displayValue: 'SR-Capabilities (SRGB)', offset: stOff, length: stLen, children: parseRangeBlocks(val, 'SR') });
@@ -245,30 +289,82 @@ function parseRouterCapabilitySubTlvs(sub: PacketReader): ParsedField[] {
       const off = val.absoluteOffset;
       const flags = val.readUint16();
       const oFlag = (flags & 0x4000) !== 0;
+      const children: ParsedField[] = [
+        {
+          name: 'Flags (O-flag)',
+          value: flags,
+          displayValue: `O: ${oFlag ? 1 : 0}, Reserved: ${toHex(flags & 0xbfff, 4)}`,
+          offset: off,
+          length: 2,
+          bitOffset: 1,
+          bitLength: 1,
+        },
+      ];
+      // Optional sub-sub-TLVs follow the 2-octet Flags field (RFC 9352 §2).
+      if (val.remaining > 0) parseSidStructureSubSubTlvs(val, children);
       fields.push({
         name: 'SRv6 Capabilities Sub-TLV (25)',
         value: flags,
         displayValue: `O-flag: ${oFlag ? 1 : 0}, Flags: ${toHex(flags, 4)}`,
         offset: stOff,
         length: stLen,
-        children: [
-          {
-            name: 'Flags (O-flag)',
-            value: flags,
-            displayValue: `O: ${oFlag ? 1 : 0}, Reserved: ${toHex(flags & 0xbfff, 4)}`,
-            offset: off,
-            length: 2,
-            bitOffset: 1,
-            bitLength: 1,
-          },
-        ],
+        children,
       });
+    } else if (stType === 26 && val.remaining >= 4) {
+      // Flexible Algorithm Definition (FAD) sub-TLV (RFC 9350 Section 5.1):
+      // Flex-Algorithm(1) | Metric-Type(1) | Calc-Type(1) | Priority(1) | sub-TLVs.
+      const off = val.absoluteOffset;
+      const flexAlgo = val.readUint8();
+      const metricType = val.readUint8();
+      const calcType = val.readUint8();
+      const priority = val.readUint8();
+      const fadChildren: ParsedField[] = [
+        { name: 'Flex-Algorithm', value: flexAlgo, displayValue: `${flexAlgo}`, offset: off, length: 1 },
+        { name: 'Metric-Type', value: metricType, displayValue: `${metricType}`, offset: off + 1, length: 1 },
+        { name: 'Calc-Type', value: calcType, displayValue: `${calcType}`, offset: off + 2, length: 1 },
+        { name: 'Priority', value: priority, displayValue: `${priority}`, offset: off + 3, length: 1 },
+      ];
+      while (val.remaining >= 2) {
+        const sstOff = val.absoluteOffset;
+        const sstType = val.readUint8();
+        const sstLen = val.readUint8();
+        const actualLen = Math.min(sstLen, val.remaining);
+        const data = val.readBytes(actualLen);
+        fadChildren.push({
+          name: `FAD Sub-TLV ${sstType}`,
+          value: bytesToHex(data),
+          displayValue: `${sstLen}B` + (actualLen < sstLen ? ` (${actualLen}B present, truncated)` : ''),
+          offset: sstOff,
+          length: 2 + actualLen,
+          isError: actualLen < sstLen ? true : undefined,
+          tags: actualLen < sstLen ? ['Truncated'] : undefined,
+        });
+        if (actualLen < sstLen) break;
+      }
+      fields.push({
+        name: 'Flexible Algorithm Definition (FAD) Sub-TLV (26)',
+        value: flexAlgo,
+        displayValue: `Flex-Algo: ${flexAlgo}, Metric-Type: ${metricType}, Calc-Type: ${calcType}, Priority: ${priority}`,
+        offset: stOff,
+        length: stLen,
+        children: fadChildren,
+      });
+    } else if (stType === 12 && val.remaining >= 16) {
+      // IPv6 TE Router ID sub-TLV (RFC 9346 Section 3.3): 16-octet IPv6 address.
+      const off = val.absoluteOffset;
+      const id = bytesToIPv6(val.readBytes(16));
+      fields.push({ name: 'IPv6 TE Router ID Sub-TLV (12)', value: id, displayValue: id, offset: stOff, length: stLen, children: [{ name: 'IPv6 TE Router ID', value: id, displayValue: id, offset: off, length: 16 }] });
+    } else if (stType === 11 && val.remaining >= 4) {
+      // IPv4 TE Router ID sub-TLV (RFC 9346 Section 3.3): 4-octet IPv4 address.
+      const off = val.absoluteOffset;
+      const id = bytesToIPv4(val.readBytes(4));
+      fields.push({ name: 'IPv4 TE Router ID Sub-TLV (11)', value: id, displayValue: id, offset: stOff, length: stLen, children: [{ name: 'IPv4 TE Router ID', value: id, displayValue: id, offset: off, length: 4 }] });
     } else {
       const data = val.readRemaining();
       fields.push({ name: `Router Capability Sub-TLV ${stType}`, value: bytesToHex(data), displayValue: `${stLen}B`, offset: stOff, length: stLen });
     }
   }
-  return fields;
+  return { fields, hasSrv6SubTlv };
 }
 
 /** Generic sub-sub-TLV skip helper (raw hex child field). */
@@ -354,7 +450,34 @@ function parseBierInfoSubTlv(val: PacketReader, stOff: number, stLen: number): {
     if (sstLen > val.remaining) break;
     const sstOff = val.absoluteOffset;
     const sst = val.createSubReader(sstLen);
-    if (sstType === 6 && sst.remaining >= 4) {
+    if (sstType === 1 && sst.remaining >= 4) {
+      // BIER MPLS Encapsulation (RFC 8401 6.2): Max SI(1) | BS Len(4 bits) +
+      // Label(20 bits). Length is 4; trailing bytes are ignored.
+      const off = sst.absoluteOffset;
+      const maxSi = sst.readUint8();
+      const bslLabel = sst.readUint8();
+      const label = (((bslLabel & 0x0f) << 16) | (sst.readUint8() << 8) | sst.readUint8()) >>> 0;
+      const bsl = (bslLabel & 0xf0) >>> 4;
+      const bslBits = bsl >= 1 && bsl <= 3 ? 1 << (bsl + 5) : 0;
+      const bslDisplay = bslBits > 0 ? `${bslBits} bits (BSL ${bsl})` : `Reserved (BSL ${bsl})`;
+      const sstChildren: ParsedField[] = [
+        { name: 'Max-SI', value: maxSi, displayValue: `${maxSi}`, offset: off, length: 1 },
+        { name: 'BitString Length (BSL)', value: bsl, displayValue: bslBits > 0 ? `${bslBits} bits` : `Reserved (${bsl})`, offset: off + 1, length: 1, bitOffset: 0, bitLength: 4 },
+        { name: 'Label', value: label, displayValue: `Label ${label} (0x${label.toString(16).padStart(5, '0')})`, offset: off + 1, length: 3, bitOffset: 4, bitLength: 20 },
+      ];
+      if (sst.remaining > 0) {
+        const extra = sst.readRemaining();
+        sstChildren.push({ name: 'Extension (ignored)', value: bytesToHex(extra), displayValue: `${extra.length}B (ignored)`, offset: off + 4, length: extra.length });
+      }
+      children.push({
+        name: 'BIER MPLS Encapsulation (Sub-sub-TLV 1)',
+        value: label,
+        displayValue: `Max-SI: ${maxSi}, BSL: ${bslDisplay}, Label: ${label}`,
+        offset: sstOff,
+        length: sstLen,
+        children: sstChildren,
+      });
+    } else if (sstType === 6 && sst.remaining >= 4) {
       // BIERv6/G-BIER Encapsulation (cd_feature_bierv6_2_message_format):
       // MAX SI(1) | BSL(4b, high nibble of byte 1) + BIFT-ID(20b: low nibble of
       // byte 1, byte 2, byte 3). No BFR-Prefix; any trailing bytes are ignored.
@@ -478,6 +601,20 @@ export function parseIsisPrefixSubTlvs(
         sidChildren.push({ name: 'SID (Index)', value: index, displayValue: `Index ${index}`, offset: indexOff, length: 4 });
       }
       fields.push({ name: 'Prefix-SID Sub-TLV (3)', value: algorithm, displayValue: algoName, offset: stOff, length: stLen, children: sidChildren });
+    } else if (stType === 4 && val.remaining >= 1) {
+      // Prefix Attribute Flags sub-TLV (RFC 7794): 1-octet flags
+      // (X/R/N/E/A; later bits reserved).
+      const off = val.absoluteOffset;
+      const flags = val.readUint8();
+      const flagsField = flagField(flags, PREFIX_ATTR_FLAGS, off, 'Prefix Attribute Flags');
+      fields.push({
+        name: 'Prefix Attribute Flags Sub-TLV (4)',
+        value: flags,
+        displayValue: flagsField.displayValue ?? `${flags}`,
+        offset: stOff,
+        length: stLen,
+        children: [flagsField],
+      });
     } else if (stType === 32) {
       const bier = parseBierInfoSubTlv(val, stOff, stLen);
       fields.push(bier.field);
@@ -656,9 +793,14 @@ export function parseIsisSrTlv(tlvType: number, subReader: PacketReader, baseOff
     const flagOff = baseOffset + 4;
     const sFlag = (flags & 0x01) !== 0;
     const dFlag = (flags & 0x02) !== 0;
+    const capSubs = parseRouterCapabilitySubTlvs(subReader);
     return {
       name: 'Router Capability (242)',
-      docKeyHint: 'cd_feature_segment_routing_message_ISIS',
+      // Router Capability becomes an SRv6 document when it carries SRv6
+      // sub-TLVs (25/23/26); plain SR-MPLS capability stays with the SR-MPLS doc.
+      docKeyHint: capSubs.hasSrv6SubTlv
+        ? 'cd_feature_segment_routing_ipv6_message_1'
+        : 'cd_feature_segment_routing_message_ISIS',
       fields: [
         { name: 'Router ID', value: routerId, displayValue: routerId, offset: baseOffset, length: 4 },
         {
@@ -677,7 +819,7 @@ export function parseIsisSrTlv(tlvType: number, subReader: PacketReader, baseOff
             bitLength: 1,
           })),
         },
-        ...parseRouterCapabilitySubTlvs(subReader),
+        ...capSubs.fields,
       ],
     };
   }

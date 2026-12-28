@@ -514,17 +514,20 @@ describe('Phase 1 Network parsers', () => {
     expect(ck3?.isError).toBeFalsy();
     expect(ck3?.tags ?? []).toContain('Checksum OK');
 
-    // SPFC (32 bytes): bytes 24-27 = Subscriber (0x11223344), bytes 28-31 = Delaysum (0x55667788)
+    // SPFC (32 bytes, cd_feature_spfc_message Fig. 1): Type=170 (0xAA), Code=0,
+    // bytes 24-27 = Delaysum (0x55667788), bytes 28-31 = Subscriber (0x11223344)
     const spfc = new Uint8Array(32);
-    spfc.set(u32be(0x11223344), 24);
-    spfc.set(u32be(0x55667788), 28);
+    spfc[0] = 170;
+    spfc[1] = 0;
+    spfc.set(u32be(0x55667788), 24);
+    spfc.set(u32be(0x11223344), 28);
     const decSpfc = decodePacket(bytesToHex(spfc), { startProtocol: 'spfc' });
     assertPacketInvariants(decSpfc);
     expect(decSpfc.layers[0]?.docKey).toBe('cd_feature_spfc_message');
-    const subField = findField(decSpfc.layers[0]!.fields, (f) => f.name.toLowerCase().includes('subscriber'));
     const delayField = findField(decSpfc.layers[0]!.fields, (f) => f.name.toLowerCase().includes('delay'));
-    expect(subField?.offset).toBe(24);
-    expect(delayField?.offset).toBe(28);
+    const subField = findField(decSpfc.layers[0]!.fields, (f) => f.name.toLowerCase().includes('subscriber'));
+    expect(delayField?.offset).toBe(24);
+    expect(subField?.offset).toBe(28);
   });
 });
 

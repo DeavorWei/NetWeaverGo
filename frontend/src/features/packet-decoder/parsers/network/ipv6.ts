@@ -23,6 +23,10 @@ const at = (bs: Uint8Array, i: number): number => bs[i] ?? 0;
 const IPV6_EXT_HEADERS = new Set<number>([0, 43, 44, 51, 60, 135]);
 const MAX_EXT_CHAIN = 32;
 const BIERV6_BSL_BITS: Record<number, number> = { 1: 64, 2: 128, 3: 256, 4: 512, 5: 1024 };
+/** Huawei BIERv6 doc reserves BSL values 0/4/5 (only 1/2/3 are supported). */
+function bierBslReservedHint(bsl: number): boolean {
+  return bsl === 0 || bsl === 4 || bsl === 5;
+}
 
 const SRH_TLV_TYPES: Record<number, string> = {
   0: 'Pad1',
@@ -59,7 +63,7 @@ function resolveNext(currentProto: number): NextRef {
 /**
  * Decode one HBH/Destination-Options TLV option (bounded by the options sub-reader).
  */
-function parseOption(reader: PacketReader, optStart: number): ParsedField {
+function parseOption(reader: PacketReader, optStart: number, isHopByHop: boolean): ParsedField {
   const optType = reader.readUint8();
   if (optType === 0x00) {
     return {
@@ -69,6 +73,18 @@ function parseOption(reader: PacketReader, optStart: number): ParsedField {
       description: '1-byte padding option (RFC 8200 Section 4.2)',
       offset: optStart,
       length: 1,
+    };
+  }
+  if (reader.remaining < 1) {
+    return {
+      name: `IPv6 Option (${toHex(optType, 2)})`,
+      value: optType,
+      displayValue: `Option ${toHex(optType, 2)} (truncated: missing Length byte)`,
+      description: 'IPv6 option is truncated before its Length byte',
+      offset: optStart,
+      length: 1,
+      isError: true,
+      tags: ['Truncated'],
     };
   }
   const optLen = reader.readUint8();
@@ -112,34 +128,80 @@ function parseOption(reader: PacketReader, optStart: number): ParsedField {
   }
 
   if (optType === 0x7a || optType === 0x3e || optType === 0x70) {
-    // Huawei BIERv6 HBH/DOH option: BIER header (RFC 8296) carried in IPv6 options.
+    // Huawei BIERv6 HBH/DOH option: full BIERv6 header (cd_feature_bierv6_1_message_format).
     if (optData.length >= 12) {
       const w = (b: number): number => ((at(optData, b) << 24) | (at(optData, b + 1) << 16) | (at(optData, b + 2) << 8) | at(optData, b + 3)) >>> 0;
       const word1 = w(0);
       const word2 = w(4);
       const word3 = w(8);
       const biftId = word1 >>> 12;
+      const biftBsl = (biftId >>> 16) & 0x0f;
+      const subDomain = (biftId >>> 8) & 0xff;
+      const setId = biftId & 0xff;
       const tc = (word1 >>> 9) & 0x07;
       const sBit = (word1 >>> 8) & 0x01;
       const ttl = word1 & 0xff;
+      const nibble = (word2 >>> 28) & 0x0f;
+      const ver = (word2 >>> 24) & 0x0f;
       const bsl = (word2 >>> 20) & 0x0f;
       const entropy = word2 & 0xfffff;
+      const oam = (word3 >>> 30) & 0x03;
+      const rsv = (word3 >>> 28) & 0x03;
+      const dscp = (word3 >>> 22) & 0x3f;
+      const proto = (word3 >>> 16) & 0x3f;
       const bfirId = word3 & 0xffff;
-      const bitString = optData.subarray(12);
+      const bslBits = BIERV6_BSL_BITS[bsl] ?? null;
+      const expectedBsBytes = bslBits !== null ? bslBits / 8 : null;
+      const bitString = expectedBsBytes !== null && expectedBsBytes <= optData.length - 12
+        ? optData.subarray(12, 12 + expectedBsBytes)
+        : optData.subarray(12);
+      const protoName = proto === 4 ? 'IPv4' : proto === 6 ? 'IPv6' : proto === 3 ? 'Ethernet' : proto === 0 ? 'fixed 0 (reserved in BIERv6)' : `Proto ${proto}`;
+      const children: ParsedField[] = [
+        {
+          name: 'BIFT-ID',
+          value: biftId,
+          displayValue: `${biftId} (${toHex(biftId, 5)}): BSL=${biftBsl}, Sub-Domain=${subDomain}, Set ID=${setId}`,
+          offset: optStart + 2,
+          length: 4,
+          bitOffset: 0,
+          bitLength: 20,
+          children: [
+            { name: 'BSL', value: biftBsl, displayValue: `${biftBsl}`, offset: optStart + 2, length: 4, bitOffset: 0, bitLength: 4 },
+            { name: 'Sub-Domain', value: subDomain, displayValue: `${subDomain}`, offset: optStart + 2, length: 4, bitOffset: 4, bitLength: 8 },
+            { name: 'Set ID', value: setId, displayValue: `${setId}`, offset: optStart + 2, length: 4, bitOffset: 12, bitLength: 8 },
+          ],
+        },
+        { name: 'Traffic Class (TC)', value: tc, displayValue: `${tc}`, offset: optStart + 2, length: 4, bitOffset: 20, bitLength: 3 },
+        { name: 'S bit', value: sBit, displayValue: `${sBit}`, offset: optStart + 2, length: 4, bitOffset: 23, bitLength: 1 },
+        { name: 'TTL', value: ttl, displayValue: `${ttl}`, offset: optStart + 2, length: 4, bitOffset: 24, bitLength: 8 },
+        { name: 'Nibble', value: nibble, displayValue: `${toHex(nibble, 1)} (Huawei BIERv6: fixed 0 / reserved; RFC 8296 BIER nibble = 5)`, offset: optStart + 6, length: 4, bitOffset: 0, bitLength: 4 },
+        { name: 'Ver', value: ver, displayValue: `${ver}`, offset: optStart + 6, length: 4, bitOffset: 4, bitLength: 4 },
+        { name: 'BitString Length (BSL)', value: bsl, displayValue: `${bslBits !== null ? bslBits : 'Reserved'} bits (BSL=${bsl})${bierBslReservedHint(bsl) ? ' [reserved by Huawei BIERv6 doc]' : ''}`, offset: optStart + 6, length: 4, bitOffset: 8, bitLength: 4 },
+        { name: 'Entropy', value: entropy, displayValue: `${toHex(entropy, 5)}`, offset: optStart + 6, length: 4, bitOffset: 12, bitLength: 20 },
+        { name: 'OAM', value: oam, displayValue: `${oam}`, offset: optStart + 10, length: 4, bitOffset: 0, bitLength: 2 },
+        { name: 'Rsv', value: rsv, displayValue: `${rsv} (must be 0)`, offset: optStart + 10, length: 4, bitOffset: 2, bitLength: 2 },
+        { name: 'DSCP', value: dscp, displayValue: `${dscp}`, offset: optStart + 10, length: 4, bitOffset: 4, bitLength: 6 },
+        { name: 'Proto', value: proto, displayValue: `${protoName} (${proto})`, offset: optStart + 10, length: 4, bitOffset: 10, bitLength: 6 },
+        { name: 'BFIR-ID', value: bfirId, displayValue: `${bfirId}`, offset: optStart + 10, length: 4, bitOffset: 16, bitLength: 16 },
+        { name: 'BitString', value: bytesToHex(bitString), displayValue: bytesToHex(bitString), offset: optStart + 14, length: bitString.length },
+      ];
+      if (bierBslReservedHint(bsl)) {
+        children.push({
+          name: 'BSL Reserved Hint',
+          value: bsl,
+          displayValue: `BSL=${bsl} is reserved/unsupported by the Huawei BIERv6 document (supported: 1=64, 2=128, 3=256 bits)`,
+          offset: optStart + 6,
+          length: 4,
+          bitOffset: 8,
+          bitLength: 4,
+          tags: ['Warning'],
+        });
+      }
       return {
         name: 'BIERv6 Option',
-        displayValue: `BIERv6 Option (${toHex(optType, 2)}): BIFT-ID ${biftId}, BSL ${BIERV6_BSL_BITS[bsl] ?? bsl * 64} bits, BFIR-ID ${bfirId}`,
-        description: 'BIERv6 option (BIER header inside IPv6 extension option)',
-        children: [
-          { name: 'BIFT-ID', value: biftId, displayValue: `${biftId} (${toHex(biftId, 5)})`, offset: optStart + 2, length: 4, bitOffset: 0, bitLength: 20 },
-          { name: 'Traffic Class (TC)', value: tc, displayValue: `${tc}`, offset: optStart + 2, length: 4, bitOffset: 20, bitLength: 3 },
-          { name: 'S bit', value: sBit, displayValue: `${sBit}`, offset: optStart + 2, length: 4, bitOffset: 23, bitLength: 1 },
-          { name: 'TTL', value: ttl, displayValue: `${ttl}`, offset: optStart + 2, length: 4, bitOffset: 24, bitLength: 8 },
-          { name: 'BitString Length (BSL)', value: bsl, displayValue: `${BIERV6_BSL_BITS[bsl] ?? bsl * 64} bits (BSL=${bsl})`, offset: optStart + 6, length: 4, bitOffset: 8, bitLength: 4 },
-          { name: 'Entropy', value: entropy, displayValue: `${toHex(entropy, 5)}`, offset: optStart + 6, length: 4, bitOffset: 12, bitLength: 20 },
-          { name: 'BFIR-ID', value: bfirId, displayValue: `${bfirId}`, offset: optStart + 10, length: 4, bitOffset: 16, bitLength: 16 },
-          { name: 'BitString', value: bytesToHex(bitString), displayValue: bytesToHex(bitString), offset: optStart + 14, length: bitString.length },
-        ],
+        displayValue: `BIERv6 Option (${toHex(optType, 2)}): BIFT-ID ${biftId} (BSL=${biftBsl}, Sub-Domain=${subDomain}, Set ID=${setId}), BSL ${bslBits ?? 'reserved'} bits, BFIR-ID ${bfirId}`,
+        description: 'BIERv6 option (BIERv6 header inside IPv6 extension option, cd_feature_bierv6_1_message_format)',
+        children,
         ...common,
       };
     }
@@ -163,6 +225,84 @@ function parseOption(reader: PacketReader, optStart: number): ParsedField {
     };
   }
 
+  if ((optType === 0x1e || optType === 0x11) && isHopByHop) {
+    // Huawei HBH Network Slicing Option (cd_feature_segment_routing_ipv6_message):
+    // Flags (1B, MSB F=Force Slice Forwarding) + Reserved (3B) + Slice ID (4B).
+    if (optData.length >= 8) {
+      const flags = at(optData, 0);
+      const reserved = (at(optData, 1) << 16) | (at(optData, 2) << 8) | at(optData, 3);
+      const sliceId = ((at(optData, 4) << 24) | (at(optData, 5) << 16) | (at(optData, 6) << 8) | at(optData, 7)) >>> 0;
+      const forceSlice = (flags >>> 7) & 0x01;
+      const sliceChildren: ParsedField[] = [
+        {
+          name: 'Flags',
+          value: flags,
+          displayValue: `${toHex(flags, 2)} (F:${forceSlice})`,
+          description: '切片选项标志位: 最高位 F = Force Slice Forwarding',
+          offset: optStart + 2,
+          length: 1,
+          children: [
+            {
+              name: 'Force Slice Forwarding (F)',
+              value: forceSlice,
+              displayValue: `${forceSlice}`,
+              offset: optStart + 2,
+              length: 1,
+              bitOffset: 0,
+              bitLength: 1,
+            },
+          ],
+        },
+        { name: 'Reserved', value: reserved, displayValue: `${toHex(reserved, 6)} (24-bit reserved)`, offset: optStart + 3, length: 3 },
+        { name: 'Slice ID', value: sliceId, displayValue: `${sliceId} (${toHex(sliceId, 8)})`, offset: optStart + 6, length: 4 },
+      ];
+      if (optData.length > 8) {
+        const extra = optData.subarray(8);
+        sliceChildren.push({ name: 'Padding / Extra Option Data', value: bytesToHex(extra), displayValue: `${extra.length} byte(s): ${bytesToHex(extra)}`, offset: optStart + 10, length: extra.length });
+      }
+      return {
+        name: 'Huawei Network Slicing Option',
+        displayValue: `Huawei Network Slicing Option (${toHex(optType, 2)}): Flags ${toHex(flags, 2)} (F=${forceSlice}), Slice ID ${sliceId}`,
+        description: 'Huawei HBH 网络切片选项 (cd_feature_segment_routing_ipv6_message): Flags + Reserved + Slice ID + Padding Options',
+        children: sliceChildren,
+        ...common,
+      };
+    }
+  }
+
+  if ((optType === 0x1e || optType === 0x11) && !isHopByHop) {
+    // Huawei DOH APN6 Option (cd_feature_segment_routing_ipv6_message):
+    // APN-ID-Type(1) + Flags(1) + APN-Para-Type(2) + APN ID(4) + optional Intent(4)
+    // + optional APN-Para (4B per parameter).
+    if (optData.length >= 8) {
+      const apnIdType = at(optData, 0);
+      const flags = at(optData, 1);
+      const paraType = (at(optData, 2) << 8) | at(optData, 3);
+      const apnId = ((at(optData, 4) << 24) | (at(optData, 5) << 16) | (at(optData, 6) << 8) | at(optData, 7)) >>> 0;
+      const apnChildren: ParsedField[] = [
+        { name: 'APN-ID-Type', value: apnIdType, displayValue: `${apnIdType}`, offset: optStart + 2, length: 1, description: 'APN-ID 的类型' },
+        { name: 'Flags', value: flags, displayValue: `${toHex(flags, 2)}`, offset: optStart + 3, length: 1, description: '当前未定义' },
+        { name: 'APN-Para-Type', value: paraType, displayValue: `${toHex(paraType, 4)}`, offset: optStart + 4, length: 2, description: 'APN-Para 的类型 (带宽/时延/抖动/丢包率), 暂未使用' },
+        { name: 'APN ID', value: apnId, displayValue: `${apnId} (${toHex(apnId, 8)})`, offset: optStart + 6, length: 4, description: '应用唯一对应的 APN 标识信息编号' },
+      ];
+      if (optData.length >= 12) {
+        const intent = ((at(optData, 8) << 24) | (at(optData, 9) << 16) | (at(optData, 10) << 8) | at(optData, 11)) >>> 0;
+        apnChildren.push({ name: 'Intent', value: intent, displayValue: `${intent} (${toHex(intent, 8)})`, offset: optStart + 10, length: 4, description: '可选: 向网络提出的一组意图需求' });
+      }
+      if (optData.length > 12) {
+        const para = optData.subarray(12);
+        apnChildren.push({ name: 'APN-Para', value: bytesToHex(para), displayValue: optData.length >= 16 ? `${optData.length - 12} bytes (${bytesToHex(para)})` : `${para.length} byte(s): ${bytesToHex(para)}`, offset: optStart + 14, length: para.length, description: '可选: 网络性能需求参数, 每个参数 4 字节' });
+      }
+      return {
+        name: 'APN6 Option',
+        displayValue: `APN6 Option (${toHex(optType, 2)}): APN-ID-Type ${apnIdType}, Flags ${toHex(flags, 2)}, APN ID ${apnId}, APN-Para-Type ${toHex(paraType, 4)}`,
+        description: 'Huawei DOH APN6 选项: APN-ID-Type + Flags + APN-Para-Type + APN ID + optional Intent + APN-Para',
+        children: apnChildren,
+        ...common,
+      };
+    }
+  }
+
   return {
     name: `IPv6 Option (${toHex(optType, 2)})`,
     displayValue: `Option ${toHex(optType, 2)} (Length: ${optLen})`,
@@ -171,7 +311,7 @@ function parseOption(reader: PacketReader, optStart: number): ParsedField {
 }
 
 /** Hop-by-Hop (0) / Destination Options (60) header. */
-function parseOptionsHeader(reader: PacketReader, ext: PacketReader, extOffset: number, isHopByHop: boolean, context: ParseContext): { next: number; length: number } {
+function parseOptionsHeader(reader: PacketReader, ext: PacketReader, extOffset: number, isHopByHop: boolean, context: ParseContext): { next: number; length: number; jumboPayloadLength: number | null } {
   const next = ext.readUint8();
   const extLenUnits = ext.readUint8();
   const title = isHopByHop ? 'Hop-by-Hop Options Header' : 'Destination Options Header';
@@ -179,15 +319,27 @@ function parseOptionsHeader(reader: PacketReader, ext: PacketReader, extOffset: 
   const options = ext.createSubReader(Math.max(0, totalLen - 2));
   const optionFields: ParsedField[] = [];
   let guard = 0;
-  while (options.remaining >= 2 && guard++ < 64) {
+  // Options are Type/Length/Value except Pad1 (single byte), so a trailing
+  // single-byte Pad1 is valid: loop while at least one byte remains.
+  while (options.remaining >= 1 && guard++ < 64) {
     const optStart = extOffset + 2 + ((totalLen - 2) - options.remaining);
-    optionFields.push(parseOption(options, optStart));
+    optionFields.push(parseOption(options, optStart, isHopByHop));
   }
   if (options.remaining > 0) options.skip(options.remaining);
 
   const hasBier = optionFields.some((f) => f.name.startsWith('BIERv6'));
   if (hasBier) {
     context.metadata.hasBierv6 = true;
+  }
+  let jumboPayloadLength: number | null = null;
+  for (const optField of optionFields) {
+    if (optField.name === 'Jumbo Payload Option') {
+      const jumboChild = optField.children?.find((c) => c.name === 'Jumbo Payload Length');
+      if (jumboChild && typeof jumboChild.value === 'number') {
+        jumboPayloadLength = jumboChild.value;
+        context.metadata.jumboPayloadLength = jumboChild.value;
+      }
+    }
   }
   reader.customField(
     title,
@@ -204,11 +356,11 @@ function parseOptionsHeader(reader: PacketReader, ext: PacketReader, extOffset: 
       ],
     },
   );
-  return { next, length: totalLen };
+  return { next, length: totalLen, jumboPayloadLength };
 }
 
 /** Routing header (43) incl. SRH Type 4. */
-function parseRoutingHeader(reader: PacketReader, ext: PacketReader, extOffset: number): { next: number; length: number } {
+function parseRoutingHeader(reader: PacketReader, ext: PacketReader, extOffset: number): { next: number; length: number; isSrh: boolean } {
   const next = ext.readUint8();
   const extLenUnits = ext.readUint8();
   const routingType = ext.readUint8();
@@ -257,13 +409,38 @@ function parseRoutingHeader(reader: PacketReader, ext: PacketReader, extOffset: 
         children: segments,
       });
     }
-    // SRH TLVs in the remaining bytes of the routing header.
+    // SRH TLVs in the remaining bytes of the routing header. Pad1 is a
+    // single byte with no Length field, so the loop must accept 1 remaining
+    // byte and consume Pad1 without reading a Length octet.
     let guard = 0;
-    while (ext.remaining >= 2 && guard++ < 32) {
+    while (ext.remaining >= 1 && guard++ < 32) {
       const tlvOffset = extOffset + (totalLen - ext.remaining);
       const tlvType = ext.readUint8();
+      if (tlvType === 0) {
+        children.push({
+          name: 'SRH TLV: Pad1',
+          value: 0,
+          displayValue: 'Pad1 (Type 0, 1 byte)',
+          description: 'SRH Pad1 TLV (RFC 8754 Section 2.4): one-byte padding, no Length field',
+          offset: tlvOffset,
+          length: 1,
+        });
+        continue;
+      }
+      if (ext.remaining < 1) {
+        children.push({
+          name: `SRH TLV: ${SRH_TLV_TYPES[tlvType] ?? `SRH TLV ${tlvType}`}`,
+          value: tlvType,
+          displayValue: `${SRH_TLV_TYPES[tlvType] ?? `SRH TLV ${tlvType}`} (Type ${tlvType}, truncated: missing Length byte)`,
+          offset: tlvOffset,
+          length: 1,
+          isError: true,
+          tags: ['Truncated'],
+        });
+        break;
+      }
       const tlvLen = ext.readUint8();
-      const tlvData = ext.createSubReader(tlvType === 0 ? 0 : tlvLen).readRemaining();
+      const tlvData = ext.createSubReader(tlvLen).readRemaining();
       const tlvName = SRH_TLV_TYPES[tlvType] ?? `SRH TLV ${tlvType}`;
       const tlvChildren: ParsedField[] = [];
       if (tlvType === 5 && tlvData.length >= 6) {
@@ -297,7 +474,7 @@ function parseRoutingHeader(reader: PacketReader, ext: PacketReader, extOffset: 
         displayValue: `${tlvName} (Type ${tlvType}, Length ${tlvLen})`,
         description: 'SRH TLV (RFC 8754 Section 2.4 / Huawei IFIT OAM TLV)',
         offset: tlvOffset,
-        length: tlvType === 0 ? 1 : 2 + tlvData.length,
+        length: 2 + tlvData.length,
         children: tlvChildren.length > 0 ? tlvChildren : undefined,
       });
     }
@@ -317,13 +494,13 @@ function parseRoutingHeader(reader: PacketReader, ext: PacketReader, extOffset: 
       children,
     },
   );
-  return { next, length: totalLen };
+  return { next, length: totalLen, isSrh: routingType === 4 };
 }
 
 /** Fragment header (44): 8 fixed bytes. */
 function parseFragmentHeader(reader: PacketReader, ext: PacketReader, extOffset: number): { next: number; length: number; offset: number; more: boolean } {
   const next = ext.readUint8();
-  ext.readUint8(); // Reserved
+  const reservedByte = ext.readUint8(); // Reserved: shown with its real byte value
   const fragOffsetFlags = ext.readUint16();
   const fragOffset = (fragOffsetFlags >> 3) * 8;
   const more = (fragOffsetFlags & 0x01) === 1;
@@ -338,7 +515,7 @@ function parseFragmentHeader(reader: PacketReader, ext: PacketReader, extOffset:
       description: 'IPv6 分片扩展头 (RFC 8200 Section 4.5), 固定 8 字节',
       children: [
         { name: 'Next Header', value: next, displayValue: nextHeaderName(next), offset: extOffset, length: 1 },
-        { name: 'Reserved', value: 0, displayValue: toHex(0, 2), offset: extOffset + 1, length: 1 },
+        { name: 'Reserved', value: reservedByte, displayValue: toHex(reservedByte, 2), description: '保留字段 (8 bit), 发送方必须置 0, 接收方忽略', offset: extOffset + 1, length: 1 },
         { name: 'Fragment Offset', value: fragOffset, displayValue: `${fragOffset} bytes (unit ${fragOffsetFlags >> 3})`, offset: extOffset + 2, length: 2, bitOffset: 0, bitLength: 13 },
         { name: 'Res', value: (fragOffsetFlags >> 1) & 0x03, displayValue: `${(fragOffsetFlags >> 1) & 0x03}`, offset: extOffset + 2, length: 2, bitOffset: 13, bitLength: 2 },
         { name: 'M (More Fragments)', value: more ? 1 : 0, displayValue: more ? '1 (More fragments follow)' : '0 (Last fragment)', offset: extOffset + 2, length: 2, bitOffset: 15, bitLength: 1 },
@@ -350,13 +527,16 @@ function parseFragmentHeader(reader: PacketReader, ext: PacketReader, extOffset:
 }
 
 /** Authentication Header (51) inline in the IPv6 chain. */
-function parseAhInline(reader: PacketReader, ext: PacketReader, extOffset: number): { next: number; length: number } {
+function parseAhInline(reader: PacketReader, ext: PacketReader, extOffset: number): { next: number; length: number; warnings: string[]; truncated: boolean; malformed: boolean } {
   const next = ext.readUint8();
   const payloadLenField = ext.readUint8();
-  // AH length is (Payload Len + 2) * 4 octets, clamped to the bytes actually
-  // present in the extension slice so truncated headers can never report
-  // fields or lengths past the end of the raw packet.
-  const totalLen = Math.min((payloadLenField + 2) * 4, ext.length);
+  // AH length is (Payload Len + 2) * 4 octets. For IPv6 it must also be a
+  // multiple of 8 octets (RFC 4302 Section 2.2). Keep both the declared value
+  // (for validation) and the clamped value (for bounded field ranges).
+  const declaredLen = (payloadLenField + 2) * 4;
+  const totalLen = Math.min(declaredLen, ext.length);
+  const malformedLength = declaredLen < 12 || declaredLen % 8 !== 0;
+  const truncated = declaredLen > ext.length;
   const end = extOffset + ext.length;
   // Callers guarantee ext.length >= 8, so Reserved + SPI always fit.
   const reserved = ext.readUint16();
@@ -376,14 +556,23 @@ function parseAhInline(reader: PacketReader, ext: PacketReader, extOffset: numbe
   const icv = ext.createSubReader(icvLen).readRemaining();
   // Report at least the 12-byte fixed header when present, never past ext.length.
   const ahLen = Math.min(Math.max(totalLen, 12), ext.length);
+  const warnings: string[] = [];
+  if (malformedLength) {
+    warnings.push(`IPv6 AH Payload Length implies ${declaredLen} bytes (must be >= 12 and a multiple of 8 for IPv6)`);
+  }
+  if (truncated) {
+    warnings.push(`IPv6 AH declares ${declaredLen} bytes but only ${ext.length} byte(s) are present (truncated)`);
+  }
   reader.customField(
     'Authentication Header (AH)',
     spi,
-    `AH (SPI: ${toHex(spi, 8)}, Seq: ${seq}, Next: ${nextHeaderName(next)})`,
+    `AH (SPI: ${toHex(spi, 8)}, Seq: ${seq}, Next: ${nextHeaderName(next)})${malformedLength ? ' [invalid length]' : ''}`,
     extOffset,
     ahLen,
     {
       description: 'IPSec 认证头 (RFC 4302)',
+      isError: malformedLength || undefined,
+      tags: malformedLength ? ['Error'] : undefined,
       children: [
         { name: 'Next Header', value: next, displayValue: nextHeaderName(next), offset: extOffset, length: 1 },
         { name: 'Payload Length', value: payloadLenField, displayValue: `${payloadLenField} (${totalLen} bytes total)`, offset: extOffset + 1, length: 1 },
@@ -394,7 +583,7 @@ function parseAhInline(reader: PacketReader, ext: PacketReader, extOffset: numbe
       ],
     },
   );
-  return { next, length: ahLen };
+  return { next, length: ahLen, warnings, truncated, malformed: malformedLength };
 }
 
 /** Mobility header (135). */
@@ -502,26 +691,42 @@ export function parseIPv6(reader: PacketReader, context: ParseContext): ParsedLa
   let isNonFirstFragment = false;
   let fragmentCount = 0;
   let chainCount = 0;
+  const warnings: string[] = [];
+  let jumboPayloadLength: number | null = null;
+  let hasSrh = false;
+  let extTruncated = false;
+  let inlineAhError = false;
 
   while (IPV6_EXT_HEADERS.has(currentProto) && reader.remaining >= 8 && chainCount++ < MAX_EXT_CHAIN) {
     const extOffset = reader.absoluteOffset;
     const probe = reader.fork(8);
     const extLenUnits = probe.peekUint8(1);
     // AH (51) encodes its length in 32-bit words minus 2 ((len + 2) * 4);
-    // every other extension header in this chain uses 8-octet units ((len + 1) * 8).
-    const declared = currentProto === 51 ? (extLenUnits + 2) * 4 : (extLenUnits + 1) * 8;
+    // the Fragment header (44) is always exactly 8 bytes (byte 1 is Reserved,
+    // never a length); every other extension header uses 8-octet units.
+    const declared = currentProto === 51
+      ? (extLenUnits + 2) * 4
+      : currentProto === 44
+        ? 8
+        : (extLenUnits + 1) * 8;
     if (declared < 8) break;
     const totalLen = Math.min(declared, reader.remaining);
+    if (declared > reader.remaining) {
+      extTruncated = true;
+      warnings.push(`${nextHeaderName(currentProto)} extension header declares ${declared} bytes but only ${reader.remaining} byte(s) are present (truncated)`);
+    }
     const ext = reader.createSubReader(totalLen);
 
     if (currentProto === 0 || currentProto === 60) {
       const r = parseOptionsHeader(reader, ext, extOffset, currentProto === 0, context);
       currentProto = r.next;
       headerLength += r.length;
+      if (r.jumboPayloadLength !== null) jumboPayloadLength = r.jumboPayloadLength;
     } else if (currentProto === 43) {
       const r = parseRoutingHeader(reader, ext, extOffset);
       currentProto = r.next;
       headerLength += r.length;
+      if (r.isSrh) hasSrh = true;
     } else if (currentProto === 44) {
       fragmentCount++;
       const r = parseFragmentHeader(reader, ext, extOffset);
@@ -532,6 +737,9 @@ export function parseIPv6(reader: PacketReader, context: ParseContext): ParsedLa
       const r = parseAhInline(reader, ext, extOffset);
       currentProto = r.next;
       headerLength += r.length;
+      if (r.truncated) extTruncated = true;
+      if (r.malformed) inlineAhError = true;
+      warnings.push(...r.warnings);
     } else {
       const r = parseMobilityHeader(reader, ext, extOffset);
       currentProto = r.next;
@@ -544,6 +752,7 @@ export function parseIPv6(reader: PacketReader, context: ParseContext): ParsedLa
     context.isFragment = true; // mid-fragment bytes are never a valid upper-layer header
   }
   const encapsulatedInIPv4 = context.ipVersion === 4;
+  const outerIpProto = context.ipProto;
   context.ipVersion = 6;
   context.srcIpBytes = new Uint8Array(srcIpBytes);
   context.dstIpBytes = new Uint8Array(dstIpBytes);
@@ -553,18 +762,42 @@ export function parseIPv6(reader: PacketReader, context: ParseContext): ParsedLa
   context.metadata.ipSrc = srcIp;
   context.metadata.ipDst = dstIp;
 
-  // Payload strictly bounded by the declared payload length.
-  const expectedPayload = payloadLength > 0 ? Math.max(0, payloadLength - (headerLength - 40)) : reader.remaining;
-  const payloadLen = Math.min(expectedPayload, reader.remaining);
+  // Payload strictly bounded by the declared payload length. Payload Length 0
+  // is only meaningful together with the HBH Jumbo Payload option; without it
+  // the payload is empty (never swallow trailing bytes).
+  const effectivePayloadLength = payloadLength > 0 ? payloadLength : (jumboPayloadLength ?? 0);
+  const expectedPayload = Math.max(0, effectivePayloadLength - (headerLength - 40));
+  const availablePayload = reader.remaining;
+  const payloadTruncated = expectedPayload > availablePayload;
+  if (payloadTruncated) {
+    warnings.push(
+      `IPv6 payload length ${effectivePayloadLength} declares ${expectedPayload} payload byte(s) after extension headers, but only ${availablePayload} byte(s) are present (truncated)`,
+    );
+    reader.customField(
+      'Payload Length Truncation Warning',
+      payloadLength,
+      `Declared payload requires ${expectedPayload} byte(s) after extension headers, only ${availablePayload} captured`,
+      startOffset + 4,
+      2,
+      {
+        description: 'IPv6 Payload Length 声明的载荷超过实际捕获字节数, 报文被截断',
+        tags: ['Warning'],
+        isError: true,
+      },
+    );
+  }
+  const payloadLen = Math.min(expectedPayload, availablePayload);
   const payloadOffset = reader.absoluteOffset;
   const payload = reader.readBytes(payloadLen);
 
-  // 6to4: encapsulated IPv6 whose src or dst starts with 2002::/16.
+  // 6to4: IPv6-in-IPv4 carried with IP protocol 41 whose src or dst starts
+  // with 2002::/16. Generic IP-in-IP (protocol 4) is NOT 6to4 even if the
+  // inner IPv6 address happens to use the 2002::/16 prefix.
   const is6to4 =
     encapsulatedInIPv4 &&
+    outerIpProto === 41 &&
     ((srcIpBytes[0] === 0x20 && srcIpBytes[1] === 0x02) || (dstIpBytes[0] === 0x20 && dstIpBytes[1] === 0x02));
 
-  const warnings: string[] = [];
   if (isNonFirstFragment) {
     warnings.push('Non-first IPv6 fragment: upper-layer parsing suppressed (mid-fragment bytes are not a valid protocol header)');
     reader.customField(
@@ -608,9 +841,14 @@ export function parseIPv6(reader: PacketReader, context: ParseContext): ParsedLa
     payload: payload.length > 0 ? payload : null,
     payloadOffset: payload.length > 0 ? payloadOffset : undefined,
     nextProtocol,
-    docKey: is6to4 ? 'cd_feature_6to4_message_format' : 'cd_feature_ipv6_message_format',
+    docKey: hasSrh
+      ? 'cd_feature_segment_routing_ipv6_message'
+      : is6to4
+        ? 'cd_feature_6to4_message_format'
+        : 'cd_feature_ipv6_message_format',
     color: '#38bdf8',
-    truncated: reader.truncated ? true : undefined,
+    truncated: extTruncated || payloadTruncated || reader.truncated ? true : undefined,
+    isError: inlineAhError || undefined,
     warnings: warnings.length > 0 ? warnings : undefined,
   };
 }

@@ -52,7 +52,9 @@ let activeLinkType: number | undefined;
 // by the user in the Decode-As dropdown); editing the hex clears it.
 let implicitStartProtocol = false;
 
-const byteLength = computed(() => Math.floor(sanitizeHexString(rawHexInput.value).length / 2));
+// Odd-length hex is zero-padded by the decoder (e.g. 'ABC' -> 'AB0C'), so the
+// displayed byte count must round up to match the decoded length.
+const byteLength = computed(() => Math.ceil(sanitizeHexString(rawHexInput.value).length / 2));
 const detectedProtocol = computed(() => decoded.value?.detection.initialProtocol ?? '');
 const confidence = computed(() => decoded.value?.detection.confidence ?? 0);
 const manualDetection = computed(() => decoded.value?.detection.manual ?? false);
@@ -304,11 +306,11 @@ function loadSample(sample: PacketSample): void {
   toast.success('已载入样例：' + sample.chineseName);
 }
 
-function onDocLoadSample(hex: string): void {
+function onDocLoadSample(hex: string, docStartProtocol?: string): void {
   activeFrameIndex.value = null;
   rawHexInput.value = hex.toUpperCase();
-  startProtocol.value = '';
-  implicitStartProtocol = false;
+  startProtocol.value = docStartProtocol ?? '';
+  implicitStartProtocol = startProtocol.value !== '';
   activeLinkType = undefined;
   decodeNow();
   toast.success('已从文档载入示例报文');

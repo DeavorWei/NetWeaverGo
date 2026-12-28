@@ -67,7 +67,41 @@ export const START_PROTOCOL_OPTIONS: StartProtocolOption[] = [
   { value: 'diameter', label: 'Diameter', category: 'Application' },
   { value: 'netstream', label: 'NetStream / NetFlow / IPFIX', category: 'Application' },
   { value: 'sflow', label: 'sFlow', category: 'Application' },
-  { value: 'ifit', label: 'IFIT / IP FPM', category: 'Application' },
+  { value: 'ifit', label: 'IFIT', category: 'Application' },
+  { value: 'ipfpm', label: 'IP FPM', category: 'Application' },
+  { value: 'ah', label: 'AH (IPsec Authentication Header)', category: 'Network' },
+  { value: 'atm', label: 'ATM', category: 'Link' },
+  { value: 'atm-pwe3', label: 'ATM PWE3', category: 'MPLS' },
+  { value: 'bfd', label: 'BFD', category: 'Routing' },
+  { value: 'erps', label: 'ERPS (G.8032)', category: 'Link' },
+  { value: 'esp', label: 'ESP (IPsec Encapsulating Security Payload)', category: 'Network' },
+  { value: 'evpn', label: 'EVPN', category: 'Routing' },
+  { value: 'fr', label: 'Frame Relay', category: 'Link' },
+  { value: 'geneve', label: 'Geneve', category: 'Link' },
+  { value: 'gvrp', label: 'GVRP', category: 'Link' },
+  { value: 'hdlc', label: 'HDLC / Cisco HDLC', category: 'Link' },
+  { value: 'ieee80211', label: 'IEEE 802.11 MAC', category: 'Link' },
+  { value: 'ike', label: 'IKE / ISAKMP', category: 'Application' },
+  { value: 'ipinip', label: 'IP-in-IP', category: 'Network' },
+  { value: 'ldp', label: 'LDP', category: 'Routing' },
+  { value: 'linux-sll', label: 'Linux Cooked Capture v1 (SLL)', category: 'Link' },
+  { value: 'linux-sll2', label: 'Linux Cooked Capture v2 (SLL2)', category: 'Link' },
+  { value: 'llc', label: 'IEEE 802.2 LLC / SNAP', category: 'Link' },
+  { value: 'mld', label: 'MLD', category: 'Network' },
+  { value: 'mpls-ping', label: 'MPLS LSP Ping / MPLS Echo', category: 'MPLS' },
+  { value: 'msdp', label: 'MSDP', category: 'Routing' },
+  { value: 'netconf', label: 'NETCONF', category: 'Application' },
+  { value: 'oam', label: 'Ethernet OAM (CFM / EFM)', category: 'Link' },
+  { value: 'ospfv3', label: 'OSPFv3', category: 'Routing' },
+  { value: 'ptp', label: 'PTP (IEEE 1588)', category: 'Application' },
+  { value: 'rip', label: 'RIP / RIPng', category: 'Routing' },
+  { value: 'rrpp', label: 'RRPP', category: 'Link' },
+  { value: 'rsvp', label: 'RSVP / RSVP-TE', category: 'Network' },
+  { value: 'stamp', label: 'STAMP', category: 'Application' },
+  { value: 'syslog', label: 'Syslog', category: 'Application' },
+  { value: 'twamp', label: 'TWAMP', category: 'Application' },
+  { value: 'vxlan', label: 'VXLAN', category: 'Link' },
+  { value: 'xsec', label: 'Xsec', category: 'Network' },
   { value: 'srv6', label: 'SRv6 (SRH)', category: 'Routing' },
   { value: 'bierv6', label: 'BIERv6 / BIER', category: 'Network' },
   { value: 'spfc', label: 'SPFC (ICMPv6 Type 170)', category: 'Network' },
@@ -234,7 +268,9 @@ export function decodePacket(rawHexInput: string, options?: DecodeOptions): Deco
   let cleanHex = hex;
   if (cleanHex.length % 2 !== 0) {
     cleanHex += '0';
-    state.warnings.push('Hex string length is odd, automatically padded with 0 at the end');
+    if (!state.warnings.some((w) => w.toLowerCase().includes('odd'))) {
+      state.warnings.push('Hex string length is odd, automatically padded with 0 at the end');
+    }
   }
 
   const rawBytes = hexToBytes(cleanHex);
@@ -271,6 +307,14 @@ export function decodePacket(rawHexInput: string, options?: DecodeOptions): Deco
     }
     depth++;
     visitedAtOffset.add(refKey(nextRef));
+
+    // Keep the cross-layer hand-off fields aligned with the actual next
+    // reference (e.g. IPv4+AH -> L2TPv3 must not keep ipProto=51, and an
+    // EtherType dispatch must refresh etherType).
+    if (typeof nextRef === 'object' && nextRef !== null) {
+      if (nextRef.ns === 'ipproto') context.ipProto = Number(nextRef.value);
+      else if (nextRef.ns === 'ethertype') context.etherType = Number(nextRef.value);
+    }
 
     context.currentOffset = currentOffset;
     const reader = new PacketReader(currentBuffer, currentOffset);

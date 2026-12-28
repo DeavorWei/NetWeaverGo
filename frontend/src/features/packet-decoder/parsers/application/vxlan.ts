@@ -114,7 +114,7 @@ export function parseVXLAN(reader: PacketReader, context: ParseContext): ParsedL
     summary: `${isGpe ? 'VXLAN-GPE' : 'VXLAN'} Overlay, VNI: ${vni} (${toHex(vni, 6)})`,
     headerLength: 8,
     offset: startOffset,
-    length: 8,
+    length: 8 + (payload?.length ?? 0),
     fields,
     payload,
     payloadOffset,

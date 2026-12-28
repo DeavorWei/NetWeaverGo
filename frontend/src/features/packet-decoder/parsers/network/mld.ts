@@ -73,6 +73,8 @@ export function parseMLD(reader: PacketReader, context: ParseContext): ParsedLay
 
   let version = 'MLD';
   let summary = `MLD Type ${type}`;
+  let truncated = false;
+  const warnings: string[] = [];
 
   if (type === 130) {
     // MLD Query (v1 or v2): Max Resp Code + Reserved + Multicast Address 共 20 字节, 严格校界
@@ -80,8 +82,18 @@ export function parseMLD(reader: PacketReader, context: ParseContext): ParsedLay
       summary = `MLD Query (truncated, ${reader.remaining + 4} bytes captured)`;
       reader.readRemaining();
     } else {
+      // Decide MLDv1 vs MLDv2 before decoding the Maximum Response field:
+      // MLDv2 Query is 28+ bytes (v2 parameters follow the 24-byte v1 body);
+      // MLDv1 Query is exactly 24 bytes and uses plain milliseconds, even when
+      // the 16-bit value is >= 0x8000.
+      const isMldV2Query = reader.remaining >= 24;
       reader.fieldUint16('Maximum Response Code/Delay', {
-        displayValue: val => `${decodeMldMaxResp(val)} ms (${toHex(val, 4)}${val >= 32768 ? ', RFC 3810 float encoded' : ''})`,
+        displayValue: val => isMldV2Query
+          ? `${decodeMldMaxResp(val)} ms (${toHex(val, 4)}${val >= 32768 ? ', RFC 3810 float encoded' : ''})`
+          : `${val} ms (${toHex(val, 4)}, MLDv1 plain milliseconds)`,
+        description: isMldV2Query
+          ? 'MLDv2 最大响应码 (>= 32768 时为 RFC 3810 浮点编码)'
+          : 'MLDv1 最大响应延迟 (普通毫秒值, 0-65535)',
       });
       reader.fieldUint16('Reserved');
       const groupIp = reader.fieldIPv6('Multicast Address', '组播 IPv6 地址 (:: 为通用查询)');
@@ -89,13 +101,18 @@ export function parseMLD(reader: PacketReader, context: ParseContext): ParsedLay
       if (reader.remaining >= 4) {
         // MLDv2 Query
         version = 'MLDv2';
-        summary = groupIp === '::' ? 'MLDv2 General Query' : `MLDv2 Query for ${groupIp}`;
 
         const resvSQRV = reader.readUint8();
+        const resv = (resvSQRV >>> 4) & 0x0f;
         const sFlag = (resvSQRV >> 3) & 0x01;
         const qrv = resvSQRV & 0x07;
         const qqic = reader.readUint8();
         const numSources = reader.readUint16();
+        summary = groupIp === '::'
+          ? 'MLDv2 General Query'
+          : numSources > 0
+            ? `MLDv2 Group-and-Source-Specific Query for ${groupIp}`
+            : `MLDv2 Query for ${groupIp}`;
 
         reader.customField(
           'MLDv2 Query Parameters',
@@ -105,6 +122,15 @@ export function parseMLD(reader: PacketReader, context: ParseContext): ParsedLay
           4,
           {
             children: [
+              {
+                name: 'Resv',
+                value: resv,
+                displayValue: `${resv}`,
+                offset: startOffset + 24,
+                length: 1,
+                bitOffset: 0,
+                bitLength: 4,
+              },
               {
                 name: 'Suppress Router-Side Processing (S)',
                 value: sFlag,
@@ -227,9 +253,24 @@ export function parseMLD(reader: PacketReader, context: ParseContext): ParsedLay
           },
         ];
 
-        for (let s = 0; s < numSrc && reader.remaining >= 16; s++) {
-          const srcOff = reader.absoluteOffset;
-          const srcIp = reader.readIPv6();
+        // Strictly bound the record body (sources + aux data) so one record can
+        // never consume bytes that belong to the next record or beyond the packet.
+        const declaredBody = numSrc * 16 + auxDataLen * 4;
+        const availableBody = reader.remaining;
+        const recordTruncated = declaredBody > availableBody;
+        if (recordTruncated) {
+          truncated = true;
+          warnings.push(
+            `MLDv2 Report record #${r + 1} declares ${20 + declaredBody} bytes (${numSrc} source(s), aux ${auxDataLen} word(s)) but only ${20 + availableBody} byte(s) are present (truncated)`,
+          );
+        }
+        const recBody = reader.createSubReader(Math.min(declaredBody, availableBody));
+
+        let sourcesRead = 0;
+        for (let s = 0; s < numSrc && recBody.remaining >= 16; s++) {
+          const srcOff = recBody.absoluteOffset;
+          const srcIp = recBody.readIPv6();
+          sourcesRead++;
           recChildren.push({
             name: `Source[${s}]`,
             value: srcIp,
@@ -239,32 +280,47 @@ export function parseMLD(reader: PacketReader, context: ParseContext): ParsedLay
           });
         }
 
-        if (auxDataLen > 0) {
-          const auxBytes = reader.readBytes(Math.min(auxDataLen * 4, reader.remaining));
+        if (auxDataLen > 0 && sourcesRead === numSrc && recBody.remaining > 0) {
+          const auxBytes = recBody.readBytes(Math.min(auxDataLen * 4, recBody.remaining));
           recChildren.push({
             name: 'Aux Data',
             value: toHex(auxBytes.length, 2),
             displayValue: `${auxBytes.length} bytes`,
-            offset: reader.absoluteOffset - auxBytes.length,
+            offset: recBody.absoluteOffset - auxBytes.length,
             length: auxBytes.length,
           });
         }
+        if (recBody.remaining > 0) recBody.skip(recBody.remaining);
 
         const recTotalLen = reader.absoluteOffset - recStart;
         recordFields.push({
           name: `Multicast Address Record[${r}]`,
           value: groupIp,
-          displayValue: `${recTypeName} ${groupIp} (${numSrc} sources)`,
+          displayValue: `${recTypeName} ${groupIp} (${numSrc} sources)${recordTruncated ? ' (truncated)' : ''}`,
           offset: recStart,
           length: recTotalLen,
+          isError: recordTruncated || undefined,
+          tags: recordTruncated ? ['Truncated'] : undefined,
           children: recChildren,
         });
+        if (recordTruncated) break;
       }
 
       const firstRecord = recordFields[0];
       if (firstRecord) {
         reader.customField('Multicast Address Records', numRecords, `${recordFields.length} records`, firstRecord.offset, recordFields.reduce((acc, f) => acc + f.length, 0), {
           children: recordFields,
+        });
+      }
+      if (recordFields.length < numRecords && warnings.length === 0) {
+        truncated = true;
+        warnings.push(`MLDv2 Report declares ${numRecords} Multicast Address Record(s) but only ${recordFields.length} could be decoded`);
+      }
+      if (warnings.length > 0) {
+        reader.customField('MLDv2 Report Warning', warnings.length, warnings.join('; '), startOffset, 1, {
+          description: 'MLDv2 报告记录边界/截断告警',
+          tags: ['Warning'],
+          isError: true,
         });
       }
     }
@@ -291,6 +347,8 @@ export function parseMLD(reader: PacketReader, context: ParseContext): ParsedLay
     nextProtocol: null,
     color: '#10b981',
     docKey,
+    truncated: truncated || reader.truncated ? true : undefined,
+    warnings: warnings.length > 0 ? warnings : undefined,
   };
 }
 

@@ -49,8 +49,13 @@ const VALID_IPV6_NEXT_HEADERS: ReadonlySet<number> = new Set([
   0, 4, 6, 17, 41, 43, 44, 46, 50, 51, 58, 59, 60, 89, 103, 112, 115, 132, 135,
 ]);
 
+/**
+ * Base TCP control-bit combinations accepted by the bare-TCP probe. ECE
+ * (0x40) and CWR (0x80) are valid ECN add-ons on any of these combinations
+ * and are masked off before the lookup.
+ */
 const VALID_TCP_FLAGS: ReadonlySet<number> = new Set([
-  0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x14, 0x18, 0x19, 0x20, 0x30, 0xc2,
+  0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x14, 0x18, 0x19, 0x20, 0x30,
 ]);
 
 const RADIUS_CODES: ReadonlySet<number> = new Set([
@@ -91,8 +96,13 @@ const SCTP_CHUNK_TYPES: ReadonlySet<number> = new Set([
   0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 64, 128, 192, 193,
 ]);
 
-/** IPv6 Next Header values a standalone SRH may carry (59 = No Next Header). */
-const SRH_NEXT_HEADERS: ReadonlySet<number> = new Set([0x3b, 0x2b, 0x29, 0x3a, 0x04, 0x06, 0x11, 0x3c, 0x00]);
+/**
+ * IPv6 Next Header values a standalone SRH may carry (59 = No Next Header,
+ * 143 = SRv6 Ethernet, 132 = SCTP, 47 = GRE, 50 = ESP, 51 = AH).
+ */
+const SRH_NEXT_HEADERS: ReadonlySet<number> = new Set([
+  0x3b, 0x2b, 0x29, 0x3a, 0x04, 0x06, 0x11, 0x3c, 0x00, 0x8f, 0x84, 0x2f, 0x32, 0x33,
+]);
 
 function u8(b: Uint8Array, o: number): number {
   return b[o] ?? 0;
@@ -506,7 +516,7 @@ function checkRawSrv6Srh(b: Uint8Array, c: CandidateList): void {
   if (u8(b, 2) !== 4) return; // Routing Type 4 = Segment Routing Header
   const segmentsLeft = u8(b, 3);
   const lastEntry = u8(b, 4);
-  if (hdrExtLen < 2 || hdrExtLen > 8) return;
+  if (hdrExtLen < 2) return;
   const totalLen = (hdrExtLen + 1) * 8;
   if (totalLen > b.length) return;
   if (segmentsLeft > lastEntry) return;
@@ -523,7 +533,9 @@ function checkRawSrv6Srh(b: Uint8Array, c: CandidateList): void {
  */
 function checkRawBier(b: Uint8Array, c: CandidateList): void {
   if (b.length < 20) return;
-  if ((u8(b, 4) >> 4) !== 5) return; // Nibble 0101 = BIER
+  // Nibble 0101 (RFC 8296) or 0000 (Huawei BIERv6 documentation layout).
+  const nibble = u8(b, 4) >> 4;
+  if (nibble !== 5 && nibble !== 0) return;
   if ((u8(b, 4) & 0x0f) !== 0) return; // Version must be 0
   const bsl = (u8(b, 5) >> 4) & 0x0f;
   if (bsl < 1 || bsl > 3) return; // 64 / 128 / 256-bit BitString
@@ -743,6 +755,9 @@ function checkTextProtocols(b: Uint8Array, c: CandidateList): void {
   }
   const head = asciiHead(b);
   const httpMethods = ['GET ', 'POST ', 'PUT ', 'DELETE ', 'HEAD ', 'OPTIONS ', 'PATCH ', 'TRACE ', 'CONNECT ', 'HTTP/1.', 'HTTP/2'];
+  if (head.startsWith('PRI * HTTP/2.0')) {
+    c.add(3, 'http', 0.97, 'Detected HTTP/2 connection preface (' + 'PRI * HTTP/2.0' + ')');
+  }
   if (httpMethods.some((m) => head.startsWith(m))) {
     c.add(3, 'http', 0.96, 'Detected HTTP signature');
   }
@@ -943,19 +958,26 @@ function checkStp(b: Uint8Array, c: CandidateList): void {
 
 function checkVrrp(b: Uint8Array, c: CandidateList): void {
   if (b.length < 8) return;
+  const verType = u8(b, 0);
   const vrid = u8(b, 1);
   const priority = u8(b, 2);
-  if (vrid < 1 || priority < 1) return;
-  if (u8(b, 0) === 0x21) {
+  if (vrid < 1) return;
+  // Priority 0 is legal (a backup relinquishing master / stopping).
+  if (verType === 0x21) {
     const countIp = u8(b, 3);
-    if (countIp >= 1 && b.length === 8 + countIp * 4) {
-      c.add(3, 'vrrp', 0.96, `Detected VRRPv2 Advertisement (VRID ${vrid}, ${countIp} VIP(s))`);
+    // VRRPv2: 8-byte header + IPv4 address list + 8-byte authentication data.
+    if (countIp >= 1 && b.length === 16 + countIp * 4) {
+      c.add(3, 'vrrp', 0.96, `Detected VRRPv2 Advertisement (VRID ${vrid}, Priority ${priority}, ${countIp} VIP(s))`);
     }
-  } else if (u8(b, 0) === 0x31) {
+  } else if (verType === 0x31) {
     const countIp = u8(b, 3);
-    const countV6 = u8(b, 4);
-    if (countIp >= 1 && b.length === 8 + (countIp + countV6) * 4) {
-      c.add(3, 'vrrp', 0.96, `Detected VRRPv3 Advertisement (VRID ${vrid})`);
+    if (countIp < 1) return;
+    // VRRPv3 has no per-version count byte at offset 4 (reserved); the
+    // address list is countIp * 4 (IPv4) or countIp * 16 (IPv6).
+    if (b.length === 8 + countIp * 4) {
+      c.add(3, 'vrrp', 0.96, `Detected VRRPv3 Advertisement over IPv4 (VRID ${vrid}, Priority ${priority}, ${countIp} VIP(s))`);
+    } else if (b.length === 8 + countIp * 16) {
+      c.add(3, 'vrrp', 0.96, `Detected VRRPv3 Advertisement over IPv6 (VRID ${vrid}, Priority ${priority}, ${countIp} VIP(s))`);
     }
   }
 }
@@ -1082,8 +1104,22 @@ function checkEthernetOam(b: Uint8Array, c: CandidateList): void {
   if (b.length >= 20 && u8(b, 0) === 0x03 && u8(b, 3) === 0x00) {
     c.add(3, 'efm', 0.88, 'Detected EFM 802.3ah OAM PDU (Info PDU)');
   }
-  if (b.length >= 8 && ((u8(b, 0) & 0xf0) === 0xe0 || (u8(b, 0) & 0xf0) === 0xb0) && u8(b, 1) === 0x28) {
-    c.add(3, 'erps', 0.9, 'Detected ERPS R-APS PDU (G.8032)');
+  if (b.length >= 5) {
+    const b0 = u8(b, 0);
+    const mdLevel = b0 >> 5; // 0-7 are all legal MD levels
+    const version = b0 & 0x1f;
+    const opcode = u8(b, 1);
+    const firstTlvOffset = u8(b, 3);
+    if (mdLevel <= 7 && (version === 0 || version === 1) && opcode === 40) {
+      // R-APS: 4-byte common header + fixed 32-byte R-APS information, then
+      // a CFM TLV chain (optional TLVs followed by the 0x00 End TLV); trailing
+      // zero padding after the End TLV is allowed.
+      const bodyLen = firstTlvOffset === 0 ? 32 : firstTlvOffset;
+      const endOffset = 4 + bodyLen;
+      if (bodyLen >= 32 && b.length > endOffset && validCfmTlvChain(b, endOffset)) {
+        c.add(3, 'erps', 0.95, `Detected ERPS R-APS PDU (G.8032, MD Level ${mdLevel}, Version ${version}, End TLV valid)`);
+      }
+    }
   }
 }
 
@@ -1103,19 +1139,32 @@ function checkLdpAndMsdp(b: Uint8Array, c: CandidateList): void {
 }
 
 function checkNetflow(b: Uint8Array, c: CandidateList): void {
-  if (b.length < 20) return;
-  const version = u16(b, 0);
-  if (version === 5 && b.length >= 24) {
+  if (b.length < 4) return;
+  // NetStream / NetFlow v5/v8/v9 and IPFIX carry a one-byte NS_ID prefix
+  // (0x00 or 0x80) followed by the one-byte Version field.
+  const nsId = u8(b, 0);
+  if (nsId !== 0x00 && nsId !== 0x80) return;
+  const version = u8(b, 1);
+  if (version === 5) {
+    if (b.length < 24) return;
     const count = u16(b, 2);
     if (count >= 1 && b.length === 24 + count * 48) {
       c.add(3, 'netstream', 0.94, `Detected NetFlow/NetStream v5 export (header + ${count} record(s), exact length)`);
     }
-  } else if (version === 9 && b.length >= 20) {
+  } else if (version === 8) {
+    if (b.length < 28) return;
     const count = u16(b, 2);
-    if (count >= 1 && count <= (b.length - 20) / 4) {
+    if (count >= 1 && count <= Math.max(1, Math.floor((b.length - 28) / 4))) {
+      c.add(3, 'netstream', 0.88, `Detected NetStream v8 aggregation export (${count} record(s))`);
+    }
+  } else if (version === 9) {
+    if (b.length < 20) return;
+    const count = u16(b, 2);
+    if (count >= 1 && (b.length === 20 || count <= (b.length - 20) / 4)) {
       c.add(3, 'netstream', 0.85, `Detected NetFlow/NetStream v9 export (${count} flow set(s))`);
     }
   } else if (version === 10) {
+    if (b.length < 16) return;
     const msgLen = u16(b, 2);
     if (msgLen === b.length && b.length >= 16) {
       c.add(3, 'netstream', 0.94, `Detected IPFIX export (exact message length ${msgLen})`);
@@ -1127,8 +1176,11 @@ function checkSflowAndRsvp(b: Uint8Array, c: CandidateList): void {
   if (b.length >= 28 && u32(b, 0) === 5) {
     c.add(3, 'sflow', 0.96, 'Detected sFlow v5 datagram');
   }
-  if (b.length >= 8 && u8(b, 0) >> 4 === 1 && u8(b, 1) >= 1 && u8(b, 1) <= 7 && (u8(b, 4) & 0x0f) === 0) {
-    const rsvpLen = u16(b, 2);
+  const rsvpMsgTypes: ReadonlySet<number> = new Set([1, 2, 3, 4, 5, 6, 7, 12, 13, 15, 20, 21, 25, 26, 66, 67]);
+  if (b.length >= 8 && u8(b, 0) >> 4 === 1 && rsvpMsgTypes.has(u8(b, 1)) && u8(b, 5) === 0) {
+    // RSVP common header: Vers/Flags(1) MsgType(1) Checksum(2) Send_TTL(1)
+    // Reserved(1, must be 0) RSVP Length(2).
+    const rsvpLen = u16(b, 6);
     if (rsvpLen === b.length) {
       c.add(3, 'rsvp', 0.95, `Detected RSVP-TE message (MsgType ${u8(b, 1)}, exact length ${rsvpLen})`);
     }
@@ -1145,6 +1197,22 @@ function checkNtpAndRip(b: Uint8Array, c: CandidateList): void {
       c.add(3, 'ntp', confidence, `Detected NTP packet (v${vn}, Mode ${mode})`);
     }
   }
+  if (b.length >= 8) {
+    const byte0 = u8(b, 0);
+    const vn = (byte0 >> 3) & 0x07;
+    const mode = byte0 & 0x07;
+    if ((vn >= 1 && vn <= 4) && (mode === 6 || mode === 7)) {
+      const minLen = mode === 6 ? 12 : 8;
+      if (b.length >= minLen) {
+        c.add(
+          3,
+          'ntp',
+          mode === 6 ? 0.9 : 0.88,
+          `Detected NTP ${mode === 6 ? 'control' : 'private'} message (v${vn}, Mode ${mode})`,
+        );
+      }
+    }
+  }
   if (b.length >= 24 && (u8(b, 0) === 1 || u8(b, 0) === 2) && u8(b, 2) === 0 && u8(b, 3) === 0) {
     if (u8(b, 1) === 1 && (b.length - 4) % 20 === 0 && !(u8(b, 4) === 0 && u8(b, 5) === 2)) {
       c.add(3, 'ripng', 0.9, `Detected RIPng packet (Command ${u8(b, 0)})`);
@@ -1154,22 +1222,79 @@ function checkNtpAndRip(b: Uint8Array, c: CandidateList): void {
   }
 }
 
+/**
+ * End of a 1-byte bit-length-prefixed multicast address inside an EVPN
+ * SMET / IGMP Synch NLRI body, or null when it is malformed/truncated.
+ */
+function evpnLenPrefixedAddressEnd(b: Uint8Array, pos: number, end: number): number | null {
+  if (pos >= end) return null;
+  const bitLen = u8(b, pos);
+  if (bitLen > 128) return null;
+  const byteLen = (bitLen + 7) >> 3;
+  const next = pos + 1 + byteLen;
+  return next <= end ? next : null;
+}
+
+/**
+ * Structural length validation for EVPN Route Types 6 (SMET), 7 (IGMP Join
+ * Synch) and 8 (IGMP Leave Synch), matching parsers/application/evpn.ts:
+ * fixed RD(/ESI)/tag header, three length-prefixed addresses, then the
+ * flags tail (plus Reserved + Max Response Time for Type 8).
+ */
+function validEvpnMcastRouteBody(b: Uint8Array, bodyStart: number, bodyLen: number, routeType: number): boolean {
+  const end = bodyStart + bodyLen;
+  if (end > b.length) return false;
+  let pos = bodyStart;
+  if (routeType === 6) {
+    pos += 12; // RD (8) + Ethernet Tag ID (4)
+  } else if (routeType === 7 || routeType === 8) {
+    pos += 22; // RD (8) + ESI (10) + Ethernet Tag ID (4)
+  } else {
+    return false;
+  }
+  for (let i = 0; i < 3; i++) {
+    const next = evpnLenPrefixedAddressEnd(b, pos, end);
+    if (next === null) return false;
+    pos = next;
+  }
+  // Types 6/7 end with Flags (1B); Type 8 adds Reserved (4B) + Max Resp (1B) before Flags.
+  const tail = routeType === 8 ? 6 : 1;
+  return pos + tail === end;
+}
+
 function checkEvpn(b: Uint8Array, c: CandidateList): void {
-  if (b.length < 4) return;
-  const routeType = u8(b, 0);
-  if (routeType >= 1 && routeType <= 4) {
-    const nlriLen = u8(b, 1);
-    const validLengths: Record<number, number[]> = { 1: [25, 33], 2: [33, 37, 45, 49], 3: [17, 29], 4: [21] };
-    const expected = validLengths[routeType];
-    if (expected?.includes(nlriLen) && b.length === 2 + nlriLen) {
-      c.add(3, 'evpn', 0.94, `Detected EVPN NLRI (Type ${routeType}, exact length)`);
+  if (b.length < 2) return;
+  // Every EVPN Route Type uses a 1-byte NLRI length field (2 + routeLen).
+  const validLengths: Record<number, readonly number[]> = {
+    1: [25],
+    2: [33, 36, 37, 40, 49, 52],
+    3: [17, 29],
+    4: [23, 35],
+    5: [34, 58],
+  };
+  let pos = 0;
+  let routes = 0;
+  while (pos < b.length) {
+    if (pos + 2 > b.length) return;
+    const routeType = u8(b, pos);
+    const nlriLen = u8(b, pos + 1);
+    if (pos + 2 + nlriLen > b.length) return;
+    if (routeType >= 6 && routeType <= 8) {
+      // RFC 9251 SMET / IGMP Join Synch / Leave Synch: variable-length
+      // length-prefixed multicast addresses, validated structurally below.
+      if (!validEvpnMcastRouteBody(b, pos + 2, nlriLen, routeType)) return;
+    } else {
+      const expected = validLengths[routeType];
+      if (!expected || !expected.includes(nlriLen)) return;
     }
-  } else if (routeType === 5) {
-    // Type 5 uses a 16-bit NLRI length; IPv6 prefix routes total 58 bytes.
-    const nlriLen = u16(b, 1);
-    if ([23, 26, 35, 43, 51, 53, 55].includes(nlriLen) && b.length === 3 + nlriLen) {
-      c.add(3, 'evpn', 0.94, `Detected EVPN Type-5 NLRI (exact length ${b.length})`);
-    }
+    pos += 2 + nlriLen;
+    routes++;
+    if (routes > 64) return;
+  }
+  if (pos === b.length && routes > 0) {
+    // Exact tiling + structural body validation; slightly outranks the loose
+    // DNS heuristic that can collide with EVPN RD/ESI bytes.
+    c.add(3, 'evpn', 0.95, `Detected EVPN NLRI (${routes} route(s), exact length)`);
   }
 }
 
@@ -1188,9 +1313,9 @@ function checkPppoeAndL2tp(b: Uint8Array, c: CandidateList): void {
   if (b.length >= 8 && (u8(b, 0) & 0x80) !== 0 && (u8(b, 1) & 0xf0) === 0 && (u8(b, 1) & 0x0f) >= 2 && (u8(b, 1) & 0x0f) <= 3) {
     const l2tpLen = u16(b, 2);
     if (l2tpLen === b.length) {
-      c.add(3, 'l2tp', 0.94, `Detected L2TP control message (Ver ${u8(b, 1) & 0x0f}, exact length ${l2tpLen})`);
-    } else {
-      c.add(3, 'l2tp', 0.9, `Detected L2TP message (Ver ${u8(b, 1) & 0x0f})`);
+      // Exact length + control/flags validation outranks the loose PTP
+      // 1588v2 length heuristic that shares the Flags/Length byte layout.
+      c.add(3, 'l2tp', 0.97, `Detected L2TP control message (Ver ${u8(b, 1) & 0x0f}, exact length ${l2tpLen})`);
     }
   }
 }
@@ -1211,19 +1336,24 @@ function checkAtm(b: Uint8Array, c: CandidateList): void {
 function checkRawTcp(b: Uint8Array, c: CandidateList): void {
   if (b.length < 20) return;
   const dataOffset = u8(b, 12) >> 4;
-  const reserved = u8(b, 12) & 0x0f;
+  // Byte 12: Data Offset (4 bits), Reserved (3 bits) and NS (1 bit, RFC 3540).
+  const reserved = u8(b, 12) & 0x0e;
   const flags = u8(b, 13);
   const srcPort = u16(b, 0);
   const dstPort = u16(b, 2);
   if (dataOffset < 5 || dataOffset > 15 || dataOffset * 4 > b.length) return;
-  if ((reserved & 0x0e) !== 0) return;
-  if (flags === 0 || (!VALID_TCP_FLAGS.has(flags) && flags > 0x3f)) return;
+  if (reserved !== 0) return;
+  // ECE (0x40) / CWR (0x80) are valid ECN flag combinations on any base control set.
+  if (!VALID_TCP_FLAGS.has(flags & 0x3f)) return;
   if (srcPort === 0 && dstPort === 0) return;
   // Bytes 12-13 of a bare TCP segment are Data Offset/Reserved/Flags. When
   // they read as a known EtherType (e.g. 0x8035 = dataOffset 8 + flags
   // 0x35, 0x0806 = dataOffset 8 + flags 0x06) the buffer is an Ethernet
   // frame whose inner payload failed validation, not a TCP segment.
   if (KNOWN_ETHERTYPES.has(u16(b, 12)) || VLAN_ETHERTYPES.has(u16(b, 12))) return;
+  // A bare UDP datagram with a self-consistent length field is stronger
+  // evidence than this loose bare-TCP heuristic and must never be preempted.
+  if (u16(b, 4) >= 8 && u16(b, 4) === b.length) return;
   c.add(4, 'tcp', 0.94, `Detected Raw TCP segment (${srcPort} -> ${dstPort}, Flags ${toHexWord(flags, 2)})`);
 }
 
@@ -1251,10 +1381,11 @@ function sctpChunkLengthOk(b: Uint8Array, off: number, type: number, len: number
       return len === 8;
     case 8: // SHUTDOWN_ACK
     case 11: // COOKIE_ACK
-    case 12: // ECNE
-    case 13: // CWR
     case 14: // SHUTDOWN_COMPLETE
       return len === 4;
+    case 12: // ECNE: Lowest TSN (4-byte fixed body)
+    case 13: // CWR: Lowest TSN (4-byte fixed body)
+      return len === 8;
     case 10: // COOKIE_ECHO
       return len >= 4;
     case 15: // AUTH: shared key id + HMAC id + HMAC

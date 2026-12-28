@@ -340,14 +340,26 @@ describe('ATM AAL5 minimum-length guards and clamping', () => {
     expect(proto.value).toBe(0x0021);
   });
 
-  it('5-byte AA AA 03 / FE FE 03 CF prefixes never enter the AAL5 LLC/SNAP path', () => {
-    for (const hex of ['aaaa0300ff', 'aaaa030000', 'fefe03cf00']) {
+  it('5-byte AA AA 03 prefixes never enter the AAL5 LLC/SNAP path, while 5-byte FE FE 03 CF enters PPPoA safely', () => {
+    for (const hex of ['aaaa0300ff', 'aaaa030000']) {
       const d = decodePacket(hex, { startProtocol: 'atm' });
       assertInvariants(d, 'short-' + hex);
       expect(d.layers[0]!.protocol).not.toBe('ATM AAL5');
       expect(findField(d.layers[0]!.fields, (f) => f.name.includes('LLC/SNAP'))).toBeUndefined();
       expect(findField(d.layers[0]!.fields, (f) => f.name.includes('PPP Protocol'))).toBeUndefined();
     }
+    // 5-byte compressed PPPoA (RFC 2364 + RFC 1661 PFC, LSB=1) is valid.
+    const comp = decodePacket('fefe03cf21', { startProtocol: 'atm' });
+    assertInvariants(comp, 'pppoa-5-compressed');
+    expect(comp.layers[0]!.protocol).toBe('ATM AAL5');
+    expect(findField(comp.layers[0]!.fields, (f) => f.name === 'PPP Protocol')?.value).toBe(0x21);
+    // 5-byte uncompressed PPPoA (LSB=0) stays bounded and marks the protocol truncated.
+    const trunc = decodePacket('fefe03cf00', { startProtocol: 'atm' });
+    assertInvariants(trunc, 'pppoa-5-trunc');
+    expect(trunc.layers[0]!.protocol).toBe('ATM AAL5');
+    const tp = findField(trunc.layers[0]!.fields, (f) => f.name === 'PPP Protocol')!;
+    expect(tp.length).toBe(1);
+    expect(tp.isError).toBe(true);
   });
 
   it('6-byte PPPoA prefix is a bounded AAL5 frame with LLC/NLPID + PPP Protocol in range', () => {

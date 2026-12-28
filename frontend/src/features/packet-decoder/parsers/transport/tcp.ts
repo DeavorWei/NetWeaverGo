@@ -112,10 +112,13 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
     }
     const dataLen = optLen - 2;
     const dataOffset = body.absoluteOffset;
+    // Every option gets its own strictly bounded sub-reader of exactly
+    // dataLen bytes so a decoder can never consume the following option.
+    const dataReader = body.createSubReader(dataLen);
 
     if (optKind === 2 && optLen === 4) {
       // MSS.
-      const mssVal = body.readUint16();
+      const mssVal = dataReader.readUint16();
       fields.push({
         name: 'Maximum Segment Size (MSS)',
         value: mssVal,
@@ -130,7 +133,7 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
       });
     } else if (optKind === 3 && optLen === 3) {
       // Window Scale.
-      const shift = body.readUint8();
+      const shift = dataReader.readUint8();
       fields.push({
         name: 'Window Scale (WSOPT)',
         value: shift,
@@ -152,10 +155,10 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
         { name: 'Length', value: optLen, displayValue: `${optLen}`, offset: optStart + 1, length: 1 },
       ];
       let blockIndex = 1;
-      while (body.remaining >= 8) {
-        const blockOffset = body.absoluteOffset;
-        const leftEdge = body.readUint32();
-        const rightEdge = body.readUint32();
+      while (dataReader.remaining >= 8) {
+        const blockOffset = dataReader.absoluteOffset;
+        const leftEdge = dataReader.readUint32();
+        const rightEdge = dataReader.readUint32();
         sackChildren.push({
           name: `SACK Block ${blockIndex}`,
           value: [leftEdge, rightEdge],
@@ -165,9 +168,10 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
         });
         blockIndex++;
       }
-      const leftover = body.readRemaining();
+      const leftoverOffset = dataReader.absoluteOffset;
+      const leftover = dataReader.readRemaining();
       if (leftover.length > 0) {
-        sackChildren.push({ name: 'Malformed Trailing Data', value: bytesToHex(leftover), displayValue: `${leftover.length} bytes`, offset: dataOffset + (blockIndex - 1) * 8, length: leftover.length });
+        sackChildren.push({ name: 'Malformed Trailing Data', value: bytesToHex(leftover), displayValue: `${leftover.length} bytes`, offset: leftoverOffset, length: leftover.length });
       }
       fields.push({
         name: OPTION_NAMES[5] ?? 'SACK',
@@ -180,8 +184,8 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
       });
     } else if (optKind === 8 && optLen === 10) {
       // Timestamps.
-      const tsVal = body.readUint32();
-      const tsEcr = body.readUint32();
+      const tsVal = dataReader.readUint32();
+      const tsEcr = dataReader.readUint32();
       fields.push({
         name: 'Timestamps (TSopt)',
         value: tsVal,
@@ -197,7 +201,7 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
       });
     } else if (optKind === 19 && optLen === 18) {
       // MD5 Signature.
-      const digest = body.readBytes(16);
+      const digest = dataReader.readBytes(16);
       fields.push({
         name: OPTION_NAMES[19] ?? 'MD5 Signature',
         value: bytesToHex(digest),
@@ -208,9 +212,9 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
       });
     } else if (optKind === 29 && optLen >= 4) {
       // TCP-AO: KeyID (1B) + RNextKeyID (1B) + optional MAC.
-      const keyId = body.readUint8();
-      const rNextKeyId = body.readUint8();
-      const mac = body.readRemaining();
+      const keyId = dataReader.readUint8();
+      const rNextKeyId = dataReader.readUint8();
+      const mac = dataReader.readRemaining();
       fields.push({
         name: OPTION_NAMES[29] ?? 'TCP-AO',
         value: keyId,
@@ -221,7 +225,7 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
       });
     } else if (optKind === 34 && optLen >= 2) {
       // TCP Fast Open.
-      const cookie = body.readRemaining();
+      const cookie = dataReader.readRemaining();
       fields.push({
         name: OPTION_NAMES[34] ?? 'TCP Fast Open',
         value: cookie.length,
@@ -231,7 +235,7 @@ function parseTcpOptions(body: PacketReader): ParsedField[] {
         length: optLen,
       });
     } else {
-      const optData = body.readBytes(dataLen);
+      const optData = dataReader.readBytes(dataLen);
       fields.push({
         name: OPTION_NAMES[optKind] || `TCP Option (${optKind})`,
         value: optKind,
@@ -308,8 +312,11 @@ export function parseTCP(reader: PacketReader, context: ParseContext): ParsedLay
   const dataOffsetWords = flagsWord >>> 12;
   const headerLength = dataOffsetWords * 4;
 
-  const reserved = (flagsWord >> 9) & 0x07;
-  const ns = (flagsWord >> 8) & 0x01;
+  // RFC 9293: the 4 bits between Data Offset and CWR are Reserved. The
+  // lowest of them (bit 8) was historically the Nonce Sum (NS) bit from
+  // RFC 3540; keep decoding it only as a compatibility note.
+  const reserved = (flagsWord >> 8) & 0x0f;
+  const ns = reserved & 0x01;
   const cwr = (flagsWord >> 7) & 0x01;
   const ece = (flagsWord >> 6) & 0x01;
   const urg = (flagsWord >> 5) & 0x01;
@@ -320,7 +327,6 @@ export function parseTCP(reader: PacketReader, context: ParseContext): ParsedLay
   const fin = flagsWord & 0x01;
 
   const activeFlags = [
-    ns ? 'NS' : '',
     cwr ? 'CWR' : '',
     ece ? 'ECE' : '',
     urg ? 'URG' : '',
@@ -339,11 +345,19 @@ export function parseTCP(reader: PacketReader, context: ParseContext): ParsedLay
     bitLength: 4,
   });
 
-  reader.customField('Flags', flagsWord & 0x01ff, `${hx(flagsWord & 0x01ff, 3)} ${flagSummary}`, flagsWordOffset, 2, {
-    description: 'TCP control flags (9 bits, separate from the 3 reserved bits)',
+  reader.customField('Flags', flagsWord & 0x00ff, `${hx(flagsWord & 0x00ff, 2)} ${flagSummary}`, flagsWordOffset, 2, {
+    description: 'TCP control flags (8 bits CWR..FIN, separate from the 4 reserved bits)',
     children: [
-      { name: 'Reserved', value: reserved, displayValue: `${reserved}`, offset: flagsWordOffset, length: 2, bitOffset: 4, bitLength: 3 },
-      { name: 'Nonce Sum (NS)', value: ns, displayValue: `${ns}`, offset: flagsWordOffset, length: 2, bitOffset: 7, bitLength: 1 },
+      {
+        name: 'Reserved',
+        value: reserved,
+        displayValue: `${reserved}${ns ? ' (bit 8 = legacy NS/Nonce Sum, RFC 3540)' : ''}`,
+        description: '4 reserved bits (RFC 9293); bit 8 is the historical Nonce Sum (NS) bit',
+        offset: flagsWordOffset,
+        length: 2,
+        bitOffset: 4,
+        bitLength: 4,
+      },
       { name: 'Congestion Window Reduced (CWR)', value: cwr, displayValue: `${cwr}`, offset: flagsWordOffset, length: 2, bitOffset: 8, bitLength: 1 },
       { name: 'ECN-Echo (ECE)', value: ece, displayValue: `${ece}`, offset: flagsWordOffset, length: 2, bitOffset: 9, bitLength: 1 },
       { name: 'Urgent (URG)', value: urg, displayValue: `${urg}`, offset: flagsWordOffset, length: 2, bitOffset: 10, bitLength: 1 },

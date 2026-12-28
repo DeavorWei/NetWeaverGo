@@ -122,7 +122,9 @@ function assertBounds(decoded: DecodedPacket): void {
 // ---------------------------------------------------------------------------
 
 function v9Header(flowSetCount: number): Uint8Array {
-  return concatBytes(u16be(9), u16be(flowSetCount), u32be(1000), u32be(1700000000), u32be(0), u32be(7), u32be(1));
+  // RFC 3954 / Huawei cd_feature_netstream_message_format_v9: 20-byte header
+  // (Version 2B + Count 2B + SysUptime 4B + Unix Secs 4B + Sequence 4B + Source ID 4B).
+  return concatBytes(u16be(9), u16be(flowSetCount), u32be(1000), u32be(1700000000), u32be(7), u32be(1));
 }
 
 function ipfixHeader(totalLen: number): Uint8Array {
@@ -136,15 +138,15 @@ function templateSet(setId: number, templateId: number, fieldType: number, field
 
 describe('audit fix: netstream multi-record Data FlowSets', () => {
   it('v9 decodes both records of a Data FlowSet with exact offsets/lengths', () => {
-    // 24B v9 header + 12B Template FlowSet (1 field, IPv4 src, 4B) +
-    // 12B Data FlowSet (2 records x 4B) = 48B; the set is already 4B-aligned
+    // 20B v9 header + 12B Template FlowSet (1 field, IPv4 src, 4B) +
+    // 12B Data FlowSet (2 records x 4B) = 44B; the set is already 4B-aligned
     // so there is no FlowSet padding.
     const raw = concatBytes(
       v9Header(2),
       templateSet(0, 256, 8, 4),
       u16be(256), u16be(12), hexToBytes('0a000001'), hexToBytes('0a000002'),
     );
-    expect(raw.length).toBe(48);
+    expect(raw.length).toBe(44);
     const decoded = decodePacket(bytesToHex(raw), { startProtocol: 'netstream' });
     assertBounds(decoded);
     const layer = decoded.layers[0]!;
@@ -155,10 +157,10 @@ describe('audit fix: netstream multi-record Data FlowSets', () => {
     const children = flowSet!.children ?? [];
     const records = children.filter((child) => child.name.startsWith('Data Record'));
     expect(records).toHaveLength(2);
-    expect(records[0]).toMatchObject({ name: 'Data Record 1', offset: 40, length: 4 });
-    expect(records[1]).toMatchObject({ name: 'Data Record 2', offset: 44, length: 4 });
-    expect(records[0]!.children?.[0]).toMatchObject({ name: 'IPV4_SRC_ADDR', value: '10.0.0.1', offset: 40, length: 4 });
-    expect(records[1]!.children?.[0]).toMatchObject({ name: 'IPV4_SRC_ADDR', value: '10.0.0.2', offset: 44, length: 4 });
+    expect(records[0]).toMatchObject({ name: 'Data Record 1', offset: 36, length: 4 });
+    expect(records[1]).toMatchObject({ name: 'Data Record 2', offset: 40, length: 4 });
+    expect(records[0]!.children?.[0]).toMatchObject({ name: 'IPV4_SRC_ADDR', value: '10.0.0.1', offset: 36, length: 4 });
+    expect(records[1]!.children?.[0]).toMatchObject({ name: 'IPV4_SRC_ADDR', value: '10.0.0.2', offset: 40, length: 4 });
     // The whole set is covered by records: nothing should be mislabelled padding.
     expect(children.some((child) => child.name === 'FlowSet Padding')).toBe(false);
 
@@ -175,7 +177,7 @@ describe('audit fix: netstream multi-record Data FlowSets', () => {
       templateSet(0, 257, 4, 3),
       u16be(257), u16be(12), hexToBytes('010203'), hexToBytes('040506'), new Uint8Array(2),
     );
-    expect(raw.length).toBe(48);
+    expect(raw.length).toBe(44);
     const decoded = decodePacket(bytesToHex(raw), { startProtocol: 'netstream' });
     assertBounds(decoded);
     const flowSet = findField(decoded.layers[0]!.fields, (field) => field.name === 'Data FlowSet (ID 257)');
@@ -183,10 +185,10 @@ describe('audit fix: netstream multi-record Data FlowSets', () => {
     const children = flowSet!.children ?? [];
     const records = children.filter((child) => child.name.startsWith('Data Record'));
     expect(records).toHaveLength(2);
-    expect(records[0]).toMatchObject({ offset: 40, length: 3 });
-    expect(records[1]).toMatchObject({ offset: 43, length: 3 });
+    expect(records[0]).toMatchObject({ offset: 36, length: 3 });
+    expect(records[1]).toMatchObject({ offset: 39, length: 3 });
     const padding = children.find((child) => child.name === 'FlowSet Padding');
-    expect(padding).toMatchObject({ offset: 46, length: 2, value: '0000' });
+    expect(padding).toMatchObject({ offset: 42, length: 2, value: '0000' });
   });
 
   it('IPFIX decodes both records of a Data FlowSet with exact offsets/lengths', () => {
