@@ -1,9 +1,24 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, type PropType } from 'vue'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BindingItemsEditor from '../BindingItemsEditor.vue'
 import type { BindingDraftItem } from '../bindingUtils'
 import type { CommandGroup, DeviceAsset } from '../../../services/api'
+
+const { toastSuccessMock } = vi.hoisted(() => ({ toastSuccessMock: vi.fn() }))
+
+vi.mock('@/shared/composables/useToast', () => {
+  const api = {
+    success: toastSuccessMock,
+    error: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+    dismiss: vi.fn(),
+    clear: vi.fn(),
+    items: { value: [] },
+  }
+  return { toast: api, useToast: () => api }
+})
 
 enableAutoUnmount(afterEach)
 
@@ -81,10 +96,52 @@ const DeviceSelectorModalStub = defineComponent({
   `,
 })
 
+const DialogStub = defineComponent({
+  name: 'Dialog',
+  props: {
+    open: { type: Boolean, default: false },
+    title: { type: String, default: '' },
+    size: { type: String, default: 'md' },
+  },
+  emits: ['update:open'],
+  template: `
+    <div
+      v-if="open"
+      data-testid="conflict-dialog"
+      :data-title="title"
+      :data-size="size"
+    >
+      <slot />
+      <div data-testid="dialog-footer-left"><slot name="footer-left" /></div>
+      <div data-testid="dialog-footer"><slot name="footer" /></div>
+    </div>
+  `,
+})
+
+const BindingExcelImportModalStub = defineComponent({
+  name: 'BindingExcelImportModal',
+  props: {
+    modelValue: { type: Boolean, default: false },
+    existingDrafts: { type: Array as PropType<BindingDraftItem[]>, default: () => [] },
+    allDevices: { type: Array as PropType<DeviceAsset[]>, default: () => [] },
+  },
+  emits: ['update:modelValue', 'import'],
+  template: `
+    <div
+      v-if="modelValue"
+      data-testid="excel-import-modal"
+      :data-existing-count="existingDrafts.length"
+      :data-device-count="allDevices.length"
+    ></div>
+  `,
+})
+
 const devices = [
   { id: 1, ip: '192.168.58.200', protocol: 'SSH', group: 'core', vendor: 'huawei', tags: [] },
   { id: 2, ip: '192.168.58.201', protocol: 'SSH', group: 'access', vendor: 'huawei', tags: [] },
   { id: 3, ip: '192.168.58.202', protocol: 'Telnet', group: 'access', vendor: 'h3c', tags: [] },
+  { id: 4, ip: '192.168.58.203', protocol: 'SSH', group: 'access', vendor: 'huawei', tags: [] },
+  { id: 5, ip: '192.168.58.204', protocol: 'SSH', group: 'access', vendor: 'huawei', tags: [] },
 ] as unknown as DeviceAsset[]
 
 const commandGroups = [
@@ -112,6 +169,7 @@ let uidSeed = 0
 
 beforeEach(() => {
   uidSeed = 0
+  toastSuccessMock.mockClear()
 })
 
 function draft(overrides: Partial<BindingDraftItem> = {}): BindingDraftItem {
@@ -159,6 +217,8 @@ function mountEditor(
         Tooltip: TooltipStub,
         Select: SelectStub,
         DeviceSelectorModal: DeviceSelectorModalStub,
+        Dialog: DialogStub,
+        BindingExcelImportModal: BindingExcelImportModalStub,
       },
     },
   })
@@ -197,8 +257,8 @@ describe('BindingItemsEditor', () => {
 
     expect(root.classes()).toContain('grid')
     expect(root.classes()).toContain('lg:grid-cols-[310px_1fr]')
-    expect(wrapper.text()).toContain('共 3 组 · 3 台设备')
-    expect(wrapper.text()).toContain('组合 #1 · 目标设备')
+    expect(wrapper.text()).toContain('共 3 个子任务 · 3 台设备')
+    expect(wrapper.text()).toContain('子任务 #1 · 目标设备')
     expect(wrapper.text()).toContain('已选 2 台')
     expect(wrapper.text()).toContain('192.168.58.200')
     expect(wrapper.text()).toContain('192.168.58.201')
@@ -236,7 +296,7 @@ describe('BindingItemsEditor', () => {
     await wrapper.get('[data-testid="binding-item-1"]').trigger('click')
     await nextTick()
     expect(lastActive(wrapper)).toBe(1)
-    expect(wrapper.text()).toContain('组合 #2 · 目标设备')
+    expect(wrapper.text()).toContain('子任务 #2 · 目标设备')
     expect(wrapper.text()).toContain('3 条')
     expect(wrapper.text()).toContain('转为自定义编辑')
     expect(wrapper.text()).toContain('display version')
@@ -248,7 +308,7 @@ describe('BindingItemsEditor', () => {
     vm.focusItem(2)
     await nextTick()
     expect(lastActive(wrapper)).toBe(2)
-    expect(wrapper.text()).toContain('组合 #3 · 目标设备')
+    expect(wrapper.text()).toContain('子任务 #3 · 目标设备')
     expect(wrapper.text()).toContain('尚未选择设备')
   })
 
@@ -269,7 +329,7 @@ describe('BindingItemsEditor', () => {
     })
     expect(lastActive(wrapper)).toBe(2)
     await applyLatestModel(wrapper)
-    expect(wrapper.text()).toContain('组合 #3 · 目标设备')
+    expect(wrapper.text()).toContain('子任务 #3 · 目标设备')
 
     await wrapper.get('[data-testid="copy-binding-0"]').trigger('click')
     next = lastEmittedModel(wrapper)
@@ -288,7 +348,7 @@ describe('BindingItemsEditor', () => {
     expect(next[1]!.uid).not.toBe(next[0]!.uid)
     expect(lastActive(wrapper)).toBe(1)
     await applyLatestModel(wrapper)
-    expect(wrapper.text()).toContain('组合 #2 · 目标设备')
+    expect(wrapper.text()).toContain('子任务 #2 · 目标设备')
     expect(wrapper.text()).toContain('尚未选择设备')
   })
 
@@ -309,7 +369,7 @@ describe('BindingItemsEditor', () => {
     ])
     expect(lastActive(wrapper)).toBe(1)
     await applyLatestModel(wrapper)
-    expect(wrapper.text()).toContain('组合 #2 · 目标设备')
+    expect(wrapper.text()).toContain('子任务 #2 · 目标设备')
     expect(
       (wrapper.get('[data-testid="binding-commands"]').element as HTMLTextAreaElement).value,
     ).toBe('first-command')
@@ -322,7 +382,7 @@ describe('BindingItemsEditor', () => {
     ])
     expect(lastActive(wrapper)).toBe(0)
     await applyLatestModel(wrapper)
-    expect(wrapper.text()).toContain('组合 #1 · 目标设备')
+    expect(wrapper.text()).toContain('子任务 #1 · 目标设备')
   })
 
   it('removes drafts, fixes the active index and resets the last remaining draft', async () => {
@@ -337,7 +397,7 @@ describe('BindingItemsEditor', () => {
     expect(next[0]!.commandsText).toBe('second')
     expect(lastActive(wrapper)).toBe(0)
     await applyLatestModel(wrapper)
-    expect(wrapper.text()).toContain('共 1 组 · 1 台设备')
+    expect(wrapper.text()).toContain('共 1 个子任务 · 1 台设备')
     expect(wrapper.get('[data-testid="binding-item-0"]').text()).toContain('#1')
 
     const previousUid = (wrapper.props('modelValue') as BindingDraftItem[])[0]!.uid
@@ -352,7 +412,7 @@ describe('BindingItemsEditor', () => {
     })
     expect(next[0]!.uid).not.toBe(previousUid)
     await applyLatestModel(wrapper)
-    expect(wrapper.text()).toContain('共 1 组 · 0 台设备')
+    expect(wrapper.text()).toContain('共 1 个子任务 · 0 台设备')
     expect(wrapper.text()).toContain('尚未选择设备')
   })
 
@@ -444,14 +504,14 @@ describe('BindingItemsEditor', () => {
     expect(wrapper.get('[data-testid="binding-item-2"]').text()).not.toContain('含合并')
     expect(wrapper.text()).toContain('×2')
     const duplicateTooltip = wrapper.find(
-      '[data-testid="binding-items-editor"] [data-content*="同时位于组合"]',
+      '[data-testid="binding-items-editor"] [data-content*="同时位于子任务"]',
     )
     expect(duplicateTooltip.exists()).toBe(true)
     expect(duplicateTooltip.attributes('data-content')).toBe(
-      '同时位于组合 #1、#2，执行时将在同一会话按顺序合并下发',
+      '同时位于子任务 #1、#2，执行时将在同一会话按顺序合并下发',
     )
     expect(wrapper.text()).toContain(
-      '含 1 台跨组合设备，执行时将按组合顺序在单会话内合并下发',
+      '含 1 台跨子任务设备，执行时将按子任务顺序在单会话内合并下发',
     )
 
     await wrapper.get('[data-testid="binding-item-2"]').trigger('click')
@@ -503,7 +563,7 @@ describe('BindingItemsEditor', () => {
     await wrapper.get('[data-testid="split-binding"]').trigger('click')
     let modal = wrapper.findComponent(DeviceSelectorModalStub)
     expect(modal.exists()).toBe(true)
-    expect(modal.props('title')).toBe('按设备批量拆分独立组合')
+    expect(modal.props('title')).toBe('批量新增子任务')
     expect(modal.props('selectedIPs')).toEqual([])
     expect(modal.props('visible')).toBe(true)
 
@@ -522,17 +582,17 @@ describe('BindingItemsEditor', () => {
     ).toBe(true)
     expect(lastActive(wrapper)).toBe(0)
     await applyLatestModel(wrapper)
-    expect(wrapper.text()).toContain('共 3 组 · 3 台设备')
+    expect(wrapper.text()).toContain('共 3 个子任务 · 3 台设备')
     expect(wrapper.findComponent(DeviceSelectorModalStub).props('visible')).toBe(false)
 
     await wrapper.get('[data-testid="split-binding"]').trigger('click')
     modal = wrapper.findComponent(DeviceSelectorModalStub)
     expect(modal.props('selectedIPs')).toEqual([])
-    modal.vm.$emit('confirm', [devices[0]])
+    modal.vm.$emit('confirm', [devices[3]])
     await nextTick()
     next = lastEmittedModel(wrapper)
     expect(next).toHaveLength(4)
-    expect(next.map((item) => item.deviceIDs)).toEqual([[1], [2], [3], [1]])
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1], [2], [3], [4]])
     expect(lastActive(wrapper)).toBe(3)
     await applyLatestModel(wrapper)
 
@@ -544,13 +604,13 @@ describe('BindingItemsEditor', () => {
     modal = wrapper.findComponent(DeviceSelectorModalStub)
     expect(modal.props('title')).toBe('选择目标设备')
     expect(modal.props('selectedIPs')).toEqual(['192.168.58.200'])
-    modal.vm.$emit('confirm', [devices[1], devices[2]])
+    modal.vm.$emit('confirm', [devices[0], devices[4]])
     await nextTick()
     next = lastEmittedModel(wrapper)
-    expect(next.map((item) => item.deviceIDs)).toEqual([[2, 3], [2], [3], [1]])
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1, 5], [2], [3], [4]])
     await applyLatestModel(wrapper)
     expect(wrapper.text()).toContain('已选 2 台')
-    expect(wrapper.text()).toContain('组合 #1 · 目标设备')
+    expect(wrapper.text()).toContain('子任务 #1 · 目标设备')
   })
 
   it('filters with the search box only for longer lists and clears the filter from focusItem', async () => {
@@ -578,7 +638,7 @@ describe('BindingItemsEditor', () => {
     ).toBe('')
     expect(wrapper.findAll('[data-testid^="binding-item-"]')).toHaveLength(7)
     expect(lastActive(wrapper)).toBe(5)
-    expect(wrapper.text()).toContain('组合 #6 · 目标设备')
+    expect(wrapper.text()).toContain('子任务 #6 · 目标设备')
   })
 
   it('emits edited custom commands and shows live validation counts', async () => {
@@ -598,5 +658,205 @@ describe('BindingItemsEditor', () => {
     expect(wrapper.get('[data-testid="binding-item-0"]').text()).toContain(
       '自定义 · 2 条命令',
     )
+  })
+
+  it('asks for confirmation when batch adding existing devices and appends them on confirm', async () => {
+    const wrapper = mountEditor([
+      draft({ deviceIDs: [1], sourceType: 'custom', commandsText: 'one' }),
+      draft({ deviceIDs: [2], sourceType: 'custom', commandsText: 'two' }),
+    ])
+    await wrapper.get('[data-testid="split-binding"]').trigger('click')
+    const modal = wrapper.findComponent(DeviceSelectorModalStub)
+    modal.vm.$emit('confirm', [devices[0], devices[1], devices[2]])
+    await nextTick()
+
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    const dialog = wrapper.get('[data-testid="conflict-dialog"]')
+    expect(dialog.attributes('data-title')).toBe('检测到重复设备')
+    expect(dialog.text()).toContain('以下设备已存在于其他子任务中')
+    const conflictList = wrapper.get('[data-testid="conflict-device-list"]')
+    expect(conflictList.text()).toContain('192.168.58.200')
+    expect(conflictList.text()).toContain('已存在于子任务 #1')
+    expect(conflictList.text()).toContain('192.168.58.201')
+    expect(conflictList.text()).toContain('已存在于子任务 #2')
+    expect(conflictList.text()).not.toContain('192.168.58.202')
+    expect(wrapper.get('[data-testid="conflict-confirm"]').text()).toBe('仍作为新子任务添加')
+
+    await wrapper.get('[data-testid="conflict-confirm"]').trigger('click')
+    await nextTick()
+    const next = lastEmittedModel(wrapper)
+    expect(next).toHaveLength(5)
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1], [2], [1], [2], [3]])
+    expect(lastActive(wrapper)).toBe(2)
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(false)
+    await applyLatestModel(wrapper)
+    expect(wrapper.text()).toContain('共 5 个子任务 · 3 台设备')
+  })
+
+  it('skips existing devices on batch add and disables skip when every selected device already exists', async () => {
+    const wrapper = mountEditor([
+      draft({ deviceIDs: [1], sourceType: 'custom', commandsText: 'one' }),
+      draft({ deviceIDs: [2], sourceType: 'custom', commandsText: 'two' }),
+    ])
+    await wrapper.get('[data-testid="split-binding"]').trigger('click')
+    let modal = wrapper.findComponent(DeviceSelectorModalStub)
+    modal.vm.$emit('confirm', [devices[0], devices[1], devices[2]])
+    await nextTick()
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="conflict-skip"]').trigger('click')
+    await nextTick()
+    let next = lastEmittedModel(wrapper)
+    expect(next).toHaveLength(3)
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1], [2], [3]])
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(false)
+    await applyLatestModel(wrapper)
+
+    await wrapper.get('[data-testid="split-binding"]').trigger('click')
+    modal = wrapper.findComponent(DeviceSelectorModalStub)
+    modal.vm.$emit('confirm', [devices[0], devices[1]])
+    await nextTick()
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="conflict-skip"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="dialog-footer-left"]').text()).toContain(
+      '所选设备均已存在，没有可新增的新设备',
+    )
+    const emittedBeforeCancel = wrapper.emitted('update:modelValue')?.length ?? 0
+    await wrapper.get('[data-testid="conflict-cancel"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(false)
+    expect(wrapper.emitted('update:modelValue')?.length ?? 0).toBe(emittedBeforeCancel)
+    next = lastEmittedModel(wrapper)
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1], [2], [3]])
+  })
+
+  it('confirms item device selection that introduces devices from other subtasks', async () => {
+    const wrapper = mountEditor([
+      draft({ deviceIDs: [1], sourceType: 'custom', commandsText: 'one' }),
+      draft({ deviceIDs: [1, 2], sourceType: 'custom', commandsText: 'two' }),
+      draft({ deviceIDs: [3], sourceType: 'custom', commandsText: 'three' }),
+    ])
+    await findButton(wrapper, '选择设备')!.trigger('click')
+    const modal = wrapper.findComponent(DeviceSelectorModalStub)
+    modal.vm.$emit('confirm', [devices[0], devices[1], devices[3]])
+    await nextTick()
+
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(true)
+    const conflictList = wrapper.get('[data-testid="conflict-device-list"]')
+    expect(conflictList.text()).toContain('192.168.58.201')
+    expect(conflictList.text()).toContain('已存在于子任务 #2')
+    expect(wrapper.get('[data-testid="conflict-confirm"]').text()).toBe(
+      '仍然绑定（按顺序合并）',
+    )
+
+    await wrapper.get('[data-testid="conflict-confirm"]').trigger('click')
+    await nextTick()
+    const next = lastEmittedModel(wrapper)
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1, 2, 4], [1, 2], [3]])
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(false)
+  })
+
+  it('keeps original devices plus fresh devices when skipping conflicts on item selection', async () => {
+    const wrapper = mountEditor([
+      draft({ deviceIDs: [1], sourceType: 'custom', commandsText: 'one' }),
+      draft({ deviceIDs: [1, 2], sourceType: 'custom', commandsText: 'two' }),
+      draft({ deviceIDs: [3], sourceType: 'custom', commandsText: 'three' }),
+    ])
+    await findButton(wrapper, '选择设备')!.trigger('click')
+    const modal = wrapper.findComponent(DeviceSelectorModalStub)
+    modal.vm.$emit('confirm', [devices[0], devices[1], devices[3]])
+    await nextTick()
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="conflict-skip"]').trigger('click')
+    await nextTick()
+    const next = lastEmittedModel(wrapper)
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1, 4], [1, 2], [3]])
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(false)
+  })
+
+  it('updates item devices without a conflict dialog when keeping an existing cross-subtask device and adding fresh ones', async () => {
+    const wrapper = mountEditor([
+      draft({ deviceIDs: [1], sourceType: 'custom', commandsText: 'one' }),
+      draft({ deviceIDs: [1], sourceType: 'custom', commandsText: 'two' }),
+    ])
+    await findButton(wrapper, '选择设备')!.trigger('click')
+    const modal = wrapper.findComponent(DeviceSelectorModalStub)
+    modal.vm.$emit('confirm', [devices[0], devices[3]])
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="conflict-dialog"]').exists()).toBe(false)
+    const next = lastEmittedModel(wrapper)
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1, 4], [1]])
+  })
+
+  it('opens the excel import modal and handles append imports over an initial empty draft and onto existing drafts', async () => {
+    const wrapper = mountEditor([draft({ deviceIDs: [], sourceType: 'custom' })])
+    await wrapper.get('[data-testid="open-excel-import"]').trigger('click')
+    await nextTick()
+    let modal = wrapper.findComponent(BindingExcelImportModalStub)
+    expect(modal.exists()).toBe(true)
+    expect(modal.props('modelValue')).toBe(true)
+    expect(modal.props('existingDrafts')).toHaveLength(1)
+    expect(modal.props('allDevices')).toHaveLength(5)
+
+    const imported = [
+      draft({ deviceIDs: [1], sourceType: 'custom', commandsText: 'show version' }),
+      draft({ deviceIDs: [2], sourceType: 'custom', commandsText: 'display arp' }),
+    ]
+    modal.vm.$emit('import', { drafts: imported, mode: 'append' })
+    await nextTick()
+    let next = lastEmittedModel(wrapper)
+    expect(next).toHaveLength(2)
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1], [2]])
+    expect(next.map((item) => item.uid)).toEqual([imported[0]!.uid, imported[1]!.uid])
+    expect(lastActive(wrapper)).toBe(0)
+    expect(toastSuccessMock).toHaveBeenCalledWith('已导入 2 个子任务')
+    await applyLatestModel(wrapper)
+
+    modal = wrapper.findComponent(BindingExcelImportModalStub)
+    expect(modal.props('existingDrafts')).toHaveLength(2)
+    modal.vm.$emit('update:modelValue', false)
+    await nextTick()
+    expect(wrapper.find('[data-testid="excel-import-modal"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="open-excel-import"]').trigger('click')
+    modal = wrapper.findComponent(BindingExcelImportModalStub)
+    const appended = draft({
+      deviceIDs: [3],
+      sourceType: 'custom',
+      commandsText: 'display version',
+    })
+    toastSuccessMock.mockClear()
+    modal.vm.$emit('import', { drafts: [appended], mode: 'append' })
+    await nextTick()
+    next = lastEmittedModel(wrapper)
+    expect(next).toHaveLength(3)
+    expect(next.map((item) => item.deviceIDs)).toEqual([[1], [2], [3]])
+    expect(next[2]!.uid).toBe(appended.uid)
+    expect(lastActive(wrapper)).toBe(2)
+    expect(toastSuccessMock).toHaveBeenCalledWith('已导入 1 个子任务')
+  })
+
+  it('replaces drafts when an import arrives in replace mode', async () => {
+    const wrapper = mountEditor([
+      draft({ deviceIDs: [1], sourceType: 'custom', commandsText: 'one' }),
+      draft({ deviceIDs: [2], sourceType: 'custom', commandsText: 'two' }),
+    ])
+    await wrapper.get('[data-testid="open-excel-import"]').trigger('click')
+    await nextTick()
+    const modal = wrapper.findComponent(BindingExcelImportModalStub)
+    const imported = [
+      draft({ deviceIDs: [3], sourceType: 'custom', commandsText: 'display arp' }),
+    ]
+    modal.vm.$emit('import', { drafts: imported, mode: 'replace' })
+    await nextTick()
+    const next = lastEmittedModel(wrapper)
+    expect(next).toHaveLength(1)
+    expect(next[0]!.uid).toBe(imported[0]!.uid)
+    expect(next[0]!.deviceIDs).toEqual([3])
+    expect(lastActive(wrapper)).toBe(0)
+    expect(toastSuccessMock).toHaveBeenCalledWith('已替换并导入 1 个子任务')
   })
 })

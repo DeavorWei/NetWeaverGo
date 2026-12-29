@@ -45,7 +45,7 @@
 
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
           <span>
-            任务项 <strong class="font-mono font-semibold text-foreground">{{ detail.itemCount }}</strong>
+            {{ itemLabel }} <strong class="font-mono font-semibold text-foreground">{{ detail.itemCount }}</strong>
           </span>
           <span>
             去重设备 <strong class="font-mono font-semibold text-foreground">{{ uniqueDeviceCount }}</strong> 台
@@ -81,7 +81,7 @@
         v-if="detail.items.length > 1"
         class="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border/70 px-5 py-2"
       >
-        <span class="mr-1 shrink-0 text-[11px] text-muted-foreground">任务项</span>
+        <span class="mr-1 shrink-0 text-[11px] text-muted-foreground">{{ itemLabel }}</span>
         <button
           v-for="(item, idx) in detail.items"
           :key="item.index"
@@ -210,6 +210,10 @@ const dialogOpen = computed({
 })
 
 const selectedItemIdx = ref(0)
+
+const itemLabel = computed(() =>
+  props.detail?.task?.mode === 'binding' ? '子任务' : '任务项',
+)
 
 const activeItem = computed(() => {
   const items = props.detail?.items ?? []

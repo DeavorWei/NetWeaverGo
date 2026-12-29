@@ -401,10 +401,10 @@
                       <span class="max-w-[55%] shrink-0 truncate text-right text-text-muted">{{ bindingCommandSummary(item) }}</span>
                     </div>
                     <div v-if="(task.items || []).length > 3" class="text-xs text-text-muted">
-                      + 还有 {{ (task.items || []).length - 3 }} 组绑定 · 共 {{ uniqueDeviceIdCount(task) }} 台设备
+                      + 还有 {{ (task.items || []).length - 3 }} 个子任务 · 共 {{ uniqueDeviceIdCount(task) }} 台设备
                     </div>
                     <div v-else-if="(task.items || []).length > 1" class="text-xs text-text-muted">
-                      共 {{ (task.items || []).length }} 组绑定 · {{ uniqueDeviceIdCount(task) }} 台去重设备
+                      共 {{ (task.items || []).length }} 个子任务 · {{ uniqueDeviceIdCount(task) }} 台去重设备
                     </div>
                   </div>
                 </template>

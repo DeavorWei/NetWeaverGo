@@ -278,7 +278,7 @@ func TestValidateTaskGroupBinding_RequiresItems(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for empty items in binding mode, got nil")
 	}
-	if !strings.Contains(err.Error(), "分别绑定模式至少需要一个绑定组合项") {
+	if !strings.Contains(err.Error(), "分别绑定模式至少需要一个子任务") {
 		t.Fatalf("unexpected error message: %v", err)
 	}
 }
@@ -307,7 +307,7 @@ func TestValidateTaskGroupBinding_RequiresValidDevice(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error for missing valid device id, got nil")
 			}
-			if !strings.Contains(err.Error(), "绑定组合项 #1 至少需要选择一台设备") {
+			if !strings.Contains(err.Error(), "子任务 #1 至少需要选择一台设备") {
 				t.Fatalf("unexpected error message: %v", err)
 			}
 		})
@@ -340,7 +340,7 @@ func TestValidateTaskGroupBinding_RequiresCommandSource(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error for missing command source, got nil")
 			}
-			if !strings.Contains(err.Error(), "绑定组合项 #1 需要选择命令组或配置至少一条命令") {
+			if !strings.Contains(err.Error(), "子任务 #1 需要选择命令组或配置至少一条命令") {
 				t.Fatalf("unexpected error message: %v", err)
 			}
 		})

@@ -4,11 +4,11 @@
     :class="compact ? 'lg:grid-cols-[272px_1fr]' : 'lg:grid-cols-[310px_1fr]'"
     data-testid="binding-items-editor"
   >
-    <!-- 左栏：绑定组合列表 -->
+    <!-- 左栏：绑定子任务列表 -->
     <div class="flex min-h-0 flex-col overflow-hidden bg-muted/10">
       <div class="shrink-0 space-y-2 border-b border-border/70 bg-muted/20 px-3 py-2.5">
         <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-          <span>共 {{ modelValue.length }} 组 · {{ validation.uniqueDeviceCount }} 台设备</span>
+          <span>共 {{ modelValue.length }} 个子任务 · {{ validation.uniqueDeviceCount }} 台设备</span>
           <Badge v-if="validation.duplicateDeviceCount > 0" size="sm" variant="info">
             {{ validation.duplicateDeviceCount }} 台合并
           </Badge>
@@ -16,17 +16,27 @@
         <div class="flex items-center gap-1.5">
           <Button variant="outline" size="sm" class="flex-1" data-testid="add-binding" @click="addDraft">
             <Plus class="size-3.5" aria-hidden="true" />
-            新增组合
+            新增子任务
           </Button>
-          <Tooltip content="批量多选设备，为每台设备生成独立绑定项">
+          <Tooltip content="批量多选设备，为每台设备生成独立子任务">
             <span class="flex flex-1">
               <Button variant="outline" size="sm" class="w-full" data-testid="split-binding" @click="openSplitSelector">
                 <Layers class="size-3.5" aria-hidden="true" />
-                按设备拆分
+                批量新增子任务
               </Button>
             </span>
           </Tooltip>
         </div>
+        <Button
+          variant="outline"
+          size="sm"
+          class="w-full"
+          data-testid="open-excel-import"
+          @click="excelImportOpen = true"
+        >
+          <FileSpreadsheet class="size-3.5" aria-hidden="true" />
+          Excel / CSV 导入
+        </Button>
       </div>
 
       <div v-if="showSearch" class="shrink-0 border-b border-border/70 px-3 py-2">
@@ -86,10 +96,10 @@
             class="absolute right-1 top-1/2 -translate-y-1/2 grid-cols-2 gap-0.5 rounded-md bg-card/95 p-0.5 shadow-xs"
             :class="currentIndex === entry.index ? 'grid' : 'hidden group-hover:grid group-focus-within:grid'"
           >
-            <Tooltip content="复制组合">
+            <Tooltip content="复制子任务">
               <button
                 type="button"
-                aria-label="复制组合"
+                aria-label="复制子任务"
                 :data-testid="'copy-binding-' + entry.index"
                 class="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
                 @click.stop="cloneDraft(entry.index)"
@@ -109,10 +119,10 @@
                 <ArrowUp class="size-3" aria-hidden="true" />
               </button>
             </Tooltip>
-            <Tooltip content="移除组合">
+            <Tooltip content="移除子任务">
               <button
                 type="button"
-                aria-label="移除组合"
+                aria-label="移除子任务"
                 :data-testid="'remove-binding-' + entry.index"
                 class="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-bg-hover hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring/40"
                 @click.stop="removeDraft(entry.index)"
@@ -136,21 +146,21 @@
         </div>
 
         <div v-if="modelValue.length === 0" class="py-8 text-center text-xs text-muted-foreground">
-          暂无绑定组合
+          暂无子任务
         </div>
         <div v-else-if="filteredEntries.length === 0" class="py-8 text-center text-xs text-muted-foreground">
-          未找到匹配组合
+          未找到匹配子任务
         </div>
       </div>
     </div>
 
-    <!-- 右栏：当前组合配置工作台 -->
+    <!-- 右栏：当前子任务配置工作台 -->
     <div v-if="currentItem" class="flex min-h-0 flex-col overflow-hidden">
       <section class="shrink-0 border-b border-border/70 bg-muted/10 px-4 py-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex min-w-0 items-center gap-2">
             <h4 class="truncate text-sm font-semibold text-foreground">
-              组合 #{{ currentIndex + 1 }} · 目标设备
+              子任务 #{{ currentIndex + 1 }} · 目标设备
             </h4>
             <Badge variant="info" size="sm" class="font-mono tabular-nums">
               已选 {{ currentDeviceEntries.length }} 台
@@ -213,7 +223,7 @@
             v-else
             class="flex items-center gap-1.5 rounded-lg border border-dashed border-border/80 px-3 py-2 text-xs text-muted-foreground"
           >
-            <span>尚未选择设备，点击「选择设备」为该组合添加执行目标</span>
+            <span>尚未选择设备，点击「选择设备」为该子任务添加执行目标</span>
           </div>
         </div>
       </section>
@@ -355,7 +365,7 @@
                 v-if="currentMergedDeviceCount > 0"
                 class="shrink-0 text-[11px] text-muted-foreground"
               >
-                含 {{ currentMergedDeviceCount }} 台跨组合设备，执行时将按组合顺序在单会话内合并下发
+                含 {{ currentMergedDeviceCount }} 台跨子任务设备，执行时将按子任务顺序在单会话内合并下发
               </div>
             </div>
           </template>
@@ -373,7 +383,7 @@
                 有效命令 {{ currentStatus?.commandCount ?? 0 }} 条 · 每行一条，保存时自动忽略空行
               </span>
               <span v-if="currentMergedDeviceCount > 0">
-                含 {{ currentMergedDeviceCount }} 台跨组合设备，执行时将按组合顺序在单会话内合并下发
+                含 {{ currentMergedDeviceCount }} 台跨子任务设备，执行时将按子任务顺序在单会话内合并下发
               </span>
             </div>
           </template>
@@ -383,8 +393,8 @@
 
     <div v-else class="flex min-h-0 items-center justify-center">
       <EmptyState
-        title="暂无绑定组合"
-        description="点击左侧「新增组合」开始配置设备与执行命令"
+        title="暂无子任务"
+        description="点击左侧「新增子任务」开始配置设备与执行命令"
         class="h-full"
       />
     </div>
@@ -397,15 +407,61 @@
     :title="selectorTitle"
     @confirm="handleSelectorConfirm"
   />
+
+  <Dialog v-model:open="conflictDialogOpen" title="检测到重复设备" size="md">
+    <div class="space-y-3">
+      <Alert variant="warning">
+        以下设备已存在于其他子任务中。同一设备若保留在多个子任务中，执行时将在同一会话按子任务顺序合并下发。
+      </Alert>
+      <div data-testid="conflict-device-list" class="scrollbar-custom max-h-48 space-y-1.5 overflow-y-auto">
+        <div
+          v-for="entry in conflictDeviceEntries"
+          :key="entry.deviceId"
+          class="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 text-xs"
+        >
+          <span class="font-mono font-medium text-foreground">{{ entry.label }}</span>
+          <span class="text-muted-foreground">已存在于子任务 {{ entry.existingLabel }}</span>
+        </div>
+      </div>
+    </div>
+    <template #footer-left>
+      <span v-if="conflictSkipDisabled">所选设备均已存在，没有可新增的新设备</span>
+    </template>
+    <template #footer>
+      <Button variant="outline" size="sm" data-testid="conflict-cancel" @click="cancelConflict">
+        取消
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        data-testid="conflict-skip"
+        :disabled="conflictSkipDisabled"
+        @click="skipConflictingDevices"
+      >
+        跳过已存在设备
+      </Button>
+      <Button size="sm" data-testid="conflict-confirm" @click="confirmPendingConflict">
+        {{ conflictConfirmLabel }}
+      </Button>
+    </template>
+  </Dialog>
+
+  <BindingExcelImportModal
+    v-model="excelImportOpen"
+    :existing-drafts="modelValue"
+    :all-devices="allDevices"
+    @import="handleExcelImport"
+  />
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Copy, Layers, Plus, Search, Trash2, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, Copy, FileSpreadsheet, Layers, Plus, Search, Trash2, X } from '@lucide/vue'
 import {
   Alert,
   Badge,
   Button,
+  Dialog,
   EmptyState,
   Input,
   Select,
@@ -413,12 +469,17 @@ import {
   Tooltip,
 } from '@/shared/components/ui'
 import DeviceSelectorModal from './DeviceSelectorModal.vue'
+import BindingExcelImportModal from './BindingExcelImportModal.vue'
 import {
   appendSplitDraftsByDevices,
   createEmptyBindingDraft,
+  findConflictingDevicesForBatchAdd,
+  findConflictingDevicesForItemUpdate,
+  mergeImportedDrafts,
   validateBindingDrafts,
 } from './bindingUtils'
-import type { BindingCommandSource, BindingDraftItem } from './bindingUtils'
+import type { BindingCommandSource, BindingDeviceConflict, BindingDraftItem } from './bindingUtils'
+import { toast } from '@/shared/composables/useToast'
 import type { CommandGroup, DeviceAsset } from '../../services/api'
 
 interface DeviceChipEntry {
@@ -459,6 +520,13 @@ const selectorVisible = ref(false)
 const selectorMode = ref<'item' | 'split'>('item')
 const importGroupId = ref<string | number | undefined>(undefined)
 const importSelectKey = ref(0)
+const excelImportOpen = ref(false)
+const conflictDialogOpen = ref(false)
+const pendingConflict = ref<{
+  mode: 'item' | 'split'
+  devices: DeviceAsset[]
+  conflicts: BindingDeviceConflict[]
+} | null>(null)
 
 const deviceByID = computed(() => new Map(props.allDevices.map((device) => [device.id, device])))
 const commandGroupByID = computed(
@@ -555,8 +623,28 @@ const selectorInitialIPs = computed(() => {
     .filter((ip): ip is string => Boolean(ip))
 })
 const selectorTitle = computed(() =>
-  selectorMode.value === 'split' ? '按设备批量拆分独立组合' : '选择目标设备',
+  selectorMode.value === 'split' ? '批量新增子任务' : '选择目标设备',
 )
+const conflictDeviceEntries = computed(() =>
+  (pendingConflict.value?.conflicts ?? []).map((conflict) => ({
+    deviceId: conflict.deviceId,
+    label: deviceByID.value.get(conflict.deviceId)?.ip ?? 'ID: ' + conflict.deviceId,
+    existingLabel: conflict.existingItemIndices.map((index) => '#' + (index + 1)).join('、'),
+  })),
+)
+const conflictSkipDisabled = computed(() => {
+  const pending = pendingConflict.value
+  if (!pending || pending.mode !== 'split') return false
+  const conflictIDs = new Set(pending.conflicts.map((conflict) => conflict.deviceId))
+  return pending.devices.every((device) => conflictIDs.has(device.id))
+})
+const conflictConfirmLabel = computed(() =>
+  pendingConflict.value?.mode === 'split' ? '仍作为新子任务添加' : '仍然绑定（按顺序合并）',
+)
+
+watch(conflictDialogOpen, (open) => {
+  if (!open) pendingConflict.value = null
+})
 
 watch(
   () => props.activeIndex,
@@ -637,7 +725,7 @@ function duplicateChipTooltip(deviceID: number): string {
   const labels = duplicateIndicesFor(deviceID)
     .map((index) => '#' + (index + 1))
     .join('、')
-  return '同时位于组合 ' + labels + '，执行时将在同一会话按顺序合并下发'
+  return '同时位于子任务 ' + labels + '，执行时将在同一会话按顺序合并下发'
 }
 
 function updateCurrent(patch: Partial<BindingDraftItem>): void {
@@ -778,19 +866,98 @@ function openSplitSelector(): void {
   selectorVisible.value = true
 }
 
+function applySplitDevices(devices: DeviceAsset[]): void {
+  const { nextDrafts, firstAddedIndex, addedCount } = appendSplitDraftsByDevices(
+    props.modelValue,
+    devices,
+  )
+  if (addedCount === 0) return
+  emit('update:modelValue', nextDrafts)
+  emitActiveIndex(firstAddedIndex >= 0 ? firstAddedIndex : 0)
+}
+
+function cancelConflict(): void {
+  conflictDialogOpen.value = false
+  pendingConflict.value = null
+}
+
+function confirmPendingConflict(): void {
+  const pending = pendingConflict.value
+  if (!pending) return
+  if (pending.mode === 'split') {
+    applySplitDevices(pending.devices)
+  } else {
+    updateCurrent({
+      deviceIDs: normalizePositiveIDs(pending.devices.map((device) => device.id)),
+    })
+  }
+  conflictDialogOpen.value = false
+  pendingConflict.value = null
+}
+
+function skipConflictingDevices(): void {
+  const pending = pendingConflict.value
+  if (!pending) return
+  const conflictIDs = new Set(pending.conflicts.map((conflict) => conflict.deviceId))
+  if (pending.mode === 'split') {
+    const remainingDevices = pending.devices.filter((device) => !conflictIDs.has(device.id))
+    if (remainingDevices.length > 0) applySplitDevices(remainingDevices)
+  } else {
+    const remainingIDs = normalizePositiveIDs(
+      pending.devices
+        .map((device) => device.id)
+        .filter((deviceID) => !conflictIDs.has(deviceID)),
+    )
+    updateCurrent({ deviceIDs: remainingIDs })
+  }
+  conflictDialogOpen.value = false
+  pendingConflict.value = null
+}
+
 function handleSelectorConfirm(devices: DeviceAsset[]): void {
   selectorVisible.value = false
   if (selectorMode.value === 'split') {
-    const { nextDrafts, firstAddedIndex, addedCount } = appendSplitDraftsByDevices(
-      props.modelValue,
-      devices,
-    )
-    if (addedCount === 0) return
-    emit('update:modelValue', nextDrafts)
-    emitActiveIndex(firstAddedIndex >= 0 ? firstAddedIndex : 0)
+    const ids = normalizePositiveIDs(devices.map((device) => device.id))
+    const conflicts = findConflictingDevicesForBatchAdd(props.modelValue, ids)
+    if (conflicts.length > 0) {
+      pendingConflict.value = { mode: 'split', devices, conflicts }
+      conflictDialogOpen.value = true
+      return
+    }
+    applySplitDevices(devices)
     return
   }
   const ids = normalizePositiveIDs(devices.map((device) => device.id))
+  const conflicts = findConflictingDevicesForItemUpdate(
+    props.modelValue,
+    currentIndex.value,
+    ids,
+  )
+  if (conflicts.length > 0) {
+    pendingConflict.value = { mode: 'item', devices, conflicts }
+    conflictDialogOpen.value = true
+    return
+  }
   updateCurrent({ deviceIDs: ids })
+}
+
+function handleExcelImport(payload: {
+  drafts: BindingDraftItem[]
+  mode: 'append' | 'replace'
+}): void {
+  const { nextDrafts, focusIndex } = mergeImportedDrafts(
+    props.modelValue,
+    payload.drafts,
+    payload.mode,
+  )
+  if (focusIndex >= 0) {
+    emit('update:modelValue', nextDrafts)
+    emitActiveIndex(focusIndex)
+  }
+  toast.success(
+    payload.mode === 'replace'
+      ? '已替换并导入 ' + payload.drafts.length + ' 个子任务'
+      : '已导入 ' + payload.drafts.length + ' 个子任务',
+  )
 }
 </script>

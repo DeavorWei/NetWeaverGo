@@ -1303,7 +1303,7 @@ function submit() {
     if (!summary.valid) {
       formError.value =
         summary.itemStatuses[summary.firstInvalidIndex]?.error ||
-        '请至少保留一个包含设备和命令的绑定组合'
+        '请至少保留一个包含设备和命令的子任务'
       activeTab.value = 'config'
       if (summary.firstInvalidIndex >= 0) {
         bindingActiveIndex.value = summary.firstInvalidIndex

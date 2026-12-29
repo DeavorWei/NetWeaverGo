@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   appendSplitDraftsByDevices,
   bindingDraftsToTaskItems,
+  buildImportedBindingDrafts,
   createEmptyBindingDraft,
+  findConflictingDevicesForBatchAdd,
+  findConflictingDevicesForItemUpdate,
   isDraftEmpty,
+  mergeImportedDrafts,
   parseCustomCommands,
   taskItemsToBindingDrafts,
   validateBindingDrafts,
@@ -271,7 +275,7 @@ describe('validateBindingDrafts', () => {
       deviceCount: 0,
       sourceLabel: '自定义 · 2 条命令',
       valid: false,
-      error: '组合 #1 尚未选择目标设备',
+      error: '子任务 #1 尚未选择目标设备',
     })
     expect(summary.itemStatuses[1]).toMatchObject({
       index: 1,
@@ -282,7 +286,7 @@ describe('validateBindingDrafts', () => {
       deviceCount: 1,
       sourceLabel: '待配置命令',
       valid: false,
-      error: '组合 #2 尚未配置执行命令',
+      error: '子任务 #2 尚未配置执行命令',
     })
   })
 
@@ -317,7 +321,7 @@ describe('validateBindingDrafts', () => {
       missingCommands: true,
       missingCommandGroup: false,
       sourceLabel: '待配置命令',
-      error: '组合 #1 尚未配置执行命令',
+      error: '子任务 #1 尚未配置执行命令',
     })
     expect(summary.itemStatuses[0]!.valid).toBe(false)
 
@@ -326,7 +330,7 @@ describe('validateBindingDrafts', () => {
       missingCommandGroup: true,
       sourceLabel: '命令组已失效',
       commandCount: 0,
-      error: '组合 #2 原关联命令组不存在',
+      error: '子任务 #2 原关联命令组不存在',
     })
     expect(summary.itemStatuses[1]!.valid).toBe(false)
 
@@ -335,7 +339,7 @@ describe('validateBindingDrafts', () => {
       missingCommandGroup: false,
       sourceLabel: '命令组 · 空命令组 (0 条)',
       commandCount: 0,
-      error: '组合 #3 尚未配置执行命令',
+      error: '子任务 #3 尚未配置执行命令',
     })
     expect(summary.itemStatuses[2]!.valid).toBe(false)
 
@@ -361,7 +365,7 @@ describe('validateBindingDrafts', () => {
       groups,
     )
     expect(summary.itemStatuses[0]!.error).toBe(
-      '组合 #1 尚未选择目标设备；组合 #1 原关联命令组不存在',
+      '子任务 #1 尚未选择目标设备；子任务 #1 原关联命令组不存在',
     )
   })
 
@@ -514,5 +518,194 @@ describe('appendSplitDraftsByDevices', () => {
     expect(result.nextDrafts[0]).toBe(first)
     expect(result.nextDrafts[1]).toBe(second)
     expect(result.nextDrafts[2]!.deviceIDs).toEqual([1])
+  })
+})
+
+describe('findConflictingDevicesForBatchAdd', () => {
+  it('reports selected devices that already exist in drafts in request order', () => {
+    const drafts = [
+      makeDraft({ deviceIDs: [1, 2] }),
+      makeDraft({ deviceIDs: [2, 3] }),
+      makeDraft({ deviceIDs: [1, 2, 4] }),
+      makeDraft({ deviceIDs: [5] }),
+    ]
+
+    const conflicts = findConflictingDevicesForBatchAdd(drafts, [2, 2, 0, -1, 1.5, 4, 6])
+
+    expect(conflicts).toEqual([
+      { deviceId: 2, existingItemIndices: [0, 1, 2] },
+      { deviceId: 4, existingItemIndices: [2] },
+    ])
+  })
+
+  it('returns no conflicts for empty drafts, empty selection or devices not present', () => {
+    const drafts = [makeDraft({ deviceIDs: [1] })]
+
+    expect(findConflictingDevicesForBatchAdd(drafts, [])).toEqual([])
+    expect(findConflictingDevicesForBatchAdd([], [1, 2])).toEqual([])
+    expect(findConflictingDevicesForBatchAdd(drafts, [2, 3, 0, -4])).toEqual([])
+  })
+})
+
+describe('findConflictingDevicesForItemUpdate', () => {
+  it('reports only newly added devices that already exist in other items', () => {
+    const drafts = [
+      makeDraft({ deviceIDs: [1, 2] }),
+      makeDraft({ deviceIDs: [3, 4] }),
+      makeDraft({ deviceIDs: [1, 5] }),
+    ]
+
+    const conflicts = findConflictingDevicesForItemUpdate(drafts, 1, [3, 4, 5, 2, 2, 0])
+
+    expect(conflicts).toEqual([
+      { deviceId: 5, existingItemIndices: [2] },
+      { deviceId: 2, existingItemIndices: [0] },
+    ])
+  })
+
+  it('does not report devices already present in the target item even when shared', () => {
+    const drafts = [
+      makeDraft({ deviceIDs: [1, 2] }),
+      makeDraft({ deviceIDs: [1, 9] }),
+    ]
+
+    expect(findConflictingDevicesForItemUpdate(drafts, 1, [1, 9])).toEqual([])
+    expect(findConflictingDevicesForItemUpdate(drafts, 1, [9, 1, 1])).toEqual([])
+  })
+
+  it('collects every other item index in ascending order and excludes the target index', () => {
+    const drafts = [
+      makeDraft({ deviceIDs: [1] }),
+      makeDraft({ deviceIDs: [2] }),
+      makeDraft({ deviceIDs: [2] }),
+      makeDraft({ deviceIDs: [2, 3] }),
+    ]
+
+    const conflicts = findConflictingDevicesForItemUpdate(drafts, 0, [2, 2, 3, 0])
+
+    expect(conflicts).toEqual([
+      { deviceId: 2, existingItemIndices: [1, 2, 3] },
+      { deviceId: 3, existingItemIndices: [3] },
+    ])
+  })
+
+  it('handles an out-of-range target index or an empty draft list safely', () => {
+    const drafts = [makeDraft({ deviceIDs: [5] })]
+
+    expect(findConflictingDevicesForItemUpdate(drafts, 9, [5])).toEqual([
+      { deviceId: 5, existingItemIndices: [0] },
+    ])
+    expect(findConflictingDevicesForItemUpdate([], 0, [5])).toEqual([])
+  })
+})
+
+describe('buildImportedBindingDrafts', () => {
+  it('filters invalid device ids and empty command columns and trims commands', () => {
+    const drafts = buildImportedBindingDrafts([
+      { deviceId: 1, commands: ['  show version ', '', '   ', 'show clock'] },
+      { deviceId: 0, commands: ['display version'] },
+      { deviceId: -2, commands: ['display version'] },
+      { deviceId: 2.5, commands: ['display version'] },
+      { deviceId: 2, commands: ['', '   '] },
+      { deviceId: 3, commands: [] },
+      { deviceId: 4, commands: ['  display arp  '] },
+    ])
+
+    expect(drafts).toHaveLength(2)
+    expect(drafts[0]).toMatchObject({
+      deviceIDs: [1],
+      sourceType: 'custom',
+      commandGroupId: 0,
+      commandsText: 'show version\nshow clock',
+    })
+    expect(drafts[1]).toMatchObject({
+      deviceIDs: [4],
+      sourceType: 'custom',
+      commandGroupId: 0,
+      commandsText: 'display arp',
+    })
+    expect(drafts.every((draft) => Boolean(draft.uid))).toBe(true)
+    expect(new Set(drafts.map((draft) => draft.uid)).size).toBe(2)
+  })
+
+  it('returns an empty list when columns are empty or all invalid', () => {
+    expect(buildImportedBindingDrafts([])).toEqual([])
+    expect(
+      buildImportedBindingDrafts([
+        { deviceId: 0, commands: ['show version'] },
+        { deviceId: 1, commands: [''] },
+      ]),
+    ).toEqual([])
+  })
+})
+
+describe('mergeImportedDrafts', () => {
+  it('returns existing drafts untouched with focus -1 when nothing was imported', () => {
+    const existing = [makeDraft({ deviceIDs: [1], commandsText: 'show version' })]
+
+    for (const mode of ['append', 'replace'] as const) {
+      const result = mergeImportedDrafts(existing, [], mode)
+      expect(result.nextDrafts).toBe(existing)
+      expect(result.focusIndex).toBe(-1)
+    }
+  })
+
+  it('replace mode copies imported drafts and focuses the first one', () => {
+    const existing = [makeDraft({ deviceIDs: [1], commandsText: 'show version' })]
+    const imported = [
+      makeDraft({ deviceIDs: [2], commandsText: 'show clock' }),
+      makeDraft({ deviceIDs: [3], commandsText: 'show arp' }),
+    ]
+
+    const result = mergeImportedDrafts(existing, imported, 'replace')
+
+    expect(result.focusIndex).toBe(0)
+    expect(result.nextDrafts).toEqual(imported)
+    expect(result.nextDrafts).not.toBe(imported)
+    expect(result.nextDrafts).not.toBe(existing)
+  })
+
+  it('append mode replaces a single blank draft and focuses index 0', () => {
+    const existing = [createEmptyBindingDraft('custom')]
+    const imported = [
+      makeDraft({ deviceIDs: [2], commandsText: 'show clock' }),
+      makeDraft({ deviceIDs: [3], commandsText: 'show arp' }),
+    ]
+
+    const result = mergeImportedDrafts(existing, imported, 'append')
+
+    expect(result.focusIndex).toBe(0)
+    expect(result.nextDrafts).toEqual(imported)
+    expect(result.nextDrafts).not.toBe(imported)
+    expect(result.nextDrafts).not.toBe(existing)
+  })
+
+  it('append mode appends to non-blank drafts and focuses the first imported index', () => {
+    const first = makeDraft({ deviceIDs: [1], commandsText: 'show version' })
+    const existing = [first]
+    const imported = [
+      makeDraft({ deviceIDs: [2], commandsText: 'show clock' }),
+      makeDraft({ deviceIDs: [3], commandsText: 'show arp' }),
+    ]
+
+    const result = mergeImportedDrafts(existing, imported, 'append')
+
+    expect(result.focusIndex).toBe(1)
+    expect(result.nextDrafts).toHaveLength(3)
+    expect(result.nextDrafts[0]).toBe(first)
+    expect(result.nextDrafts.slice(1)).toEqual(imported)
+  })
+
+  it('append mode appends when multiple drafts contain a blank one', () => {
+    const existing = [createEmptyBindingDraft('custom'), makeDraft({ deviceIDs: [1] })]
+    const imported = [makeDraft({ deviceIDs: [2], commandsText: 'show clock' })]
+
+    const result = mergeImportedDrafts(existing, imported, 'append')
+
+    expect(result.focusIndex).toBe(2)
+    expect(result.nextDrafts).toHaveLength(3)
+    expect(result.nextDrafts[0]).toBe(existing[0])
+    expect(result.nextDrafts[1]).toBe(existing[1])
+    expect(result.nextDrafts[2]).toBe(imported[0])
   })
 })

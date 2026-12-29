@@ -144,6 +144,10 @@ export const TaskGroupAPI = {
   deleteTaskGroup: TaskGroupServiceBinding.DeleteTaskGroup,
   /** 启动任务组执行 */
   startTaskGroup: (id: number): Promise<string> => TaskGroupServiceBinding.StartTaskGroup(id) as unknown as Promise<string>,
+  /** 解析模式 B 子任务的 Excel / CSV 导入文件 */
+  parseBindingSpreadsheet: TaskGroupServiceBinding.ParseBindingSpreadsheet,
+  /** 导出模式 B 子任务 Excel 导入模板 */
+  exportBindingExcelTemplate: TaskGroupServiceBinding.ExportBindingExcelTemplate,
 } as const
 
 // ==================== 统一任务执行 API (阶段2/3) ====================
@@ -408,6 +412,10 @@ export type {
 } from '../bindings/github.com/NetWeaverGo/core/internal/models/models.js'
 
 export type {
+  BindingSpreadsheetColumn,
+  BindingSpreadsheetIssue,
+  BindingSpreadsheetParseResult,
+  BindingSpreadsheetSheet,
   TopologyCommandPreviewView,
   TopologyCommandResolutionView,
   TopologyPreviewDeviceView,

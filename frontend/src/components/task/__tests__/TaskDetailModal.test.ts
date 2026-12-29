@@ -104,7 +104,8 @@ describe('TaskDetailModal', () => {
 
     const wrapper = mountModal(detail)
 
-    expect(wrapper.text()).toContain('任务项 2')
+    expect(wrapper.text()).toContain('子任务 2')
+    expect(wrapper.findAll('span').some((node) => node.text() === '子任务')).toBe(true)
     expect(wrapper.text()).toContain('去重设备 2 台')
 
     const tabLabels = wrapper.findAll('button').map((button) => button.text())
@@ -171,5 +172,43 @@ describe('TaskDetailModal', () => {
     expect(alerts).toHaveLength(1)
     expect(alerts[0]!.text()).toContain('缺失命令组')
     expect(alerts[0]!.text()).toContain('99')
+  })
+
+  it('keeps the 任务项 label for mode A tasks in the summary and switch bar', () => {
+    const detail = makeBaseDetail({
+      task: {
+        ...makeBaseDetail({}).task,
+        mode: 'group',
+      },
+      itemCount: 2,
+      items: [
+        {
+          index: 0,
+          mode: 'group',
+          deviceCount: 1,
+          devices: [
+            { id: 1, ip: '192.168.3.1', group: 'core', tags: [], missing: false },
+          ],
+          commandInfo: undefined,
+          commands: ['display version'],
+        },
+        {
+          index: 1,
+          mode: 'group',
+          deviceCount: 1,
+          devices: [
+            { id: 2, ip: '192.168.3.2', group: 'core', tags: [], missing: false },
+          ],
+          commandInfo: undefined,
+          commands: ['display arp'],
+        },
+      ],
+    })
+
+    const wrapper = mountModal(detail)
+
+    expect(wrapper.text()).toContain('任务项 2')
+    expect(wrapper.findAll('span').some((node) => node.text() === '任务项')).toBe(true)
+    expect(wrapper.text()).not.toContain('子任务')
   })
 })

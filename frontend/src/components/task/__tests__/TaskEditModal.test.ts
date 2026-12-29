@@ -367,8 +367,8 @@ describe('TaskEditModal', () => {
 
     expect(wrapper.emitted('save')).toBeUndefined()
     const alert = wrapper.get('[role="alert"]')
-    expect(alert.text()).toContain('组合 #3 尚未选择目标设备')
-    expect(alert.text()).toContain('组合 #3 尚未配置执行命令')
+    expect(alert.text()).toContain('子任务 #3 尚未选择目标设备')
+    expect(alert.text()).toContain('子任务 #3 尚未配置执行命令')
 
     const headerTabs = wrapper.get('[aria-label="编辑任务分区"]').findAll('[role="tab"]')
     expect(headerTabs[0]!.attributes('aria-selected')).toBe('false')
@@ -376,6 +376,5 @@ describe('TaskEditModal', () => {
 
     const blankItem = wrapper.get('[data-testid="binding-item-2"]')
     expect(blankItem.attributes('aria-current')).toBe('true')
-    expect(wrapper.text()).toContain('组合 #3 · 目标设备')
   })
 })

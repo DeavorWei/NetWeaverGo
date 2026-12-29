@@ -229,7 +229,7 @@ func validateTaskGroup(group *models.TaskGroup) error {
 	}
 	if mode == "binding" {
 		if len(group.Items) == 0 {
-			return fmt.Errorf("分别绑定模式至少需要一个绑定组合项")
+			return fmt.Errorf("分别绑定模式至少需要一个子任务")
 		}
 		for i, item := range group.Items {
 			validDeviceCount := 0
@@ -239,7 +239,7 @@ func validateTaskGroup(group *models.TaskGroup) error {
 				}
 			}
 			if validDeviceCount == 0 {
-				return fmt.Errorf("绑定组合项 #%d 至少需要选择一台设备", i+1)
+				return fmt.Errorf("子任务 #%d 至少需要选择一台设备", i+1)
 			}
 			hasCommandSource := strings.TrimSpace(item.CommandGroupID) != ""
 			if !hasCommandSource {
@@ -251,7 +251,7 @@ func validateTaskGroup(group *models.TaskGroup) error {
 				}
 			}
 			if !hasCommandSource {
-				return fmt.Errorf("绑定组合项 #%d 需要选择命令组或配置至少一条命令", i+1)
+				return fmt.Errorf("子任务 #%d 需要选择命令组或配置至少一条命令", i+1)
 			}
 		}
 	}

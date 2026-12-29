@@ -36,6 +36,11 @@ export interface BindingValidationSummary {
   duplicateDeviceCount: number
 }
 
+export interface BindingDeviceConflict {
+  deviceId: number
+  existingItemIndices: number[]
+}
+
 let bindingDraftUidCounter = 0
 
 function nextBindingDraftUid(): string {
@@ -219,12 +224,12 @@ export function validateBindingDrafts(
 
     const errors: string[] = []
     if (missingDevices) {
-      errors.push(`组合 #${itemNumber} 尚未选择目标设备`)
+      errors.push(`子任务 #${itemNumber} 尚未选择目标设备`)
     }
     if (missingCommandGroup) {
-      errors.push(`组合 #${itemNumber} 原关联命令组不存在`)
+      errors.push(`子任务 #${itemNumber} 原关联命令组不存在`)
     } else if (missingCommands) {
-      errors.push(`组合 #${itemNumber} 尚未配置执行命令`)
+      errors.push(`子任务 #${itemNumber} 尚未配置执行命令`)
     }
     const error = errors.join('；')
     const valid = !missingDevices && !missingCommands && !missingCommandGroup
@@ -300,5 +305,98 @@ export function appendSplitDraftsByDevices(
     nextDrafts: [...drafts, ...newDrafts],
     firstAddedIndex: drafts.length,
     addedCount: newDrafts.length,
+  }
+}
+
+export function findConflictingDevicesForBatchAdd(
+  drafts: BindingDraftItem[],
+  selectedDeviceIDs: number[],
+): BindingDeviceConflict[] {
+  const deviceIDs = normalizePositiveIDs(selectedDeviceIDs)
+  if (deviceIDs.length === 0 || drafts.length === 0) return []
+
+  const conflicts: BindingDeviceConflict[] = []
+  for (const deviceId of deviceIDs) {
+    const existingItemIndices: number[] = []
+    drafts.forEach((draft, index) => {
+      if (normalizePositiveIDs(draft.deviceIDs).includes(deviceId)) {
+        existingItemIndices.push(index)
+      }
+    })
+    if (existingItemIndices.length > 0) {
+      conflicts.push({ deviceId, existingItemIndices })
+    }
+  }
+  return conflicts
+}
+
+export function findConflictingDevicesForItemUpdate(
+  drafts: BindingDraftItem[],
+  targetIndex: number,
+  nextDeviceIDs: number[],
+): BindingDeviceConflict[] {
+  const targetDraft = drafts[targetIndex]
+  const originalDeviceIDs = new Set(normalizePositiveIDs(targetDraft?.deviceIDs ?? []))
+  const newDeviceIDs = normalizePositiveIDs(nextDeviceIDs).filter(
+    (deviceID) => !originalDeviceIDs.has(deviceID),
+  )
+  if (newDeviceIDs.length === 0 || drafts.length === 0) return []
+
+  const conflicts: BindingDeviceConflict[] = []
+  for (const deviceId of newDeviceIDs) {
+    const existingItemIndices: number[] = []
+    drafts.forEach((draft, index) => {
+      if (index === targetIndex) return
+      if (normalizePositiveIDs(draft.deviceIDs).includes(deviceId)) {
+        existingItemIndices.push(index)
+      }
+    })
+    if (existingItemIndices.length > 0) {
+      conflicts.push({ deviceId, existingItemIndices })
+    }
+  }
+  return conflicts
+}
+
+export function buildImportedBindingDrafts(
+  columns: Array<{ deviceId: number; commands: string[] }>,
+): BindingDraftItem[] {
+  const drafts: BindingDraftItem[] = []
+  for (const column of columns) {
+    const deviceId = column?.deviceId
+    if (typeof deviceId !== 'number' || !Number.isInteger(deviceId) || deviceId <= 0) continue
+    const rawCommands = Array.isArray(column.commands) ? column.commands : []
+    const commands = rawCommands
+      .map((command) => String(command ?? '').trim())
+      .filter((command) => command.length > 0)
+    if (commands.length === 0) continue
+    drafts.push({
+      uid: nextBindingDraftUid(),
+      deviceIDs: [deviceId],
+      sourceType: 'custom',
+      commandGroupId: 0,
+      commandsText: commands.join('\n'),
+    })
+  }
+  return drafts
+}
+
+export function mergeImportedDrafts(
+  existingDrafts: BindingDraftItem[],
+  importedDrafts: BindingDraftItem[],
+  mode: 'append' | 'replace',
+): { nextDrafts: BindingDraftItem[]; focusIndex: number } {
+  if (importedDrafts.length === 0) {
+    return { nextDrafts: existingDrafts, focusIndex: -1 }
+  }
+  if (mode === 'replace') {
+    return { nextDrafts: [...importedDrafts], focusIndex: 0 }
+  }
+  if (existingDrafts.length === 1 && isDraftEmpty(existingDrafts[0]!)) {
+    return { nextDrafts: [...importedDrafts], focusIndex: 0 }
+  }
+  return {
+    nextDrafts: [...existingDrafts, ...importedDrafts],
+    focusIndex: existingDrafts.length,
   }
 }

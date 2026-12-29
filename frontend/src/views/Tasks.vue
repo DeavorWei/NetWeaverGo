@@ -61,7 +61,7 @@
 
       <div class="flex flex-wrap items-center gap-2 text-xs text-text-secondary" data-testid="task-config-summary">
         <template v-if="selectedTaskType === 'normal' && normalMode === 'binding'">
-          <span class="tabular-nums">{{ bindingSummary.totalItems }} 组绑定 · {{ bindingSummary.uniqueDeviceCount }} 台设备 · {{ bindingSummary.totalCommandCount }} 条命令</span>
+          <span class="tabular-nums">{{ bindingSummary.totalItems }} 个子任务 · {{ bindingSummary.uniqueDeviceCount }} 台设备 · {{ bindingSummary.totalCommandCount }} 条命令</span>
           <Badge v-if="bindingSummary.duplicateDeviceCount > 0" size="sm" variant="info">
             {{ bindingSummary.duplicateDeviceCount }} 台合并
           </Badge>
@@ -458,10 +458,10 @@
           <template v-if="selectedTaskType === 'normal' && normalMode === 'binding'">
             <div class="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
               <span class="tabular-nums">
-                共 {{ bindingSummary.totalItems }} 组绑定 · {{ bindingSummary.uniqueDeviceCount }} 台设备 · {{ bindingSummary.totalCommandCount }} 条命令
+                共 {{ bindingSummary.totalItems }} 个子任务 · {{ bindingSummary.uniqueDeviceCount }} 台设备 · {{ bindingSummary.totalCommandCount }} 条命令
               </span>
               <Badge v-if="bindingSummary.duplicateDeviceCount > 0" variant="info" size="sm">
-                含 {{ bindingSummary.duplicateDeviceCount }} 台跨组合合并设备
+                含 {{ bindingSummary.duplicateDeviceCount }} 台跨子任务合并设备
               </Badge>
             </div>
             <div class="max-h-40 overflow-y-auto scrollbar-custom space-y-1.5" data-testid="binding-preview-list">
@@ -738,7 +738,7 @@ async function confirmCreate() {
     if (!bindingSummary.value.valid) {
       createModal.value.show = false;
       focusFirstInvalidBinding();
-      toast.error("存在未完善的绑定组合，请修正后重试");
+      toast.error("存在未完善的子任务，请修正后重试");
       return;
     }
   } else if (!canCreate.value) {
@@ -1043,7 +1043,7 @@ watch(normalMode, (mode) => {
       },
     ];
     bindingActiveIndex.value = 0;
-    toast.info("已将当前设备与命令组带入组合 #1，可继续新增组合");
+    toast.info("已将当前设备与命令组带入子任务 #1，可继续新增子任务");
   }
 });
 

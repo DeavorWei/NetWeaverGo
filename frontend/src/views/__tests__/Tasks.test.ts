@@ -196,11 +196,11 @@ describe('Tasks 任务创建页', () => {
     expect(editor.props('allDevices')).toHaveLength(2)
     expect(editor.props('commandGroups')).toHaveLength(1)
     expect(wrapper.find('[data-testid="select-command-group"]').exists()).toBe(false)
-    expect(summaryText(wrapper)).toContain('1 组绑定 · 0 台设备 · 0 条命令')
+    expect(summaryText(wrapper)).toContain('1 个子任务 · 0 台设备 · 0 条命令')
     expect(toast.info).not.toHaveBeenCalled()
   })
 
-  it('模式A已选设备与命令组后首次切至模式B，无损带入组合#1并提示toast', async () => {
+  it('模式A已选设备与命令组后首次切至模式B，无损带入子任务#1并提示toast', async () => {
     const wrapper = mountTasks()
     await flushPromises()
     await selectModeAData(wrapper)
@@ -210,7 +210,7 @@ describe('Tasks 任务创建页', () => {
 
     await switchMode(wrapper, 'binding')
 
-    expect(toast.info).toHaveBeenCalledWith('已将当前设备与命令组带入组合 #1，可继续新增组合')
+    expect(toast.info).toHaveBeenCalledWith('已将当前设备与命令组带入子任务 #1，可继续新增子任务')
     expect(toast.info).toHaveBeenCalledTimes(1)
 
     const editor = wrapper.findComponent(BindingItemsEditor)
@@ -223,7 +223,7 @@ describe('Tasks 任务创建页', () => {
       commandsText: '',
     })
     expect(editor.props('activeIndex')).toBe(0)
-    expect(summaryText(wrapper)).toContain('1 组绑定 · 2 台设备 · 3 条命令')
+    expect(summaryText(wrapper)).toContain('1 个子任务 · 2 台设备 · 3 条命令')
 
     // 来回切换保留各自状态，且不重复带入
     await switchMode(wrapper, 'group')
@@ -241,7 +241,7 @@ describe('Tasks 任务创建页', () => {
     expect(draftsAfter[0]!.commandGroupId).toBe(10)
   })
 
-  it('模式B混合组合：摘要、绑定预览与提交载荷正确', async () => {
+  it('模式B混合子任务：摘要、绑定预览与提交载荷正确', async () => {
     const wrapper = mountTasks()
     await flushPromises()
     await switchMode(wrapper, 'binding')
@@ -264,7 +264,7 @@ describe('Tasks 任务创建页', () => {
     ]
     await setBindingDrafts(wrapper, drafts)
 
-    expect(summaryText(wrapper)).toContain('2 组绑定 · 2 台设备 · 5 条命令')
+    expect(summaryText(wrapper)).toContain('2 个子任务 · 2 台设备 · 5 条命令')
     expect(summaryText(wrapper)).toContain('1 台合并')
     expect(wrapper.find('[data-testid="jump-invalid-binding"]').exists()).toBe(false)
 
@@ -275,8 +275,8 @@ describe('Tasks 任务创建页', () => {
 
     expect(wrapper.find('[data-testid="dialog"]').exists()).toBe(true)
     const dialogText = wrapper.get('[data-testid="dialog"]').text()
-    expect(dialogText).toContain('共 2 组绑定 · 2 台设备 · 5 条命令')
-    expect(dialogText).toContain('含 1 台跨组合合并设备')
+    expect(dialogText).toContain('共 2 个子任务 · 2 台设备 · 5 条命令')
+    expect(dialogText).toContain('含 1 台跨子任务合并设备')
 
     const previewItems = wrapper.findAll('[data-testid="binding-preview-item"]')
     expect(previewItems).toHaveLength(2)
@@ -314,7 +314,7 @@ describe('Tasks 任务创建页', () => {
     )
   })
 
-  it('模式B存在未完善组合时创建禁用，待完善按钮跳转到首个不完整组合', async () => {
+  it('模式B存在未完善子任务时创建禁用，待完善按钮跳转到首个不完整子任务', async () => {
     const wrapper = mountTasks()
     await flushPromises()
     await switchMode(wrapper, 'binding')
@@ -337,7 +337,7 @@ describe('Tasks 任务创建页', () => {
     ]
     await setBindingDrafts(wrapper, drafts)
 
-    expect(summaryText(wrapper)).toContain('2 组绑定 · 2 台设备 · 3 条命令')
+    expect(summaryText(wrapper)).toContain('2 个子任务 · 2 台设备 · 3 条命令')
     const createButton = findButton(wrapper, '创建任务')
     expect(createButton.attributes('disabled')).toBeDefined()
 
@@ -348,6 +348,6 @@ describe('Tasks 任务创建页', () => {
 
     const editor = wrapper.findComponent(BindingItemsEditor)
     expect(editor.props('activeIndex')).toBe(1)
-    expect(editor.text()).toContain('组合 #2 · 目标设备')
+    expect(wrapper.get('[data-testid="binding-item-1"]').attributes('aria-current')).toBe('true')
   })
 })
