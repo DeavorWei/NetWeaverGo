@@ -388,7 +388,7 @@
                 </template>
                 <template v-else-if="task.mode === 'group'">
                   <div v-for="(item, idx) in task.items || []" :key="idx" class="flex items-center gap-2 text-xs">
-                    <Badge size="sm" variant="secondary" class="max-w-[200px] truncate">命令组: {{ String(item.commandGroupId || "-").substring(0, 8) }}...</Badge>
+                    <Badge size="sm" variant="secondary" class="max-w-[200px] truncate">命令组: {{ commandGroupMapById.get(Number(item.commandGroupId))?.name || task.commandGroup || item.commandGroupId || '-' }}</Badge>
                     <ArrowRight class="size-3.5 shrink-0 text-text-muted" />
                     <span class="text-text-secondary">{{ Array.isArray(item.deviceIDs) ? item.deviceIDs.length : 0 }} 台设备</span>
                   </div>
@@ -396,12 +396,15 @@
                 <template v-else>
                   <div class="space-y-1">
                     <div v-for="(item, idx) in (task.items || []).slice(0, 3)" :key="idx" class="flex items-center gap-2 text-xs">
-                      <span class="font-mono text-text-secondary">{{ Array.isArray(item.deviceIDs) && item.deviceIDs.length > 0 ? item.deviceIDs[0] : "-" }}</span>
+                      <span class="min-w-0 flex-1 truncate font-mono text-text-secondary">{{ bindingDeviceSummary(item) }}</span>
                       <ArrowRight class="size-3.5 shrink-0 text-text-muted" />
-                      <span class="text-text-muted truncate">{{ Array.isArray(item.commands) ? item.commands.length : 0 }} 条命令</span>
+                      <span class="max-w-[55%] shrink-0 truncate text-right text-text-muted">{{ bindingCommandSummary(item) }}</span>
                     </div>
                     <div v-if="(task.items || []).length > 3" class="text-xs text-text-muted">
-                      +{{ (task.items || []).length - 3 }} 台设备...
+                      + 还有 {{ (task.items || []).length - 3 }} 组绑定 · 共 {{ uniqueDeviceIdCount(task) }} 台设备
+                    </div>
+                    <div v-else-if="(task.items || []).length > 1" class="text-xs text-text-muted">
+                      共 {{ (task.items || []).length }} 组绑定 · {{ uniqueDeviceIdCount(task) }} 台去重设备
                     </div>
                   </div>
                 </template>
@@ -684,8 +687,8 @@ const statusFilterOptions = [
 
 const modeFilterOptions = [
   { label: "全部模式", value: "" },
-  { label: "模式A（命令组→设备组）", value: "group" },
-  { label: "模式B（IP绑定→独立命令）", value: "binding" },
+  { label: "模式A（统一执行）", value: "group" },
+  { label: "模式B（分别绑定）", value: "binding" },
 ];
 
 // 执行视图状态 (阶段3: 统一执行框架 - 使用runId驱动)
@@ -734,6 +737,22 @@ const editModal = ref({
 const editReferences = ref({
   devices: [] as DeviceAsset[],
   commandGroups: [] as CommandGroup[],
+});
+
+const deviceMapById = computed(() => {
+  const map = new Map<number, DeviceAsset>();
+  for (const device of editReferences.value.devices || []) {
+    map.set(Number(device.id), device);
+  }
+  return map;
+});
+
+const commandGroupMapById = computed(() => {
+  const map = new Map<number, CommandGroup>();
+  for (const group of editReferences.value.commandGroups || []) {
+    map.set(Number(group.id), group);
+  }
+  return map;
 });
 
 
@@ -1133,6 +1152,7 @@ onMounted(() => {
   void syncExecutionView();
   void taskexecStore.loadRunHistory(50);
   void loadTasks("mounted");
+  void preloadEditReferences("mounted");
 });
 
 onUnmounted(() => {
@@ -1298,6 +1318,7 @@ function resetExecutionViewState(reason: string) {
 async function loadTasks(reason: string = "manual") {
   loading.value = true;
   loadError.value = "";
+  void preloadEditReferences(`tasks:${reason}`);
   try {
     logger.debug(`开始加载任务列表，reason=${reason}`, 'TaskExecution');
     const result = await TaskGroupAPI.listTaskGroups();
@@ -1789,6 +1810,44 @@ function topologyDeviceCount(task: TaskGroupListView | TaskGroup) {
   return set.size;
 }
 
+function uniqueDeviceIdCount(task: TaskGroupListView | TaskGroup) {
+  const set = new Set<number>();
+  for (const item of task.items || []) {
+    for (const id of item.deviceIDs || []) {
+      set.add(Number(id));
+    }
+  }
+  return set.size;
+}
+
+function resolveDeviceSummaryLabel(deviceId: number) {
+  return deviceMapById.value.get(Number(deviceId))?.ip || `设备#${deviceId}`;
+}
+
+function bindingDeviceSummary(item: { deviceIDs?: number[] }) {
+  const ids = Array.isArray(item.deviceIDs) ? item.deviceIDs : [];
+  const firstId = ids[0];
+  if (firstId === undefined) return "未绑定设备";
+  if (ids.length === 1) return resolveDeviceSummaryLabel(firstId);
+  return `${resolveDeviceSummaryLabel(firstId)} 等 ${ids.length} 台`;
+}
+
+function bindingCommandSummary(item: { commands?: string[]; commandGroupId?: string }) {
+  const commands = Array.isArray(item.commands) ? item.commands : [];
+  if (commands.length > 0) {
+    return `自定义 · ${commands.length} 条命令`;
+  }
+  const commandGroupId = normalizeString(item.commandGroupId);
+  if (commandGroupId) {
+    const group = commandGroupMapById.value.get(Number(commandGroupId));
+    if (group) {
+      return `命令组 · ${group.name} (${(group.commands || []).length} 条)`;
+    }
+    return `命令组 #${commandGroupId}`;
+  }
+  return "0 条命令";
+}
+
 
 
 // 查看执行历史
@@ -1800,14 +1859,9 @@ function showExecutionHistory(task: TaskGroupListView) {
   };
 }
 
-async function ensureEditReferences() {
-  if (
-    editReferences.value.devices.length > 0 &&
-    editReferences.value.commandGroups.length > 0
-  ) {
-    return;
-  }
+let editReferencesLoadPromise: Promise<void> | null = null;
 
+async function fetchEditReferences() {
   const [devices, commandGroups] = await Promise.all([
     DeviceAPI.listDevices(),
     CommandGroupAPI.listCommandGroups(),
@@ -1817,6 +1871,48 @@ async function ensureEditReferences() {
     devices: devices || [],
     commandGroups: commandGroups || [],
   };
+}
+
+function preloadEditReferences(reason: string): Promise<void> {
+  if (editReferencesLoadPromise) {
+    return editReferencesLoadPromise;
+  }
+
+  editReferencesLoadPromise = fetchEditReferences()
+    .then(() => {
+      log.debug(
+        `设备与命令组引用映射预加载完成，reason=${reason}, devices=${editReferences.value.devices.length}, commandGroups=${editReferences.value.commandGroups.length}`,
+      );
+    })
+    .catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn(`设备与命令组引用映射预加载失败（已忽略），reason=${reason}, error=${message}`);
+    })
+    .finally(() => {
+      editReferencesLoadPromise = null;
+    });
+  return editReferencesLoadPromise;
+}
+
+async function ensureEditReferences() {
+  if (
+    editReferences.value.devices.length > 0 &&
+    editReferences.value.commandGroups.length > 0
+  ) {
+    return;
+  }
+
+  if (editReferencesLoadPromise) {
+    await editReferencesLoadPromise;
+    if (
+      editReferences.value.devices.length > 0 &&
+      editReferences.value.commandGroups.length > 0
+    ) {
+      return;
+    }
+  }
+
+  await fetchEditReferences();
 }
 
 async function openTaskDetail(task: TaskGroupListView) {
@@ -2045,4 +2141,3 @@ function formatDate(dateStr: string) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 </script>
-

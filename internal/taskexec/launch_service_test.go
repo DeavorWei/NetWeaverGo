@@ -1,8 +1,10 @@
 package taskexec
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -256,4 +258,137 @@ func TestNormalizeNormal_PreservesCommandOrderAndDuplicates(t *testing.T) {
 		require.Len(t, spec.Normal.Items, 1)
 		assert.Equal(t, expectedCmds, spec.Normal.Items[0].Commands)
 	})
+}
+
+// setupBindingCommandGroupDB 为模式 B 混合命令源测试创建内存 SQLite，挂载 config.DB 并写入一条命令组。
+func setupBindingCommandGroupDB(t *testing.T, commands []string) uint {
+	t.Helper()
+
+	dsn := fmt.Sprintf("file:%s?mode=memory&cache=private", strings.ReplaceAll(t.Name(), "/", "_"))
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&models.CommandGroup{}))
+
+	seed := &models.CommandGroup{
+		Name:     "binding-mixed-command-group",
+		Commands: commands,
+	}
+	require.NoError(t, db.Create(seed).Error)
+	require.NotZero(t, seed.ID)
+
+	originalDB := config.DB
+	config.DB = db
+	t.Cleanup(func() {
+		config.DB = originalDB
+	})
+
+	return seed.ID
+}
+
+func TestNormalizeTaskGroup_ModeBMixedCommandSourcesEndToEnd(t *testing.T) {
+	groupCommands := []string{"display version", "display interface brief"}
+	customCommands := []string{"display clock", "display arp"}
+	seededID := setupBindingCommandGroupDB(t, groupCommands)
+
+	mockRepo := repository.NewMockDeviceRepository()
+	mockRepo.Devices[1] = models.DeviceAsset{ID: 1, IP: "10.0.0.1", Vendor: "huawei"}
+	mockRepo.Devices[2] = models.DeviceAsset{ID: 2, IP: "10.0.0.2", Vendor: "huawei"}
+	mockRepo.Devices[3] = models.DeviceAsset{ID: 3, IP: "10.0.0.3", Vendor: "huawei"}
+
+	normalizer := &LaunchNormalizer{deviceRepo: mockRepo}
+	taskGroup := &models.TaskGroup{
+		ID:         5001,
+		Name:       "normal-binding-mixed-sources",
+		TaskType:   string(RunKindNormal),
+		Mode:       "binding",
+		MaxWorkers: 2,
+		Timeout:    45,
+		Items: []models.TaskItem{
+			{DeviceIDs: []uint{1, 2}, CommandGroupID: fmt.Sprintf("%d", seededID), Commands: nil},
+			{DeviceIDs: []uint{1, 3}, CommandGroupID: "", Commands: []string{"display clock", " ", "display arp"}},
+		},
+	}
+
+	spec, err := normalizer.NormalizeTaskGroup(taskGroup)
+	require.NoError(t, err)
+	require.NotNil(t, spec.Normal)
+	assert.Equal(t, "binding", spec.Normal.Mode)
+	require.Len(t, spec.Normal.Items, 2)
+
+	// 任务项 1 仅引用命令组，应解析出命令组命令
+	item1 := spec.Normal.Items[0]
+	assert.Equal(t, []uint{1, 2}, item1.DeviceIDs)
+	assert.Equal(t, []string{"10.0.0.1", "10.0.0.2"}, item1.DeviceIPs)
+	assert.Equal(t, fmt.Sprintf("%d", seededID), item1.CommandGroupID)
+	assert.Equal(t, groupCommands, item1.Commands)
+
+	// 任务项 2 仅配置自定义命令，应过滤空白并去除首尾空格
+	item2 := spec.Normal.Items[1]
+	assert.Equal(t, []uint{1, 3}, item2.DeviceIDs)
+	assert.Equal(t, []string{"10.0.0.1", "10.0.0.3"}, item2.DeviceIPs)
+	assert.Equal(t, "", item2.CommandGroupID)
+	assert.Equal(t, customCommands, item2.Commands)
+
+	validator := &LaunchValidator{repo: nil, deviceRepo: mockRepo}
+	require.NoError(t, validator.ValidateLaunchSpec(context.Background(), spec))
+
+	svc := &TaskExecutionService{}
+	def, err := svc.CreateTaskDefinitionFromLaunchSpec(spec)
+	require.NoError(t, err)
+	require.NotNil(t, def)
+
+	compiler := NewNormalTaskCompiler(nil)
+	plan, err := compiler.Compile(context.Background(), def)
+	require.NoError(t, err)
+	require.Len(t, plan.Stages, 1)
+	units := plan.Stages[0].Units
+	require.Len(t, units, 3)
+
+	unitsByIP := make(map[string]UnitPlan, len(units))
+	for _, unit := range units {
+		unitsByIP[unit.Target.Key] = unit
+	}
+	stepCommands := func(unit UnitPlan) []string {
+		cmds := make([]string, 0, len(unit.Steps))
+		for _, step := range unit.Steps {
+			cmds = append(cmds, step.Command)
+		}
+		return cmds
+	}
+
+	combined := append(append([]string{}, groupCommands...), customCommands...)
+	unit1, ok := unitsByIP["10.0.0.1"]
+	require.True(t, ok, "设备 1 应合并为单个 Unit")
+	assert.Equal(t, combined, stepCommands(unit1), "设备 1 命令顺序应为命令组命令 → 自定义命令")
+
+	unit2, ok := unitsByIP["10.0.0.2"]
+	require.True(t, ok, "设备 2 应存在 Unit")
+	assert.Equal(t, groupCommands, stepCommands(unit2), "设备 2 仅执行命令组命令")
+
+	unit3, ok := unitsByIP["10.0.0.3"]
+	require.True(t, ok, "设备 3 应存在 Unit")
+	assert.Equal(t, customCommands, stepCommands(unit3), "设备 3 仅执行自定义命令")
+}
+
+func TestNormalizeTaskGroup_ModeBRejectsMissingCommandGroup(t *testing.T) {
+	seededID := setupBindingCommandGroupDB(t, []string{"display version"})
+	missingID := seededID + 100000
+
+	mockRepo := repository.NewMockDeviceRepository()
+	mockRepo.Devices[1] = models.DeviceAsset{ID: 1, IP: "10.0.0.1", Vendor: "huawei"}
+
+	normalizer := &LaunchNormalizer{deviceRepo: mockRepo}
+	taskGroup := &models.TaskGroup{
+		ID:       5002,
+		Name:     "normal-binding-missing-command-group",
+		TaskType: string(RunKindNormal),
+		Mode:     "binding",
+		Items: []models.TaskItem{
+			{DeviceIDs: []uint{1}, CommandGroupID: fmt.Sprintf("%d", missingID)},
+		},
+	}
+
+	_, err := normalizer.NormalizeTaskGroup(taskGroup)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "命令组不存在")
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/NetWeaverGo/core/internal/models"
@@ -164,5 +165,184 @@ func TestValidateTaskGroupTopology_AllRequiredFieldsStillEnabled(t *testing.T) {
 	err := validateTaskGroup(group)
 	if err != nil {
 		t.Fatalf("expected required fields enabled case to pass, got: %v", err)
+	}
+}
+
+func TestValidateTaskGroupBinding_ValidCommandSources(t *testing.T) {
+	tests := []struct {
+		name  string
+		group *models.TaskGroup
+	}{
+		{
+			name: "only direct commands",
+			group: &models.TaskGroup{
+				Name:     "binding-direct-commands",
+				TaskType: "normal",
+				Mode:     "binding",
+				Items: []models.TaskItem{
+					{DeviceIDs: []uint{1}, Commands: []string{"display version"}},
+				},
+			},
+		},
+		{
+			name: "only command group",
+			group: &models.TaskGroup{
+				Name:     "binding-command-group",
+				TaskType: "normal",
+				Mode:     "binding",
+				Items: []models.TaskItem{
+					{DeviceIDs: []uint{1}, CommandGroupID: "123"},
+				},
+			},
+		},
+		{
+			name: "mixed items",
+			group: &models.TaskGroup{
+				Name:     "binding-mixed-items",
+				TaskType: "normal",
+				Mode:     "binding",
+				Items: []models.TaskItem{
+					{DeviceIDs: []uint{1}, CommandGroupID: "123"},
+					{DeviceIDs: []uint{2}, Commands: []string{"display clock"}},
+				},
+			},
+		},
+		{
+			name: "empty task type treated as normal",
+			group: &models.TaskGroup{
+				Name: "binding-empty-task-type",
+				Mode: "binding",
+				Items: []models.TaskItem{
+					{DeviceIDs: []uint{1}, Commands: []string{"display version"}},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := validateTaskGroup(tt.group); err != nil {
+				t.Fatalf("expected valid binding group, got error: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateTaskGroupBinding_RejectsUnknownMode(t *testing.T) {
+	group := &models.TaskGroup{
+		Name:     "binding-unknown-mode",
+		TaskType: "normal",
+		Mode:     "unknown",
+	}
+
+	err := validateTaskGroup(group)
+	if err == nil {
+		t.Fatal("expected error for unknown mode, got nil")
+	}
+	if !strings.Contains(err.Error(), "不支持的任务模式") {
+		t.Fatalf("unexpected error message: %v", err)
+	}
+}
+
+func TestValidateTaskGroupBinding_RejectsNonNormalTaskType(t *testing.T) {
+	for _, taskType := range []string{"topology", "backup"} {
+		t.Run(taskType, func(t *testing.T) {
+			group := &models.TaskGroup{
+				Name:     "binding-non-normal-" + taskType,
+				TaskType: taskType,
+				Mode:     "binding",
+				Items: []models.TaskItem{
+					{DeviceIDs: []uint{1}, Commands: []string{"display version"}},
+				},
+			}
+
+			err := validateTaskGroup(group)
+			if err == nil {
+				t.Fatalf("expected error for task type %s with mode binding, got nil", taskType)
+			}
+			if !strings.Contains(err.Error(), "不支持分别绑定模式") {
+				t.Fatalf("unexpected error message: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateTaskGroupBinding_RequiresItems(t *testing.T) {
+	group := &models.TaskGroup{
+		Name:     "binding-empty-items",
+		TaskType: "normal",
+		Mode:     "binding",
+	}
+
+	err := validateTaskGroup(group)
+	if err == nil {
+		t.Fatal("expected error for empty items in binding mode, got nil")
+	}
+	if !strings.Contains(err.Error(), "分别绑定模式至少需要一个绑定组合项") {
+		t.Fatalf("unexpected error message: %v", err)
+	}
+}
+
+func TestValidateTaskGroupBinding_RequiresValidDevice(t *testing.T) {
+	tests := []struct {
+		name      string
+		deviceIDs []uint
+	}{
+		{name: "empty device list", deviceIDs: nil},
+		{name: "only zero device id", deviceIDs: []uint{0, 0}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			group := &models.TaskGroup{
+				Name:     "binding-invalid-device",
+				TaskType: "normal",
+				Mode:     "binding",
+				Items: []models.TaskItem{
+					{DeviceIDs: tt.deviceIDs, Commands: []string{"display version"}},
+				},
+			}
+
+			err := validateTaskGroup(group)
+			if err == nil {
+				t.Fatal("expected error for missing valid device id, got nil")
+			}
+			if !strings.Contains(err.Error(), "绑定组合项 #1 至少需要选择一台设备") {
+				t.Fatalf("unexpected error message: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateTaskGroupBinding_RequiresCommandSource(t *testing.T) {
+	tests := []struct {
+		name           string
+		commandGroupID string
+		commands       []string
+	}{
+		{name: "empty commands", commandGroupID: "", commands: nil},
+		{name: "blank commands only", commandGroupID: "", commands: []string{"", "   \t"}},
+		{name: "blank command group id", commandGroupID: "   ", commands: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			group := &models.TaskGroup{
+				Name:     "binding-missing-command",
+				TaskType: "normal",
+				Mode:     "binding",
+				Items: []models.TaskItem{
+					{DeviceIDs: []uint{1}, CommandGroupID: tt.commandGroupID, Commands: tt.commands},
+				},
+			}
+
+			err := validateTaskGroup(group)
+			if err == nil {
+				t.Fatal("expected error for missing command source, got nil")
+			}
+			if !strings.Contains(err.Error(), "绑定组合项 #1 需要选择命令组或配置至少一条命令") {
+				t.Fatalf("unexpected error message: %v", err)
+			}
+		})
 	}
 }

@@ -48,6 +48,9 @@
             任务项 <strong class="font-mono font-semibold text-foreground">{{ detail.itemCount }}</strong>
           </span>
           <span>
+            去重设备 <strong class="font-mono font-semibold text-foreground">{{ uniqueDeviceCount }}</strong> 台
+          </span>
+          <span>
             原始日志
             <strong :class="detail.task.enableRawLog ? 'font-semibold text-warning' : 'font-medium text-foreground'">
               {{ detail.task.enableRawLog ? '已开启' : '已关闭' }}
@@ -58,16 +61,16 @@
         </div>
 
         <Alert
-          v-if="detail.missingDevices.length > 0 || detail.missingCommandIds.length > 0"
+          v-if="missingDeviceIds.length > 0 || missingCommandIds.length > 0"
           variant="warning"
           class="py-2 text-xs"
         >
           <div class="space-y-0.5">
-            <div v-if="detail.missingDevices.length > 0">
-              缺失设备: <span class="font-mono">{{ detail.missingDevices.join(', ') }}</span>
+            <div v-if="missingDeviceIds.length > 0">
+              缺失设备: <span class="font-mono">{{ missingDeviceIds.join(', ') }}</span>
             </div>
-            <div v-if="detail.missingCommandIds.length > 0">
-              缺失命令组: <span class="font-mono">{{ detail.missingCommandIds.join(', ') }}</span>
+            <div v-if="missingCommandIds.length > 0">
+              缺失命令组: <span class="font-mono">{{ missingCommandIds.join(', ') }}</span>
             </div>
           </div>
         </Alert>
@@ -87,7 +90,7 @@
           :class="selectedItemIdx === idx ? 'bg-accent-bg text-accent' : 'text-text-secondary hover:bg-bg-hover hover:text-foreground'"
           @click="selectedItemIdx = idx"
         >
-          #{{ item.index + 1 }} ({{ item.deviceCount }} 台)
+          {{ itemTabLabel(item) }}
         </button>
       </div>
 
@@ -133,7 +136,11 @@
           <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-muted/10 px-4 py-2 text-xs">
             <div class="flex min-w-0 items-center gap-2">
               <span class="shrink-0 font-semibold text-foreground">执行命令</span>
-              <template v-if="detail.task.mode === 'group' && activeItem.commandInfo">
+              <template v-if="activeCommandSource === 'custom'">
+                <Badge size="sm" variant="secondary">自定义命令</Badge>
+              </template>
+              <template v-else-if="activeCommandSource === 'group' && activeItem.commandInfo">
+                <Badge size="sm" variant="info">命令组</Badge>
                 <span class="truncate text-text-secondary">{{ activeItem.commandInfo.name }}</span>
                 <Badge v-if="activeItem.commandInfo.missing" size="sm" variant="warning">已失效</Badge>
               </template>
@@ -143,7 +150,7 @@
             </span>
           </div>
           <div
-            v-if="detail.task.mode === 'group' && activeItem.commandInfo?.description"
+            v-if="activeCommandSource === 'group' && activeItem.commandInfo?.description"
             class="shrink-0 border-b border-border/60 px-4 py-1.5 text-[11px] text-muted-foreground"
           >
             {{ activeItem.commandInfo.description }}
@@ -209,12 +216,57 @@ const activeItem = computed(() => {
   return items[selectedItemIdx.value] ?? items[0] ?? null
 })
 
-const activeCommands = computed(() => {
-  if (!activeItem.value || !props.detail) return []
-  if (props.detail.task.mode === 'group') {
-    return activeItem.value.commandInfo?.commands ?? []
+const uniqueDeviceCount = computed(() => {
+  const ids = new Set<number>()
+  for (const item of props.detail?.items ?? []) {
+    for (const device of item.devices ?? []) {
+      ids.add(Number(device.id))
+    }
   }
-  return activeItem.value.commands ?? []
+  return ids.size
+})
+
+const missingCommandIds = computed(() => {
+  const ids = new Set<number>()
+  for (const id of props.detail?.missingCommandIds ?? []) {
+    ids.add(Number(id))
+  }
+  for (const item of props.detail?.items ?? []) {
+    if (item.commandInfo?.missing) {
+      ids.add(Number(item.commandInfo.id))
+    }
+  }
+  return Array.from(ids).filter((id) => Number.isFinite(id))
+})
+
+const missingDeviceIds = computed(() => {
+  const ids = new Set<number>()
+  for (const id of props.detail?.missingDevices ?? []) {
+    ids.add(Number(id))
+  }
+  for (const item of props.detail?.items ?? []) {
+    for (const device of item.devices ?? []) {
+      if (device.missing) {
+        ids.add(Number(device.id))
+      }
+    }
+  }
+  return Array.from(ids).filter((id) => Number.isFinite(id))
+})
+
+const activeCommandSource = computed<'custom' | 'group' | 'none'>(() => {
+  const item = activeItem.value
+  if (!item) return 'none'
+  if ((item.commands?.length ?? 0) > 0) return 'custom'
+  if (item.commandInfo) return 'group'
+  return 'none'
+})
+
+const activeCommands = computed(() => {
+  const item = activeItem.value
+  if (!item) return []
+  if ((item.commands?.length ?? 0) > 0) return item.commands
+  return item.commandInfo?.commands ?? []
 })
 
 watch(
@@ -232,6 +284,14 @@ function closeModal() {
 
 function modeLabel(mode: string) {
   return mode === 'group' ? '模式A' : mode === 'binding' ? '模式B' : mode
+}
+
+function itemTabLabel(item: TaskGroupDetailViewModel['items'][number]) {
+  const firstDevice = item.devices?.[0]
+  if ((item.devices?.length ?? 0) === 1) {
+    return `#${item.index + 1} · ${firstDevice?.ip || `ID:${firstDevice?.id}`}`
+  }
+  return `#${item.index + 1} · ${item.deviceCount} 台`
 }
 
 function statusLabel(status: string) {

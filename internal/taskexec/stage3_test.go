@@ -3,6 +3,7 @@ package taskexec
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,10 @@ import (
 	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/repository"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestNormalTaskCompiler_ModeBMergesSameDevice(t *testing.T) {
@@ -50,6 +53,77 @@ func TestNormalTaskCompiler_ModeBMergesSameDevice(t *testing.T) {
 
 	assert.Equal(t, "10.0.0.2", units[1].Target.Key)
 	require.Len(t, units[1].Steps, 2)
+}
+
+func setupStage3CommandGroupDB(t *testing.T, commands []string) uint {
+	t.Helper()
+
+	dsn := fmt.Sprintf("file:%s?mode=memory&cache=private", strings.ReplaceAll(t.Name(), "/", "_"))
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&models.CommandGroup{}))
+
+	seed := &models.CommandGroup{
+		Name:     "stage3-mixed-command-group",
+		Commands: commands,
+	}
+	require.NoError(t, db.Create(seed).Error)
+	require.NotZero(t, seed.ID)
+
+	originalDB := config.DB
+	config.DB = db
+	t.Cleanup(func() {
+		config.DB = originalDB
+	})
+
+	return seed.ID
+}
+
+func TestNormalTaskCompiler_ModeBMixedCommandGroupAndDirectCommands(t *testing.T) {
+	groupCommands := []string{"display version", "display vlan"}
+	customCommands := []string{"display clock", "display arp"}
+	seededID := setupStage3CommandGroupDB(t, groupCommands)
+
+	cfg := NormalTaskConfig{
+		Mode:       "binding",
+		TimeoutSec: 30,
+		Items: []NormalTaskItem{
+			{DeviceIPs: []string{"10.0.0.1"}, CommandGroupID: fmt.Sprintf("%d", seededID)},
+			{DeviceIPs: []string{"10.0.0.1", "10.0.0.2"}, Commands: customCommands},
+		},
+	}
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+
+	compiler := NewNormalTaskCompiler(nil)
+	plan, err := compiler.Compile(context.Background(), &TaskDefinition{
+		ID:     "def-mode-b-mixed-sources",
+		Name:   "mode-b-mixed-sources",
+		Kind:   string(RunKindNormal),
+		Config: raw,
+	})
+	require.NoError(t, err)
+	require.Len(t, plan.Stages, 1)
+
+	units := plan.Stages[0].Units
+	require.Len(t, units, 2)
+	assert.Equal(t, "10.0.0.1", units[0].Target.Key)
+	assert.Equal(t, "10.0.0.2", units[1].Target.Key)
+
+	stepCommands := func(unit UnitPlan) []string {
+		cmds := make([]string, 0, len(unit.Steps))
+		for _, step := range unit.Steps {
+			cmds = append(cmds, step.Command)
+		}
+		return cmds
+	}
+
+	// 10.0.0.1 同时出现在命令组项与直接命令项中，应合并为单个 Unit，命令组命令在前、直接命令在后
+	combined := append(append([]string{}, groupCommands...), customCommands...)
+	assert.Equal(t, combined, stepCommands(units[0]))
+
+	// 10.0.0.2 仅出现在直接命令项中
+	assert.Equal(t, customCommands, stepCommands(units[1]))
 }
 
 func TestLaunchValidator_SkipsTerminalUnitsAndChecksMemoryActiveTargets(t *testing.T) {

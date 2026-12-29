@@ -103,6 +103,19 @@ function makeTopologyTask(): TaskGroup {
   } as unknown as TaskGroup
 }
 
+function makeBindingTask(): TaskGroup {
+  return {
+    ...makeNormalTask(),
+    id: 3,
+    name: '分别绑定任务',
+    mode: 'binding',
+    items: [
+      { commandGroupId: '10', commands: [], deviceIDs: [1] },
+      { commandGroupId: '', commands: ['display clock'], deviceIDs: [2] },
+    ],
+  } as unknown as TaskGroup
+}
+
 describe('TaskEditModal', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -264,5 +277,105 @@ describe('TaskEditModal', () => {
     expect(serialized).not.toHaveProperty('scheduleEnabled')
     expect(serialized).not.toHaveProperty('cronExpression')
     expect(serialized).not.toHaveProperty('scheduleType')
+  })
+
+  it('hydrates mixed binding tasks, renders group and custom commands in BindingItemsEditor, and saves mutually exclusive items', async () => {
+    const wrapper = mount(TaskEditModal, {
+      props: {
+        modelValue: true,
+        task: makeBindingTask(),
+        allDevices: sampleDevices,
+        commandGroups: sampleCommandGroups,
+        loading: false,
+        saving: false,
+      },
+      global: {
+        stubs: {
+          Dialog: dialogStub,
+          DeviceSelectorModal: true,
+        },
+      },
+    })
+
+    await nextTick()
+
+    const headerTabs = wrapper.get('[aria-label="编辑任务分区"]').findAll('[role="tab"]')
+    expect(headerTabs).toHaveLength(2)
+    expect(headerTabs[0]!.text()).toBe('基础参数')
+    expect(headerTabs[1]!.text()).toContain('目标与指令')
+    const configTabSpans = headerTabs[1]!.findAll('span')
+    expect(configTabSpans).toHaveLength(2)
+    expect(configTabSpans[1]!.text()).toBe('2')
+
+    await headerTabs[1]!.trigger('click')
+    await nextTick()
+
+    const editor = wrapper.get('[data-testid="binding-items-editor"]')
+    expect(editor.text()).toContain('命令组 · 巡检 (3 条)')
+    expect(editor.text()).toContain('自定义 · 1 条命令')
+    expect(editor.text()).toContain('disp int')
+
+    await editor.get('[data-testid="binding-item-1"]').trigger('click')
+    await nextTick()
+    const commandsTextarea = wrapper.get('[data-testid="binding-commands"]')
+    expect((commandsTextarea.element as HTMLTextAreaElement).value).toBe('display clock')
+
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存任务'))
+    expect(saveBtn).toBeDefined()
+    await saveBtn!.trigger('click')
+    await nextTick()
+
+    const emitted = wrapper.emitted('save')
+    expect(emitted).toHaveLength(1)
+    const payload = emitted![0]![0] as SaveTaskGroupRequest
+    expect(payload).toBeInstanceOf(SaveTaskGroupRequest)
+    expect(payload.mode).toBe('binding')
+    expect(payload.items).toEqual([
+      { commandGroupId: '10', commands: [], deviceIDs: [1] },
+      { commandGroupId: '', commands: ['display clock'], deviceIDs: [2] },
+    ])
+  })
+
+  it('blocks saving a binding task with an empty item, shows a clear error, and focuses the blank item', async () => {
+    const wrapper = mount(TaskEditModal, {
+      props: {
+        modelValue: true,
+        task: makeBindingTask(),
+        allDevices: sampleDevices,
+        commandGroups: sampleCommandGroups,
+        loading: false,
+        saving: false,
+      },
+      global: {
+        stubs: {
+          Dialog: dialogStub,
+          DeviceSelectorModal: true,
+        },
+      },
+    })
+
+    await nextTick()
+
+    await wrapper.get('[data-testid="add-binding"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="binding-item-2"]').exists()).toBe(true)
+
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存任务'))
+    expect(saveBtn).toBeDefined()
+    await saveBtn!.trigger('click')
+    await nextTick()
+
+    expect(wrapper.emitted('save')).toBeUndefined()
+    const alert = wrapper.get('[role="alert"]')
+    expect(alert.text()).toContain('组合 #3 尚未选择目标设备')
+    expect(alert.text()).toContain('组合 #3 尚未配置执行命令')
+
+    const headerTabs = wrapper.get('[aria-label="编辑任务分区"]').findAll('[role="tab"]')
+    expect(headerTabs[0]!.attributes('aria-selected')).toBe('false')
+    expect(headerTabs[1]!.attributes('aria-selected')).toBe('true')
+
+    const blankItem = wrapper.get('[data-testid="binding-item-2"]')
+    expect(blankItem.attributes('aria-current')).toBe('true')
+    expect(wrapper.text()).toContain('组合 #3 · 目标设备')
   })
 })

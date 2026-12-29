@@ -494,92 +494,15 @@
         </div>
 
         <!-- 分别绑定模式 (模式B) -->
-        <div v-else class="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div class="flex shrink-0 items-center justify-between gap-3 border-b border-border/80 bg-muted/20 px-4 py-2.5">
-            <span class="text-xs text-muted-foreground">
-              分别绑定模式下，可为不同设备组合配置独立执行命令集
-            </span>
-            <Button size="sm" @click="addBindingItem">
-              <Plus class="size-3.5" aria-hidden="true" />
-              新增组合项
-            </Button>
-          </div>
-          <div class="scrollbar-custom min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-            <div
-              v-for="(item, index) in bindingForm.items"
-              :key="`binding-item-${index}`"
-              class="overflow-hidden rounded-xl border border-border bg-card"
-            >
-              <div class="flex items-center justify-between border-b border-border/70 bg-muted/20 px-3.5 py-2">
-                <div class="flex items-center gap-2">
-                  <span class="inline-flex size-5 items-center justify-center rounded-full bg-accent-bg font-mono text-[11px] font-semibold text-accent">
-                    {{ index + 1 }}
-                  </span>
-                  <span class="text-xs font-semibold text-foreground">组合配置项</span>
-                  <Badge size="sm" variant="secondary" class="font-mono tabular-nums">
-                    已选 {{ item.deviceIDs.length }} 台
-                  </Badge>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="text-destructive hover:bg-error-bg hover:text-destructive"
-                  @click="removeBindingItem(index)"
-                >
-                  移除
-                </Button>
-              </div>
-              <div class="grid grid-cols-1 divide-y divide-border/70 lg:grid-cols-[280px_1fr] lg:divide-x lg:divide-y-0">
-                <div class="flex flex-col gap-2 p-3">
-                  <div class="flex items-center justify-between">
-                    <span class="text-xs font-medium text-text-secondary">目标设备</span>
-                    <Button variant="outline" size="sm" @click="openBindingDeviceSelector(index)">
-                      <Search class="size-3.5" aria-hidden="true" />
-                      选择设备
-                    </Button>
-                  </div>
-                  <div v-if="item.deviceIDs.length > 0" class="scrollbar-custom flex max-h-[24vh] flex-wrap gap-1.5 overflow-y-auto pt-1">
-                    <Badge
-                      v-for="device in devicesByIds(item.deviceIDs)"
-                      :key="`${index}-${device.id}`"
-                      variant="secondary"
-                      size="sm"
-                      class="gap-1 pr-1 font-mono"
-                    >
-                      <span>{{ device.ip }}</span>
-                      <button
-                        type="button"
-                        :aria-label="`移除设备 ${device.ip}`"
-                        class="rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
-                        @click="toggleBindingDevice(index, device.id)"
-                      >
-                        <X class="size-3" aria-hidden="true" />
-                      </button>
-                    </Badge>
-                  </div>
-                  <p v-else class="py-4 text-center text-xs text-muted-foreground">
-                    尚未选择设备
-                  </p>
-                </div>
-                <div class="flex flex-col gap-1.5 p-3">
-                  <label class="text-xs font-medium text-text-secondary">执行命令内容</label>
-                  <Textarea
-                    v-model="item.commandsText"
-                    :rows="6"
-                    placeholder="每行输入一条命令"
-                    class="min-h-44 flex-1 bg-terminal-bg/60 font-mono text-xs text-terminal-text"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <EmptyState
-              v-if="bindingForm.items.length === 0"
-              title="暂无组合项"
-              description="点击右上角「新增组合项」开始配置设备与命令"
-            />
-          </div>
-        </div>
+        <BindingItemsEditor
+          v-else
+          ref="bindingEditorRef"
+          v-model="bindingDrafts"
+          v-model:active-index="bindingActiveIndex"
+          :all-devices="allDevices"
+          :command-groups="commandGroups"
+          compact
+        />
       </section>
 
       <!-- Tab 3: 命令覆盖（仅拓扑任务，内联消除弹窗套弹窗） -->
@@ -793,7 +716,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Cpu, Info, Loader2, Plus, RotateCcw, Search, X } from '@lucide/vue'
+import { Cpu, Info, Loader2, RotateCcw, Search, X } from '@lucide/vue'
 import {
   Alert,
   Badge,
@@ -814,15 +737,18 @@ import type {
   TopologyCommandPreviewView,
   TopologyTaskFieldOverride,
 } from '../../services/api'
+import BindingItemsEditor from './BindingItemsEditor.vue'
 import DeviceSelectorModal from './DeviceSelectorModal.vue'
+import {
+  bindingDraftsToTaskItems,
+  createEmptyBindingDraft,
+  taskItemsToBindingDrafts,
+  validateBindingDrafts,
+} from './bindingUtils'
+import type { BindingDraftItem } from './bindingUtils'
 
 type TaskGroupWithTopologyOverrides = TaskGroup & {
   topologyFieldOverrides?: TopologyTaskFieldOverride[]
-}
-
-type BindingItemForm = {
-  deviceIDs: number[]
-  commandsText: string
 }
 
 type TabKey = 'basic' | 'config' | 'overrides'
@@ -878,9 +804,8 @@ const backupForm = reactive({
   sftpTimeoutSec: 0,
 })
 
-const bindingForm = reactive({
-  items: [] as BindingItemForm[],
-})
+const bindingDrafts = ref<BindingDraftItem[]>([createEmptyBindingDraft('custom')])
+const bindingActiveIndex = ref(0)
 
 const newTag = ref('')
 const formError = ref('')
@@ -894,7 +819,7 @@ const selectedOverrideFieldKey = ref('')
 const overrideSearchQuery = ref('')
 
 const showDeviceSelector = ref(false)
-const activeBindingIndex = ref<number | null>(null)
+const bindingEditorRef = ref<InstanceType<typeof BindingItemsEditor> | null>(null)
 
 const isTopologyTaskValue = computed(() => props.task?.taskType === 'topology')
 const isBackupTaskValue = computed(() => props.task?.taskType === 'backup')
@@ -919,6 +844,12 @@ const tabs = computed<Array<{ key: TabKey; label: string; badge?: number }>>(() 
         label: '命令覆盖',
         badge: topologyOverrides.value.length > 0 ? topologyOverrides.value.length : undefined,
       },
+    ]
+  }
+  if (props.task?.mode === 'binding' && !isBackupTaskValue.value) {
+    return [
+      { key: 'basic', label: '基础参数' },
+      { key: 'config', label: '目标与指令', badge: bindingDrafts.value.length },
     ]
   }
   return [
@@ -963,14 +894,9 @@ const selectedTopologyDevices = computed(() =>
   props.allDevices.filter((device) => groupForm.deviceIDs.includes(device.id)),
 )
 
-const selectorInitialIPs = computed(() => {
-  if (activeBindingIndex.value !== null) {
-    const item = bindingForm.items[activeBindingIndex.value]
-    if (!item) return []
-    return devicesByIds(item.deviceIDs).map((d) => d.ip)
-  }
-  return selectedTopologyDevices.value.map((d) => d.ip)
-})
+const selectorInitialIPs = computed(() =>
+  selectedTopologyDevices.value.map((device) => device.ip),
+)
 
 const topologyPreviewCommands = computed(
   () => topologyPreview.value?.defaultResolution?.commands || [],
@@ -1017,29 +943,12 @@ function ensureOverrideFieldSelected() {
   }
 }
 
-function devicesByIds(ids: number[]): DeviceAsset[] {
-  return props.allDevices.filter((device) => ids.includes(device.id))
-}
-
 function openDeviceSelector() {
-  activeBindingIndex.value = null
-  showDeviceSelector.value = true
-}
-
-function openBindingDeviceSelector(index: number) {
-  activeBindingIndex.value = index
   showDeviceSelector.value = true
 }
 
 function handleDeviceConfirm(devices: DeviceAsset[]) {
-  const ids = devices.map((d) => d.id)
-  if (activeBindingIndex.value !== null) {
-    const item = bindingForm.items[activeBindingIndex.value]
-    if (item) item.deviceIDs = ids
-    activeBindingIndex.value = null
-    return
-  }
-  groupForm.deviceIDs = ids
+  groupForm.deviceIDs = devices.map((d) => d.id)
 }
 
 function removeGroupDevice(deviceId: number) {
@@ -1078,7 +987,6 @@ watch(
       activeTab.value = 'basic'
     } else {
       showDeviceSelector.value = false
-      activeBindingIndex.value = null
     }
   },
 )
@@ -1137,20 +1045,15 @@ function hydrateForm(task: TaskGroup) {
     const normalized = normalizeGroupTask(task.items)
     groupForm.commandGroupId = normalized.commandGroupId
     groupForm.deviceIDs = normalized.deviceIDs
-    bindingForm.items = []
+    bindingDrafts.value = [createEmptyBindingDraft('custom')]
+    bindingActiveIndex.value = 0
     return
   }
 
   groupForm.commandGroupId = 0
   groupForm.deviceIDs = []
-  bindingForm.items = task.items.map((item) => ({
-    deviceIDs: [...item.deviceIDs],
-    commandsText: item.commands.join('\n'),
-  }))
-
-  if (bindingForm.items.length === 0) {
-    bindingForm.items = [{ deviceIDs: [], commandsText: '' }]
-  }
+  bindingDrafts.value = taskItemsToBindingDrafts(task.items)
+  bindingActiveIndex.value = 0
 }
 
 function normalizeGroupTask(items: TaskItem[]) {
@@ -1184,28 +1087,6 @@ function addTag() {
 
 function removeTag(index: number) {
   form.tags.splice(index, 1)
-}
-
-function addBindingItem() {
-  bindingForm.items.push({ deviceIDs: [], commandsText: '' })
-}
-
-function removeBindingItem(index: number) {
-  if (bindingForm.items.length === 1) {
-    bindingForm.items[0] = { deviceIDs: [], commandsText: '' }
-    return
-  }
-  bindingForm.items.splice(index, 1)
-}
-
-function toggleBindingDevice(index: number, deviceID: number) {
-  const item = bindingForm.items[index]
-  if (!item) return
-  if (item.deviceIDs.includes(deviceID)) {
-    item.deviceIDs.splice(item.deviceIDs.indexOf(deviceID), 1)
-    return
-  }
-  item.deviceIDs.push(deviceID)
 }
 
 function cloneTopologyOverrides(
@@ -1418,22 +1299,19 @@ function submit() {
       ]
     }
   } else {
-    items = bindingForm.items
-      .map((item) => ({
-        commandGroupId: '',
-        commands: item.commandsText
-          .split('\n')
-          .map((line) => line.trim())
-          .filter((line) => line !== ''),
-        deviceIDs: [...item.deviceIDs],
-      }))
-      .filter((item) => item.deviceIDs.length > 0 && item.commands.length > 0)
-
-    if (items.length === 0) {
-      formError.value = '请至少保留一个包含设备和命令的任务项'
+    const summary = validateBindingDrafts(bindingDrafts.value, props.commandGroups)
+    if (!summary.valid) {
+      formError.value =
+        summary.itemStatuses[summary.firstInvalidIndex]?.error ||
+        '请至少保留一个包含设备和命令的绑定组合'
       activeTab.value = 'config'
+      if (summary.firstInvalidIndex >= 0) {
+        bindingActiveIndex.value = summary.firstInvalidIndex
+        bindingEditorRef.value?.focusItem(summary.firstInvalidIndex)
+      }
       return
     }
+    items = bindingDraftsToTaskItems(bindingDrafts.value)
   }
 
   formError.value = ''

@@ -215,6 +215,46 @@ func validateTaskGroup(group *models.TaskGroup) error {
 	if strings.TrimSpace(group.Name) == "" {
 		return fmt.Errorf("任务组名称不能为空")
 	}
+
+	taskType := strings.ToLower(strings.TrimSpace(group.TaskType))
+	if taskType == "" {
+		taskType = "normal"
+	}
+	mode := strings.ToLower(strings.TrimSpace(group.Mode))
+	if mode != "" && mode != "group" && mode != "binding" {
+		return fmt.Errorf("不支持的任务模式: %s", group.Mode)
+	}
+	if mode == "binding" && taskType != "normal" {
+		return fmt.Errorf("任务类型 %s 不支持分别绑定模式 (binding)", taskType)
+	}
+	if mode == "binding" {
+		if len(group.Items) == 0 {
+			return fmt.Errorf("分别绑定模式至少需要一个绑定组合项")
+		}
+		for i, item := range group.Items {
+			validDeviceCount := 0
+			for _, deviceID := range item.DeviceIDs {
+				if deviceID > 0 {
+					validDeviceCount++
+				}
+			}
+			if validDeviceCount == 0 {
+				return fmt.Errorf("绑定组合项 #%d 至少需要选择一台设备", i+1)
+			}
+			hasCommandSource := strings.TrimSpace(item.CommandGroupID) != ""
+			if !hasCommandSource {
+				for _, cmd := range item.Commands {
+					if strings.TrimSpace(cmd) != "" {
+						hasCommandSource = true
+						break
+					}
+				}
+			}
+			if !hasCommandSource {
+				return fmt.Errorf("绑定组合项 #%d 需要选择命令组或配置至少一条命令", i+1)
+			}
+		}
+	}
 	if strings.TrimSpace(group.TaskType) != "topology" {
 		return nil
 	}

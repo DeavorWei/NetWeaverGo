@@ -19,35 +19,93 @@
       </template>
     </PageHeader>
 
-    <!-- 主体区域：左右双栏布局 -->
-    <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden lg:grid-cols-12">
-      <!-- 左侧面板: 基础配置与设备选择 -->
-      <div class="flex min-h-0 flex-col gap-4 lg:col-span-4">
-        
+    <!-- 顶部一行式任务配置条 -->
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5">
+      <div class="flex flex-wrap items-center gap-3">
         <!-- 任务类型 -->
-        <Card class="shrink-0">
-          <template #header>
-            <div class="flex items-center gap-2">
-              <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">1</span>
-              <span class="text-sm font-semibold">选择任务类型</span>
-            </div>
-          </template>
-          <div role="radiogroup" aria-label="任务类型" class="flex w-full gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5">
-            <label class="flex-1 cursor-pointer text-center text-xs font-medium">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-medium text-text-secondary">任务类型</span>
+          <div role="radiogroup" aria-label="任务类型" class="flex gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5">
+            <label class="cursor-pointer text-center text-xs font-medium">
               <input v-model="selectedTaskType" type="radio" name="task-type" value="normal" class="peer sr-only" />
-              <span class="block rounded-md px-2 py-1.5 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">普通任务</span>
+              <span class="block rounded-md px-2.5 py-1 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">普通任务</span>
             </label>
-            <label class="flex-1 cursor-pointer text-center text-xs font-medium">
+            <label class="cursor-pointer text-center text-xs font-medium">
               <input v-model="selectedTaskType" type="radio" name="task-type" value="topology" class="peer sr-only" />
-              <span class="block rounded-md px-2 py-1.5 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">拓扑采集</span>
+              <span class="block rounded-md px-2.5 py-1 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">拓扑采集</span>
             </label>
-            <label class="flex-1 cursor-pointer text-center text-xs font-medium">
+            <label class="cursor-pointer text-center text-xs font-medium">
               <input v-model="selectedTaskType" type="radio" name="task-type" value="backup" class="peer sr-only" />
-              <span class="block rounded-md px-2 py-1.5 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">配置备份</span>
+              <span class="block rounded-md px-2.5 py-1 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">配置备份</span>
             </label>
           </div>
-        </Card>
+        </div>
 
+        <template v-if="selectedTaskType === 'normal'">
+          <div class="hidden h-5 w-px bg-border sm:block" aria-hidden="true"></div>
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-medium text-text-secondary">绑定方式</span>
+            <div role="radiogroup" aria-label="绑定方式" class="flex gap-0.5 rounded-lg border border-border/60 bg-muted p-0.5">
+              <label class="cursor-pointer text-center text-xs font-medium">
+                <input v-model="normalMode" type="radio" name="normal-mode" value="group" class="peer sr-only" />
+                <span class="block rounded-md px-2.5 py-1 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">统一执行 (模式A)</span>
+              </label>
+              <label class="cursor-pointer text-center text-xs font-medium">
+                <input v-model="normalMode" type="radio" name="normal-mode" value="binding" class="peer sr-only" />
+                <span class="block rounded-md px-2.5 py-1 text-text-secondary transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40">分别绑定 (模式B)</span>
+              </label>
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs text-text-secondary" data-testid="task-config-summary">
+        <template v-if="selectedTaskType === 'normal' && normalMode === 'binding'">
+          <span class="tabular-nums">{{ bindingSummary.totalItems }} 组绑定 · {{ bindingSummary.uniqueDeviceCount }} 台设备 · {{ bindingSummary.totalCommandCount }} 条命令</span>
+          <Badge v-if="bindingSummary.duplicateDeviceCount > 0" size="sm" variant="info">
+            {{ bindingSummary.duplicateDeviceCount }} 台合并
+          </Badge>
+          <button
+            v-if="bindingSummary.invalidCount > 0"
+            type="button"
+            data-testid="jump-invalid-binding"
+            class="inline-flex h-7 items-center gap-1 rounded-md border border-warning/40 bg-warning-bg px-2 text-[11px] font-medium text-warning transition-colors hover:bg-warning-bg/70"
+            @click="focusFirstInvalidBinding"
+          >
+            <Info class="size-3.5" aria-hidden="true" />
+            {{ bindingSummary.invalidCount }} 项待完善
+          </button>
+        </template>
+        <template v-else-if="selectedTaskType === 'normal'">
+          <span class="tabular-nums">已选 {{ selectedDevices.length }} 台设备</span>
+          <span v-if="activeCommandGroup" class="text-text-muted">
+            {{ activeCommandGroup.name }} · {{ activeCommandGroup.commands.length }} 条命令
+          </span>
+        </template>
+        <template v-else>
+          <span class="tabular-nums">已选 {{ selectedDevices.length }} 台设备</span>
+        </template>
+      </div>
+    </div>
+
+    <!-- 模式B：分别绑定 -->
+    <div
+      v-if="selectedTaskType === 'normal' && normalMode === 'binding'"
+      class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card"
+    >
+      <BindingItemsEditor
+        ref="bindingEditorRef"
+        v-model="bindingDrafts"
+        v-model:active-index="bindingActiveIndex"
+        :all-devices="deviceList"
+        :command-groups="commandGroupList"
+      />
+    </div>
+
+    <!-- 模式A / 拓扑采集 / 配置备份：左右双栏布局 -->
+    <div v-else class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden lg:grid-cols-12">
+      <!-- 左侧面板: 目标设备选择 -->
+      <div class="flex min-h-0 flex-col gap-4 lg:col-span-4">
         <!-- 目标设备 -->
         <Card
           class="flex min-h-0 flex-1 flex-col [&>div:last-child]:flex [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1 [&>div:last-child]:flex-col"
@@ -55,7 +113,7 @@
           <template #header>
             <div class="flex items-center justify-between gap-2">
               <div class="flex min-w-0 items-center gap-2">
-                <span class="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">2</span>
+                <span class="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">1</span>
                 <span class="text-sm font-semibold">目标设备</span>
                 <Badge v-if="selectedDevices.length > 0" variant="info" size="sm" class="font-mono tabular-nums">
                   已选 {{ selectedDevices.length }}
@@ -121,7 +179,7 @@
         >
           <template #header>
             <div class="flex items-center gap-2">
-              <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">3</span>
+              <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">2</span>
               <span class="text-sm font-semibold">选择命令组</span>
             </div>
           </template>
@@ -140,7 +198,7 @@
         >
           <template #header>
             <div class="flex items-center gap-2">
-              <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">3</span>
+              <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">2</span>
               <span class="text-sm font-semibold">配置备份参数</span>
             </div>
           </template>
@@ -191,7 +249,7 @@
           <template #header>
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
-                <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">3</span>
+                <span class="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">2</span>
                 <span class="text-sm font-semibold">拓扑采集参数</span>
               </div>
               <div class="flex items-center gap-2">
@@ -397,27 +455,46 @@
 
         <div class="bg-bg-panel border border-border rounded-lg p-3 space-y-2 w-full">
           <h4 class="text-sm font-medium">绑定预览</h4>
-          <div class="flex items-center gap-2 text-sm">
-            <Badge variant="secondary">
-              {{
-                selectedTaskType === "normal"
-                  ? selectedCommandGroup?.name || "未选择命令组"
-                  : topologyVendor || "按设备资产（默认华为）"
-              }}
-            </Badge>
-            <ArrowRight :size="14" class="text-text-muted" />
-            <span class="text-text-secondary">{{ selectedDevices.length }} 台设备</span>
-          </div>
-          <div class="flex flex-wrap gap-1 mt-1">
-            <span
-              v-for="dev in selectedDevices.slice(0, 10)"
-              :key="dev.ip"
-              class="text-xs font-mono px-1.5 py-0.5 rounded bg-bg-card border border-border text-text-muted"
-            >{{ dev.ip }}</span>
-            <span v-if="selectedDevices.length > 10" class="text-xs text-text-muted">
-              +{{ selectedDevices.length - 10 }} 台
-            </span>
-          </div>
+          <template v-if="selectedTaskType === 'normal' && normalMode === 'binding'">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+              <span class="tabular-nums">
+                共 {{ bindingSummary.totalItems }} 组绑定 · {{ bindingSummary.uniqueDeviceCount }} 台设备 · {{ bindingSummary.totalCommandCount }} 条命令
+              </span>
+              <Badge v-if="bindingSummary.duplicateDeviceCount > 0" variant="info" size="sm">
+                含 {{ bindingSummary.duplicateDeviceCount }} 台跨组合合并设备
+              </Badge>
+            </div>
+            <div class="max-h-40 overflow-y-auto scrollbar-custom space-y-1.5" data-testid="binding-preview-list">
+              <div
+                v-for="(status, idx) in bindingSummary.itemStatuses"
+                :key="status.uid"
+                class="flex items-center gap-2 text-xs"
+                data-testid="binding-preview-item"
+              >
+                <span class="shrink-0 font-mono text-text-muted">#{{ idx + 1 }}</span>
+                <span class="min-w-0 truncate text-text-secondary">{{ bindingItemDeviceSummary(bindingDrafts[idx]) }}</span>
+                <ArrowRight :size="12" class="shrink-0 text-text-muted" />
+                <span class="min-w-0 truncate text-text-muted">{{ status.sourceLabel }}</span>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="flex items-center gap-2 text-sm">
+              <Badge variant="secondary">{{ previewPrimaryLabel }}</Badge>
+              <ArrowRight :size="14" class="text-text-muted" />
+              <span class="text-text-secondary">{{ selectedDevices.length }} 台设备</span>
+            </div>
+            <div class="flex flex-wrap gap-1 mt-1">
+              <span
+                v-for="dev in selectedDevices.slice(0, 10)"
+                :key="dev.ip"
+                class="text-xs font-mono px-1.5 py-0.5 rounded bg-bg-card border border-border text-text-muted"
+              >{{ dev.ip }}</span>
+              <span v-if="selectedDevices.length > 10" class="text-xs text-text-muted">
+                +{{ selectedDevices.length - 10 }} 台
+              </span>
+            </div>
+          </template>
         </div>
 
         <div class="bg-bg-panel border border-border rounded-lg p-3 flex items-center justify-between w-full">
@@ -479,6 +556,7 @@ import {
 } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
 import {
+  CommandGroupAPI,
   DeviceAPI,
   SaveTaskGroupRequest,
   TaskGroupAPI,
@@ -493,6 +571,14 @@ import type {
 } from "../services/api";
 import DeviceSelectorModal from "../components/task/DeviceSelectorModal.vue";
 import CommandGroupSelector from "../components/task/CommandGroupSelector.vue";
+import BindingItemsEditor from "../components/task/BindingItemsEditor.vue";
+import {
+  bindingDraftsToTaskItems,
+  createEmptyBindingDraft,
+  isDraftEmpty,
+  validateBindingDrafts,
+} from "../components/task/bindingUtils";
+import type { BindingDraftItem } from "../components/task/bindingUtils";
 import { getLogger } from '@/utils/logger'
 
 const logger = getLogger()
@@ -506,6 +592,20 @@ const showDeviceSelector = ref(false);
 const selectedTaskType = ref<"normal" | "topology" | "backup">("normal");
 const selectedCommandGroupId = ref<number>(0);
 const selectedCommandGroup = ref<CommandGroup | null>(null);
+const normalMode = ref<"group" | "binding">("group");
+const commandGroupList = ref<CommandGroup[]>([]);
+const bindingDrafts = ref<BindingDraftItem[]>([createEmptyBindingDraft("custom")]);
+const bindingActiveIndex = ref(0);
+const bindingEditorRef = ref<InstanceType<typeof BindingItemsEditor> | null>(null);
+const activeCommandGroup = computed<CommandGroup | null>(
+  () =>
+    selectedCommandGroup.value ??
+    commandGroupList.value.find((group) => group.id === selectedCommandGroupId.value) ??
+    null,
+);
+const bindingSummary = computed(() =>
+  validateBindingDrafts(bindingDrafts.value, commandGroupList.value),
+);
 const supportedVendors = ref<string[]>([]);
 const topologyVendor = ref("");
 const topologyVendorOptions = computed(() => [
@@ -514,6 +614,16 @@ const topologyVendorOptions = computed(() => [
 ]);
 const autoBuildTopology = ref(true);
 const backupSftpTimeoutSec = ref(0);
+
+const previewPrimaryLabel = computed(() => {
+  if (selectedTaskType.value === "normal") {
+    return activeCommandGroup.value?.name || "未选择命令组";
+  }
+  if (selectedTaskType.value === "topology") {
+    return topologyVendor.value || "按设备资产（默认华为）";
+  }
+  return "配置备份";
+});
 
 const topologyOverrides = ref<TopologyTaskFieldOverride[]>([]);
 const baseTopologyOverrides = ref<TopologyTaskFieldOverride[]>([]);
@@ -543,6 +653,9 @@ const topologyInvalidCount = computed(
 );
 
 const canCreate = computed(() => {
+  if (selectedTaskType.value === "normal" && normalMode.value === "binding") {
+    return bindingSummary.value.valid;
+  }
   if (selectedTaskType.value === "topology") {
     return selectedDevices.value.length > 0 && topologyInvalidCount.value === 0;
   }
@@ -594,8 +707,43 @@ function addTag() {
   createModal.value.newTag = "";
 }
 
+function focusFirstInvalidBinding() {
+  const index = bindingSummary.value.firstInvalidIndex;
+  if (index < 0) return;
+  bindingActiveIndex.value = index;
+  bindingEditorRef.value?.focusItem?.(index);
+}
+
+function bindingItemDeviceSummary(draft?: BindingDraftItem): string {
+  if (!draft) return "未选择设备";
+  const seen = new Set<number>();
+  const ids: number[] = [];
+  for (const rawID of draft.deviceIDs) {
+    if (typeof rawID !== "number" || !Number.isInteger(rawID) || rawID <= 0) continue;
+    if (seen.has(rawID)) continue;
+    seen.add(rawID);
+    ids.push(rawID);
+  }
+  if (ids.length === 0) return "未选择设备";
+  const firstID = ids[0]!;
+  const firstIP = deviceList.value.find((device) => device.id === firstID)?.ip ?? `ID: ${firstID}`;
+  return ids.length > 1 ? `${firstIP} 等 ${ids.length} 台` : firstIP;
+}
+
 async function confirmCreate() {
-  if (!createModal.value.name.trim() || !canCreate.value) return;
+  if (!createModal.value.name.trim()) return;
+  const isBindingMode =
+    selectedTaskType.value === "normal" && normalMode.value === "binding";
+  if (isBindingMode) {
+    if (!bindingSummary.value.valid) {
+      createModal.value.show = false;
+      focusFirstInvalidBinding();
+      toast.error("存在未完善的绑定组合，请修正后重试");
+      return;
+    }
+  } else if (!canCreate.value) {
+    return;
+  }
   if (selectedTaskType.value === "topology") {
     if (topologyInvalidCount.value > 0) {
       toast.error("存在无效拓扑覆盖项，请修正后重试");
@@ -605,8 +753,9 @@ async function confirmCreate() {
   }
 
   try {
-    const taskItems =
-      selectedTaskType.value === "topology" || selectedTaskType.value === "backup"
+    const taskItems = isBindingMode
+      ? bindingDraftsToTaskItems(bindingDrafts.value)
+      : selectedTaskType.value === "topology" || selectedTaskType.value === "backup"
         ? [
             {
               commandGroupId: "",
@@ -626,7 +775,7 @@ async function confirmCreate() {
       name: createModal.value.name.trim(),
       description: createModal.value.description.trim(),
       deviceGroup: "",
-      commandGroup: selectedCommandGroup.value?.name || "",
+      commandGroup: isBindingMode ? "" : selectedCommandGroup.value?.name || "",
       maxWorkers: 10,
       timeout: 60,
       taskType: selectedTaskType.value,
@@ -638,7 +787,7 @@ async function confirmCreate() {
           : [],
       autoBuildTopology:
         selectedTaskType.value === "topology" ? autoBuildTopology.value : false,
-      mode: "group",
+      mode: isBindingMode ? "binding" : "group",
       items: taskItems,
       tags: [...createModal.value.tags],
       enableRawLog: createModal.value.enableRawLog,
@@ -864,6 +1013,40 @@ async function loadDevices() {
   }
 }
 
+async function loadCommandGroups() {
+  try {
+    const result = await CommandGroupAPI.listCommandGroups();
+    commandGroupList.value = result || [];
+  } catch (err) {
+    logger.error('加载命令组列表失败', 'Tasks', err);
+    commandGroupList.value = [];
+  }
+}
+
+watch(normalMode, (mode) => {
+  if (mode !== "binding") return;
+  const firstDraft = bindingDrafts.value[0];
+  if (
+    bindingDrafts.value.length === 1 &&
+    firstDraft &&
+    isDraftEmpty(firstDraft) &&
+    selectedDevices.value.length > 0
+  ) {
+    const hasGroup = selectedCommandGroupId.value > 0;
+    bindingDrafts.value = [
+      {
+        ...firstDraft,
+        deviceIDs: selectedDevices.value.map((device) => device.id),
+        sourceType: hasGroup ? "group" : "custom",
+        commandGroupId: hasGroup ? selectedCommandGroupId.value : 0,
+        commandsText: "",
+      },
+    ];
+    bindingActiveIndex.value = 0;
+    toast.info("已将当前设备与命令组带入组合 #1，可继续新增组合");
+  }
+});
+
 watch(
   () => [
     selectedTaskType.value,
@@ -883,8 +1066,7 @@ watch(
 );
 
 onMounted(() => {
-  loadDevices();
-  loadTopologyVendors();
+  void Promise.all([loadDevices(), loadTopologyVendors(), loadCommandGroups()]);
 });
 
 onUnmounted(() => {
