@@ -18,7 +18,9 @@ jobs:
   build-windows:
     name: Build & Publish Windows Release (amd64)
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,38 +51,53 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install Wails3 CLI (v3.1.0)
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $gobin = Join-Path (go env GOPATH) 'bin'
+          $gobin | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Generate Wails TypeScript bindings
-        run: wails3 generate bindings -ts -d frontend/src/bindings -f "-tags production" ./cmd/netweaver
+        run: |
+          wails3 generate bindings -ts -d frontend/src/bindings -f "-tags production" ./cmd/netweaver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install frontend dependencies & run quality gates
         working-directory: frontend
         run: |
           npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build frontend
         working-directory: frontend
         env:
           PRODUCTION: 'true'
-        run: npm run build
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Generate Windows icon & syso resources
         working-directory: build
         run: |
           if (-not (Test-Path 'windows\icon.ico')) {
             wails3 generate icons -input appicon.png -windowsfilename windows/icon.ico -macfilename windows/_icon_tmp.icns
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Remove-Item -Force -ErrorAction SilentlyContinue 'windows\_icon_tmp.icns'
           }
           wails3 generate syso -arch amd64 -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/netweaver/wails_windows_amd64.syso
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compile Go production binary
         run: |
           New-Item -ItemType Directory -Force -Path 'build\bin' | Out-Null
           go build -tags production -trimpath -ldflags="-w -s -H windowsgui -X main.version=${{ steps.meta.outputs.version }}" -o 'build\bin\netweavergo.exe' .\cmd\netweaver
+          $code = $LASTEXITCODE
           Remove-Item -Force -ErrorAction SilentlyContinue 'cmd\netweaver\*.syso'
+          if ($code -ne 0) { exit $code }
 
       - name: Package ZIP and SHA256SUMS
         run: |
@@ -103,11 +120,14 @@ jobs:
           $tag = "${{ steps.meta.outputs.tag }}"
           $zipPath = "build\bin\NetWeaverGo-$tag-windows-amd64.zip"
           $sumPath = "build\bin\SHA256SUMS.txt"
-          $exists = $true
+          $prev = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
           gh release view "$tag" *> $null
-          if ($LASTEXITCODE -ne 0) { $exists = $false }
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prev
           if ($exists) {
             gh release upload "$tag" "$zipPath" "$sumPath" --clobber
           } else {
             gh release create "$tag" "$zipPath" "$sumPath" --title "NetWeaverGo $tag" --notes-from-tag
           }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
