@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish (e.g. v1.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows Release (amd64)
+    runs-on: windows-latest
+    shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve release tag and version
+        id: meta
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          if (-not $tag.StartsWith('v')) { throw "Invalid release tag: $tag" }
+          $ver = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails3 CLI (v3.1.0)
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+
+      - name: Generate Wails TypeScript bindings
+        run: wails3 generate bindings -ts -d frontend/src/bindings -f "-tags production" ./cmd/netweaver
+
+      - name: Install frontend dependencies & run quality gates
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run test
+
+      - name: Build frontend
+        working-directory: frontend
+        env:
+          PRODUCTION: 'true'
+        run: npm run build
+
+      - name: Generate Windows icon & syso resources
+        working-directory: build
+        run: |
+          if (-not (Test-Path 'windows\icon.ico')) {
+            wails3 generate icons -input appicon.png -windowsfilename windows/icon.ico -macfilename windows/_icon_tmp.icns
+            Remove-Item -Force -ErrorAction SilentlyContinue 'windows\_icon_tmp.icns'
+          }
+          wails3 generate syso -arch amd64 -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/netweaver/wails_windows_amd64.syso
+
+      - name: Compile Go production binary
+        run: |
+          New-Item -ItemType Directory -Force -Path 'build\bin' | Out-Null
+          go build -tags production -trimpath -ldflags="-w -s -H windowsgui -X main.version=${{ steps.meta.outputs.version }}" -o 'build\bin\netweavergo.exe' .\cmd\netweaver
+          Remove-Item -Force -ErrorAction SilentlyContinue 'cmd\netweaver\*.syso'
+
+      - name: Package ZIP and SHA256SUMS
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $zipName = "NetWeaverGo-$tag-windows-amd64.zip"
+          $zipPath = "build\bin\$zipName"
+          $exePath = "build\bin\netweavergo.exe"
+          Compress-Archive -Path $exePath -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          $zipHash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash -Algorithm SHA256 $exePath).Hash.ToLowerInvariant()
+          @(
+            "$zipHash  $zipName"
+            "$exeHash  netweavergo.exe"
+          ) | Set-Content -Path 'build\bin\SHA256SUMS.txt' -Encoding ascii
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $zipPath = "build\bin\NetWeaverGo-$tag-windows-amd64.zip"
+          $sumPath = "build\bin\SHA256SUMS.txt"
+          $exists = $true
+          gh release view "$tag" *> $null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+          if ($exists) {
+            gh release upload "$tag" "$zipPath" "$sumPath" --clobber
+          } else {
+            gh release create "$tag" "$zipPath" "$sumPath" --title "NetWeaverGo $tag" --notes-from-tag
+          }
