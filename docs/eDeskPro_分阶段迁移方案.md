@@ -1,8 +1,9 @@
 # eDesk Pro → NetWeaverGo 分阶段迁移方案
 
-> **基准文档**：[eDeskPro_模块迁移可行性评估报告.md](file:///d:/Document/GO/NetWeaverGo/docs/eDeskPro_模块迁移可行性评估报告.md)
+> **基准文档**：[eDeskPro_模块迁移可行性评估报告.md](./eDeskPro_模块迁移可行性评估报告.md)
 > **编制日期**：2026-09-16
 > **文档定位**：在可行性评估报告（A/B/C/D 四档分级）基础上，制定**可执行的分阶段迁移方案**，细化到文件级变更清单、接口契约、数据流转、依赖拓扑、里程碑与验收标准。
+> **实施状态**：已按阶段完成闭环，详见 [eDeskPro_迁移实施审计问题清单.md](./eDeskPro_迁移实施审计问题清单.md)。
 
 ---
 
@@ -163,8 +164,8 @@ graph TD
 #### 2.1.1 现状分析
 
 当前脱敏体系由两层组成：
-- **实时层**：[sanitizer.go](file:///d:/Document/GO/NetWeaverGo/internal/logger/sanitizer.go) — 17 条全局正则规则（`password cipher/simple/plain`、`secret`、`token`、`credential`、JSON 字段、URL 口令），支持 `AddRule`/`RemoveRule`/`SetRuleEnabled` 动态管理
-- **导出阻断层**：[sanitizer_check.go](file:///d:/Document/GO/NetWeaverGo/internal/report/sanitizer_check.go) — `CheckContentSanitized` 检测 4 类未掩码特征，`ValidateExportContent` 在发现漏脱敏时阻断导出
+- **实时层**：[sanitizer.go](../internal/logger/sanitizer.go) — 17 条全局正则规则（`password cipher/simple/plain`、`secret`、`token`、`credential`、JSON 字段、URL 口令），支持 `AddRule`/`RemoveRule`/`SetRuleEnabled` 动态管理
+- **导出阻断层**：[sanitizer_check.go](../internal/report/sanitizer_check.go) — `CheckContentSanitized` 检测 4 类未掩码特征，`ValidateExportContent` 在发现漏脱敏时阻断导出
 
 **核心缺口**：无「厂商 × 命令」维度的分级脱敏。华为 `cipher`/`irreversible-cipher`/`pre-shared-key` 等厂商特有密文特征未覆盖。
 
@@ -257,9 +258,9 @@ report.CheckContentSanitized()       ← 分级检测（改造）
 #### 2.2.1 现状分析
 
 当前设备画像分散在三处：
-- [identity.go](file:///d:/Document/GO/NetWeaverGo/internal/device/identity.go)：`Identity` 结构（Vendor / Model / DetailType / Version / Patch / VRBD / Series）+ `Identify()` 判定函数
-- [series.go](file:///d:/Document/GO/NetWeaverGo/internal/device/series.go)：`ConvertSeries()` 归一化（已对齐部分 eDesk Pro 规则）
-- [handlers.go](file:///d:/Document/GO/NetWeaverGo/internal/device/handlers.go)：`reg2HandlerList` 款型正则处理器表
+- [identity.go](../internal/device/identity.go)：`Identity` 结构（Vendor / Model / DetailType / Version / Patch / VRBD / Series）+ `Identify()` 判定函数
+- [series.go](../internal/device/series.go)：`ConvertSeries()` 归一化（已对齐部分 eDesk Pro 规则）
+- [handlers.go](../internal/device/handlers.go)：`reg2HandlerList` 款型正则处理器表
 
 **核心缺口**：无 `device_capabilities` 能力表；无法回答"这台设备能否执行某模板"；`DeviceAsset` 缺 `ESN`/`PatchVersion`/`FormFactor` 字段。
 
@@ -613,7 +614,7 @@ GetParserForDevice(vendor, model, version)
 
 #### 3.2.1 现状分析
 
-当前 [matcher.go](file:///d:/Document/GO/NetWeaverGo/internal/matcher/matcher.go) 的 `StreamMatcher` 使用硬编码：
+当前 [matcher.go](../internal/matcher/matcher.go) 的 `StreamMatcher` 使用硬编码：
 - `DefaultRules`：7 条错误规则（generic / huawei_h3c / cisco）
 - `DefaultPrompts`：3 个提示符（`>`, `#`, `]`）
 - 分页符：5 条硬编码
@@ -761,7 +762,7 @@ golang.org/x/net   // SOCKS5 代理（已在 go.mod 中）
 
 #### 3.4.1 现状分析
 
-[risk_validator.go](file:///d:/Document/GO/NetWeaverGo/internal/executor/risk_validator.go) 已有：
+[risk_validator.go](../internal/executor/risk_validator.go) 已有：
 - `RiskCommand` 模型 + 20 条内置种子
 - `RiskValidator` 运行时校验器（block / confirm / warn 三级动作）
 - 厂商专属 > 通配符优先级
@@ -1429,4 +1430,4 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 
 ---
 
-*本方案基于 [eDeskPro_模块迁移可行性评估报告](file:///d:/Document/GO/NetWeaverGo/docs/eDeskPro_模块迁移可行性评估报告.md) 及对 `NetWeaverGo/internal/**` 的源码级调研。所有文件路径与接口设计均可通过对应代码位置复核。*
+*本方案基于 [eDeskPro_模块迁移可行性评估报告](./eDeskPro_模块迁移可行性评估报告.md) 及对 `NetWeaverGo/internal/**` 的源码级调研。所有文件路径与接口设计均可通过对应代码位置复核。*
