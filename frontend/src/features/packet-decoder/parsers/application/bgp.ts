@@ -471,9 +471,9 @@ function parseBgpPrefixSid(sub: PacketReader, list: ParsedField[]): PrefixSidDec
       display = `SRv6-VPN SID TLV (legacy): SID: ${sid}, Flags: ${toHex(flags, 2)}, Endpoint Behavior: ${toHex(behavior, 4)}`;
     } else if (tlvType === 5 || tlvType === 6 || tlvType === 1088 || tlvType === 1089) {
       srv6 = true;
-      const normalizedType = tlvType === 1088 ? 5 : tlvType === 1089 ? 6 : tlvType;
-      if (normalizedType === 4 || normalizedType === 5 || normalizedType === 6) serviceTlvTypes.push(normalizedType);
-      display = parseSrv6ServiceTlv(vSub, children, tlvType === 5 || tlvType === 1088 ? 'SRv6 L3 Service' : 'SRv6 L2 Service');
+      const normalizedType: 5 | 6 = tlvType === 5 || tlvType === 1088 ? 5 : 6;
+      serviceTlvTypes.push(normalizedType);
+      display = parseSrv6ServiceTlv(vSub, children, normalizedType === 5 ? 'SRv6 L3 Service' : 'SRv6 L2 Service');
     } else {
       vSub.readBytes(vSub.remaining);
     }

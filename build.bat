@@ -26,18 +26,19 @@ set "SYSO_ARCH=amd64"
 if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "SYSO_ARCH=arm64"
 
 set "APP_VERSION=1.0.0"
+for /f "usebackq tokens=2 delims=:," %%V in (`findstr /C:"\"ProductVersion\"" "build\windows\info.json" 2^>nul`) do (
+    for /f "tokens=*" %%T in ("%%~V") do set "APP_VERSION=%%~T"
+)
 
 if /I "%MODE%"=="debug" (
     set "PRODUCTION=false"
     set "BINDING_FLAGS=-tags dev,strictevents"
     set "GO_TAGS=dev,strictevents"
-    set "GO_EXTRA=-gcflags=all=-N -l"
     set "GO_LDFLAGS=-X main.version=dev"
 ) else (
     set "PRODUCTION=true"
     set "BINDING_FLAGS=-tags production"
     set "GO_TAGS=production"
-    set "GO_EXTRA=-trimpath"
     set "GO_LDFLAGS=-w -s -H windowsgui -X main.version=%APP_VERSION%"
 )
 
@@ -46,9 +47,9 @@ set "OUT=build\bin\%EXE_NAME%"
 del /Q "cmd\netweaver\*.syso" >nul 2>&1
 
 echo.
-echo === NetWeaverGo Build [%MODE%] ===
+echo === NetWeaverGo Build [%MODE%] (v%APP_VERSION%) ===
 
-echo [0/8] Stopping existing %EXE_NAME% process if running...
+echo [0/7] Stopping existing %EXE_NAME% process if running...
 tasklist /FI "IMAGENAME eq %EXE_NAME%" 2>nul | find /I "%EXE_NAME%" >nul
 if not errorlevel 1 (
     echo Stopping running %EXE_NAME%...
@@ -56,7 +57,7 @@ if not errorlevel 1 (
     ping -n 2 127.0.0.1 >nul
 )
 
-echo [1/8] Checking frontend dependencies...
+echo [1/7] Checking frontend dependencies...
 if not exist "frontend\node_modules" (
     pushd frontend
     call npm install
@@ -64,13 +65,11 @@ if not exist "frontend\node_modules" (
     popd
 )
 
-echo [2/8] Generating Wails TypeScript bindings...
+echo [2/7] Generating Wails TypeScript bindings...
 wails3 generate bindings -ts -d frontend/src/bindings -f "%BINDING_FLAGS%" ./cmd/netweaver
 if errorlevel 1 goto :fail
 
-
-
-echo [4/8] Running frontend quality gates (lint & vitest)...
+echo [3/7] Running frontend quality gates (lint ^& vitest)...
 pushd frontend
 call npm run lint
 if errorlevel 1 goto :fail
@@ -78,14 +77,21 @@ call npm run test
 if errorlevel 1 goto :fail
 popd
 
-echo [5/8] Building frontend (vue-tsc & vite build)...
+echo [4/7] Building frontend (vue-tsc ^& vite build)...
 pushd frontend
 set "PRODUCTION=%PRODUCTION%"
-call npm run build
-if errorlevel 1 goto :fail
+if /I "%MODE%"=="debug" (
+    call npm run typecheck
+    if errorlevel 1 goto :fail
+    call npm run build:dev
+    if errorlevel 1 goto :fail
+) else (
+    call npm run build
+    if errorlevel 1 goto :fail
+)
 popd
 
-echo [6/8] Generating Windows icon and syso resources...
+echo [5/7] Generating Windows icon and syso resources...
 if not exist "build\windows\icon.ico" (
     pushd build
     rem Keep the macOS icon output inside the existing windows/ directory so the
@@ -99,8 +105,10 @@ if not exist "build\windows\icon.ico" (
 set "SYSO_FILE=cmd\netweaver\wails_windows_%SYSO_ARCH%.syso"
 pushd build
 wails3 generate syso -arch %SYSO_ARCH% -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/netweaver/wails_windows_%SYSO_ARCH%.syso
-if not exist "%ROOT%%SYSO_FILE%" (
+if errorlevel 1 (
+    echo [WARN] First syso generation attempt failed, retrying once...
     wails3 generate syso -arch %SYSO_ARCH% -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/netweaver/wails_windows_%SYSO_ARCH%.syso
+    if errorlevel 1 goto :fail
 )
 popd
 if not exist "%SYSO_FILE%" (
@@ -108,11 +116,15 @@ if not exist "%SYSO_FILE%" (
     goto :fail
 )
 
-echo [7/8] Compiling Go binary...
-go build -tags %GO_TAGS% "%GO_EXTRA%" -ldflags="%GO_LDFLAGS%" -o "%OUT%" .\cmd\netweaver
+echo [6/7] Compiling Go binary...
+if /I "%MODE%"=="debug" (
+    go build -tags %GO_TAGS% -gcflags="all=-N -l" -ldflags="%GO_LDFLAGS%" -o "%OUT%" .\cmd\netweaver
+) else (
+    go build -tags %GO_TAGS% -trimpath -ldflags="%GO_LDFLAGS%" -o "%OUT%" .\cmd\netweaver
+)
 if errorlevel 1 goto :fail
 
-echo [8/8] Cleaning up...
+echo [7/7] Cleaning up...
 del /Q "cmd\netweaver\*.syso" >nul 2>&1
 
 echo.

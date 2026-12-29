@@ -1704,12 +1704,10 @@ describe('S2 network parser fixes', () => {
       for (const vector of vectors) {
         for (let length = 0; length < vector.bytes.length; length++) {
           const prefix = vector.bytes.slice(0, length);
-          let decoded: DecodedPacket;
-          try {
+          let decoded!: DecodedPacket;
+          expect(() => {
             decoded = decodeStart(prefix, vector.startProtocol);
-          } catch (error) {
-            throw new Error(vector.name + ' threw at prefix length ' + length + ': ' + String(error), { cause: error });
-          }
+          }, vector.name + ' threw at prefix length ' + length).not.toThrow();
           assertBounded(decoded, prefix.length, vector.name + ' prefix ' + length);
         }
       }

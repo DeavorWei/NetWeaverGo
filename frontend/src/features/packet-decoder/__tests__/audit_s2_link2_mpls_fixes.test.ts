@@ -900,12 +900,10 @@ describe('Truncation fuzz (bounds safety for every prefix)', () => {
       const bytes = hexToBytes(item.hex);
       for (let len = 1; len < bytes.length; len++) {
         const label = item.name + '[0..' + len + ']';
-        let decoded: DecodedPacket;
-        try {
+        let decoded!: DecodedPacket;
+        expect(() => {
           decoded = decodePacket(bytesToHex(bytes.subarray(0, len)), { startProtocol: item.start });
-        } catch (error) {
-          throw new Error(label + ' threw: ' + String(error), { cause: error });
-        }
+        }, label + ' threw').not.toThrow();
         assertBoundsOnly(decoded, label);
       }
     }
@@ -916,12 +914,10 @@ describe('Truncation fuzz (bounds safety for every prefix)', () => {
     ]) {
       for (let len = 1; len <= item.bytes.length; len++) {
         const prefix = item.bytes.subarray(0, len);
-        let layer: ParsedLayer | null;
-        try {
+        let layer: ParsedLayer | null = null;
+        expect(() => {
           layer = parseAtmDirect(prefix, { atmPwe3Mode: item.mode }).layer;
-        } catch (error) {
-          throw new Error(item.name + '[' + len + '] threw: ' + String(error), { cause: error });
-        }
+        }, item.name + '[' + len + '] threw').not.toThrow();
         if (layer) {
           assertBoundsOnly({ rawHex: '', rawBytes: prefix, length: prefix.length, layers: [layer], detection: { initialProtocol: '', confidence: 0, reason: '' }, warnings: [] }, item.name + '[' + len + ']');
         }
