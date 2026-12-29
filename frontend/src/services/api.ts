@@ -117,10 +117,11 @@ export const SettingsAPI = {
   resetRuntimeConfigToDefault: SettingsServiceBinding.ResetRuntimeConfigToDefault,
 } as const
 
-// 导出运行时配置类型（RuntimeConfigData 是类，需要作为值导出）
+// 导出运行时配置与任务请求 DTO 类型（类需要作为值导出以支持 new 构造）
 export {
   BatchUpdateDeviceConnectionRequest,
   RuntimeConfigData,
+  SaveTaskGroupRequest,
 } from '../bindings/github.com/NetWeaverGo/core/internal/ui/models.js'
 
 // ==================== 任务组管理 API ====================

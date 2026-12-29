@@ -805,7 +805,7 @@ import {
   Switch,
   Textarea,
 } from '@/shared/components/ui'
-import { TopologyCommandAPI } from '../../services/api'
+import { SaveTaskGroupRequest, TopologyCommandAPI } from '../../services/api'
 import type {
   CommandGroup,
   DeviceAsset,
@@ -838,7 +838,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
-  (e: 'save', payload: TaskGroup): void
+  (e: 'save', payload: SaveTaskGroupRequest): void
 }>()
 
 const dialogOpen = computed({
@@ -1438,8 +1438,7 @@ function submit() {
 
   formError.value = ''
   const taskWithTopology = props.task as TaskGroupWithTopologyOverrides
-  const payload: TaskGroupWithTopologyOverrides = {
-    id: props.task.id,
+  const payload = new SaveTaskGroupRequest({
     name,
     description: form.description.trim(),
     deviceGroup: props.task.deviceGroup,
@@ -1467,13 +1466,7 @@ function submit() {
     backupFileNamePattern: backupForm.fileNamePattern.trim(),
     backupStartupCommand: backupForm.startupCommand.trim(),
     backupSftpTimeoutSec: backupForm.sftpTimeoutSec || 0,
-    status: '',
-    createdAt: props.task.createdAt,
-    updatedAt: props.task.updatedAt,
-    scheduleEnabled: props.task.scheduleEnabled,
-    cronExpression: props.task.cronExpression,
-    scheduleType: props.task.scheduleType,
-  }
+  })
   emit('save', payload)
 }
 

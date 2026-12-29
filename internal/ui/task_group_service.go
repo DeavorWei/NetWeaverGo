@@ -159,9 +159,10 @@ func (s *TaskGroupService) GetTaskGroupDetail(id uint) (*TaskGroupDetailViewMode
 }
 
 // CreateTaskGroup 创建新任务组
-func (s *TaskGroupService) CreateTaskGroup(group models.TaskGroup) (*models.TaskGroup, error) {
-	logger.Debug("TaskGroupService", "-", "收到创建任务模板请求: name=%s, mode=%s, taskType=%s, items=%d", strings.TrimSpace(group.Name), strings.TrimSpace(group.Mode), strings.TrimSpace(group.TaskType), len(group.Items))
+func (s *TaskGroupService) CreateTaskGroup(req SaveTaskGroupRequest) (*models.TaskGroup, error) {
+	group := req.toModel()
 	group.Status = ""
+	logger.Debug("TaskGroupService", "-", "收到创建任务模板请求: name=%s, mode=%s, taskType=%s, items=%d", strings.TrimSpace(group.Name), strings.TrimSpace(group.Mode), strings.TrimSpace(group.TaskType), len(group.Items))
 	created, err := config.CreateTaskGroup(group)
 	if err != nil {
 		logger.Error("TaskGroupService", "-", "创建任务模板失败: name=%s, err=%v", strings.TrimSpace(group.Name), err)
@@ -174,7 +175,7 @@ func (s *TaskGroupService) CreateTaskGroup(group models.TaskGroup) (*models.Task
 }
 
 // UpdateTaskGroup 更新任务组
-func (s *TaskGroupService) UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error) {
+func (s *TaskGroupService) UpdateTaskGroup(id uint, req SaveTaskGroupRequest) (*models.TaskGroup, error) {
 	existing, err := config.GetTaskGroup(id)
 	if err != nil {
 		return nil, err
@@ -188,6 +189,7 @@ func (s *TaskGroupService) UpdateTaskGroup(id uint, group models.TaskGroup) (*mo
 		return nil, fmt.Errorf("任务存在活跃运行，当前不可编辑")
 	}
 
+	group := req.toModel()
 	group.ID = existing.ID
 	group.CreatedAt = existing.CreatedAt
 	group.Status = ""

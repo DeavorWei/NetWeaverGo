@@ -641,6 +641,7 @@ import {
 import type {
   CommandGroup,
   DeviceAsset,
+  SaveTaskGroupRequest,
   TaskGroup,
   TaskGroupDetailViewModel,
   TaskGroupListView,
@@ -1877,27 +1878,30 @@ async function editFromDetail() {
   });
 }
 
-async function saveTaskEdit(payload: TaskGroup) {
+async function saveTaskEdit(payload: SaveTaskGroupRequest) {
   if (!editModal.value.task) return;
+  const taskId = editModal.value.task.id;
 
   editModal.value.saving = true;
   try {
     const updated = await TaskGroupAPI.updateTaskGroup(
-      editModal.value.task.id,
+      taskId,
       payload,
     );
-    editModal.value.task = updated || payload;
+    if (updated) {
+      editModal.value.task = updated;
+    }
     editModal.value.show = false;
     triggerToast("任务更新成功", "success");
     await loadTasks();
 
     if (
       detailModal.value.show &&
-      detailModal.value.detail?.task.id === payload.id
+      detailModal.value.detail?.task.id === taskId
     ) {
       detailModal.value.loading = true;
       detailModal.value.detail = await TaskGroupAPI.getTaskGroupDetail(
-        payload.id,
+        taskId,
       );
       detailModal.value.loading = false;
     }
@@ -1907,11 +1911,11 @@ async function saveTaskEdit(payload: TaskGroup) {
 
     if (
       detailModal.value.show &&
-      detailModal.value.detail?.task.id === payload.id
+      detailModal.value.detail?.task.id === taskId
     ) {
       try {
         detailModal.value.detail = await TaskGroupAPI.getTaskGroupDetail(
-          payload.id,
+          taskId,
         );
       } catch (detailErr) {
         logger.error('刷新任务详情失败', 'TaskExecution', detailErr);

@@ -194,6 +194,92 @@ type TaskGroupListView struct {
 	UpdatedAt           string            `json:"updatedAt"`
 }
 
+// SaveTaskGroupRequest 任务模板创建/更新请求（仅业务配置域）。
+// 方案 B：独立业务配置 DTO，绝不承载 ID/状态/时间戳/调度域字段，
+// 避免前端绑定载荷覆盖调度配置与调度运行态。
+type SaveTaskGroupRequest struct {
+	Name                   string                             `json:"name"`
+	Description            string                             `json:"description"`
+	DeviceGroup            string                             `json:"deviceGroup"`
+	CommandGroup           string                             `json:"commandGroup"`
+	MaxWorkers             int                                `json:"maxWorkers"`
+	Timeout                int                                `json:"timeout"`
+	TaskType               string                             `json:"taskType"`
+	TopologyVendor         string                             `json:"topologyVendor"`
+	TopologyFieldOverrides []models.TopologyTaskFieldOverride `json:"topologyFieldOverrides"`
+	AutoBuildTopology      bool                               `json:"autoBuildTopology"`
+	Mode                   string                             `json:"mode"`
+	Items                  []models.TaskItem                  `json:"items"`
+	Tags                   []string                           `json:"tags"`
+	EnableRawLog           bool                               `json:"enableRawLog"`
+	BackupSaveRootPath     string                             `json:"backupSaveRootPath"`
+	BackupDirNamePattern   string                             `json:"backupDirNamePattern"`
+	BackupFileNamePattern  string                             `json:"backupFileNamePattern"`
+	BackupStartupCommand   string                             `json:"backupStartupCommand"`
+	BackupSftpTimeoutSec   int                                `json:"backupSftpTimeoutSec"`
+}
+
+// toModel 将业务配置请求转换为持久化模型，并对引用类型字段做安全深拷贝。
+// 除业务配置字段外，ID/Status/时间戳/调度域字段保持零值。
+func (r SaveTaskGroupRequest) toModel() models.TaskGroup {
+	group := models.TaskGroup{
+		Name:                  r.Name,
+		Description:           r.Description,
+		DeviceGroup:           r.DeviceGroup,
+		CommandGroup:          r.CommandGroup,
+		MaxWorkers:            r.MaxWorkers,
+		Timeout:               r.Timeout,
+		TaskType:              r.TaskType,
+		TopologyVendor:        r.TopologyVendor,
+		AutoBuildTopology:     r.AutoBuildTopology,
+		Mode:                  r.Mode,
+		EnableRawLog:          r.EnableRawLog,
+		BackupSaveRootPath:    r.BackupSaveRootPath,
+		BackupDirNamePattern:  r.BackupDirNamePattern,
+		BackupFileNamePattern: r.BackupFileNamePattern,
+		BackupStartupCommand:  r.BackupStartupCommand,
+		BackupSftpTimeoutSec:  r.BackupSftpTimeoutSec,
+		Status:                "",
+	}
+
+	if r.TopologyFieldOverrides != nil {
+		overrides := make([]models.TopologyTaskFieldOverride, len(r.TopologyFieldOverrides))
+		for i, override := range r.TopologyFieldOverrides {
+			copied := override
+			if override.Enabled != nil {
+				enabled := *override.Enabled
+				copied.Enabled = &enabled
+			}
+			overrides[i] = copied
+		}
+		group.TopologyFieldOverrides = overrides
+	}
+
+	if r.Items != nil {
+		items := make([]models.TaskItem, len(r.Items))
+		for i, item := range r.Items {
+			copied := models.TaskItem{CommandGroupID: item.CommandGroupID}
+			if item.Commands != nil {
+				copied.Commands = make([]string, len(item.Commands))
+				copy(copied.Commands, item.Commands)
+			}
+			if item.DeviceIDs != nil {
+				copied.DeviceIDs = make([]uint, len(item.DeviceIDs))
+				copy(copied.DeviceIDs, item.DeviceIDs)
+			}
+			items[i] = copied
+		}
+		group.Items = items
+	}
+
+	if r.Tags != nil {
+		group.Tags = make([]string, len(r.Tags))
+		copy(group.Tags, r.Tags)
+	}
+
+	return group
+}
+
 // ================== 任务详情视图模型 ==================
 
 // TaskGroupDetailViewModel 任务详情聚合模型

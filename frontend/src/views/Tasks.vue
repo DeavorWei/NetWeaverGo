@@ -480,6 +480,7 @@ import {
 import { toast } from "@/shared/composables/useToast";
 import {
   DeviceAPI,
+  SaveTaskGroupRequest,
   TaskGroupAPI,
   TopologyCommandAPI,
   TopologyCommandConfigAPI,
@@ -621,15 +622,13 @@ async function confirmCreate() {
             },
           ];
 
-    const taskGroup: any = {
-      id: 0,
+    const taskGroup = new SaveTaskGroupRequest({
       name: createModal.value.name.trim(),
       description: createModal.value.description.trim(),
       deviceGroup: "",
       commandGroup: selectedCommandGroup.value?.name || "",
       maxWorkers: 10,
       timeout: 60,
-      mode: "group" as const,
       taskType: selectedTaskType.value,
       topologyVendor:
         selectedTaskType.value === "topology" ? topologyVendor.value : "",
@@ -639,18 +638,16 @@ async function confirmCreate() {
           : [],
       autoBuildTopology:
         selectedTaskType.value === "topology" ? autoBuildTopology.value : false,
+      mode: "group",
       items: taskItems,
-      tags: createModal.value.tags,
+      tags: [...createModal.value.tags],
       enableRawLog: createModal.value.enableRawLog,
       backupSaveRootPath: "",
       backupDirNamePattern: selectedTaskType.value === 'backup' ? "%Y-%M-%D" : "",
       backupFileNamePattern: selectedTaskType.value === 'backup' ? "%H_startup_%h%m%s.cfg" : "",
       backupStartupCommand: selectedTaskType.value === 'backup' ? "display startup" : "",
       backupSftpTimeoutSec: selectedTaskType.value === 'backup' ? backupSftpTimeoutSec.value : 0,
-      status: "",
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
+    });
 
     const createdTask = await TaskGroupAPI.createTaskGroup(taskGroup);
     logger.debug(`任务创建成功，id=${createdTask?.id}`, 'Tasks');

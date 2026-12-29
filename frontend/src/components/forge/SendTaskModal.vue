@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { Link2, X } from "@lucide/vue";
 import { Alert, Badge, Button, Dialog, Input } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
-import { TaskGroupAPI, DeviceAPI } from "../../services/api";
+import { TaskGroupAPI, DeviceAPI, SaveTaskGroupRequest } from "../../services/api";
 import { getLogger } from "@/utils/logger";
 
 const logger = getLogger();
@@ -97,8 +97,7 @@ const executeSend = async () => {
       },
     );
 
-    const taskGroup = {
-      id: 0,
+    const payload = new SaveTaskGroupRequest({
       name: name.value.trim(),
       description: description.value.trim(),
       deviceGroup: "",
@@ -109,24 +108,18 @@ const executeSend = async () => {
       topologyVendor: "",
       topologyFieldOverrides: [],
       autoBuildTopology: false,
-      mode: "binding" as const,
+      mode: "binding",
       items,
-      tags: tags.value,
+      tags: [...tags.value],
       enableRawLog: false,
       backupSaveRootPath: "",
       backupDirNamePattern: "",
       backupFileNamePattern: "",
       backupStartupCommand: "",
       backupSftpTimeoutSec: 0,
-      status: "",
-      createdAt: "",
-      updatedAt: "",
-      scheduleEnabled: false,
-      cronExpression: "",
-      scheduleType: "",
-    };
+    });
 
-    await TaskGroupAPI.createTaskGroup(taskGroup);
+    await TaskGroupAPI.createTaskGroup(payload);
     emit(
       "success",
       `任务「${name.value.trim()}」已发送到任务执行`,

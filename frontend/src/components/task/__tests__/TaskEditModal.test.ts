@@ -2,15 +2,28 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TaskEditModal from '../TaskEditModal.vue'
-import { TopologyCommandAPI, type CommandGroup, type DeviceAsset, type TaskGroup } from '../../../services/api'
+import {
+  SaveTaskGroupRequest,
+  TopologyCommandAPI,
+  type CommandGroup,
+  type DeviceAsset,
+  type TaskGroup,
+} from '../../../services/api'
 
 enableAutoUnmount(afterEach)
 
-vi.mock('../../../services/api', () => ({
-  TopologyCommandAPI: {
-    previewTopologyCommands: vi.fn(),
-  },
-}))
+vi.mock('../../../services/api', async () => {
+  const actual =
+    await vi.importActual<typeof import('../../../services/api')>(
+      '../../../services/api',
+    )
+  return {
+    ...actual,
+    TopologyCommandAPI: {
+      previewTopologyCommands: vi.fn(),
+    },
+  }
+})
 
 const dialogStub = {
   template: `
@@ -238,8 +251,18 @@ describe('TaskEditModal', () => {
 
     const emitted = wrapper.emitted('save')
     expect(emitted).toHaveLength(1)
-    expect((emitted![0]![0] as { topologyFieldOverrides: unknown[] }).topologyFieldOverrides).toEqual([
+    const payload = emitted![0]![0] as SaveTaskGroupRequest
+    expect(payload).toBeInstanceOf(SaveTaskGroupRequest)
+    expect(payload.topologyFieldOverrides).toEqual([
       { fieldKey: 'lldp_neighbor', command: 'display lldp nei v', timeoutSec: 0, enabled: undefined },
     ])
+    const serialized = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>
+    expect(serialized).not.toHaveProperty('id')
+    expect(serialized).not.toHaveProperty('status')
+    expect(serialized).not.toHaveProperty('createdAt')
+    expect(serialized).not.toHaveProperty('updatedAt')
+    expect(serialized).not.toHaveProperty('scheduleEnabled')
+    expect(serialized).not.toHaveProperty('cronExpression')
+    expect(serialized).not.toHaveProperty('scheduleType')
   })
 })

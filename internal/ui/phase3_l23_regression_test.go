@@ -96,7 +96,7 @@ func TestCanEditTaskGroupDetectsActiveRunBeyond200History(t *testing.T) {
 	require.NoError(t, checkErr)
 	assert.False(t, canEdit, "超过 200 条历史记录后仍必须识别出早期活跃运行")
 
-	_, updateErr := tgSvc.UpdateTaskGroup(group.ID, models.TaskGroup{Name: "should-fail"})
+	_, updateErr := tgSvc.UpdateTaskGroup(group.ID, SaveTaskGroupRequest{Name: "should-fail"})
 	require.Error(t, updateErr)
 	assert.Contains(t, updateErr.Error(), "活跃运行")
 
@@ -131,7 +131,7 @@ func TestCanEditTaskGroupDetectsActiveRunBeyond200History(t *testing.T) {
 
 	// 验证 M-2 fail-closed：当 task_runs 查询异常时，绝不放行编辑/删除，且 UI CanEdit 为 false
 	require.NoError(t, db.Migrator().DropTable(&taskexec.TaskRun{}))
-	_, failClosedUpdateErr := tgSvc.UpdateTaskGroup(group.ID, models.TaskGroup{Name: "should-fail-closed"})
+	_, failClosedUpdateErr := tgSvc.UpdateTaskGroup(group.ID, SaveTaskGroupRequest{Name: "should-fail-closed"})
 	require.Error(t, failClosedUpdateErr)
 	assert.Contains(t, failClosedUpdateErr.Error(), "校验任务活跃运行状态失败")
 
