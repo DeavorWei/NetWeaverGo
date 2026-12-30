@@ -167,6 +167,7 @@ func (e *ParseExecutor) parseAndSaveRunDevice(ctx RuntimeContext, deviceIP, vend
 	if vendor == "" {
 		vendor = "huawei"
 		vendorSource = "default_huawei"
+		logger.Warn("TaskExec", runID, "解析设备厂商为空，回退默认厂商 huawei: device=%s", deviceIP)
 	}
 	logger.Verbose("TaskExec", runID, "开始解析运行设备: device=%s, vendor=%s, vendorSource=%s", deviceIP, vendor, vendorSource)
 
@@ -199,7 +200,11 @@ func (e *ParseExecutor) parseAndSaveRunDevice(ctx RuntimeContext, deviceIP, vend
 		}
 	}
 	if len(prescanRaws) > 0 {
-		if id, err := device.Identify(vendor, prescanRaws); err == nil && id != nil {
+		if id, err := device.Identify(vendor, prescanRaws); err != nil {
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("TaskExec", runID, "预扫描识别设备形态失败: device=%s, vendor=%s, err=%v", deviceIP, vendor, err)
+			}
+		} else if id != nil {
 			prescanModel = id.Model
 			prescanVersion = id.Version
 			prescanIdentity = id
@@ -218,6 +223,10 @@ func (e *ParseExecutor) parseAndSaveRunDevice(ctx RuntimeContext, deviceIP, vend
 	var err error
 	if prescanModel != "" || prescanVersion != "" {
 		parserEngine, err = e.parserProvider.GetParserForDevice(vendor, prescanModel, prescanVersion)
+		if err != nil && (logger.IsDebugEnabled() || logger.IsVerboseEnabled()) {
+			logger.Debug("TaskExec", runID, "获取设备定制解析器失败，回退厂商主解析器: device=%s, vendor=%s, model=%s, err=%v",
+				deviceIP, vendor, prescanModel, err)
+		}
 	}
 	if parserEngine == nil || err != nil {
 		parserEngine, err = e.parserProvider.GetParser(vendor)
@@ -257,6 +266,7 @@ func (e *ParseExecutor) parseAndSaveRunDevice(ctx RuntimeContext, deviceIP, vend
 		}
 		parsePath := strings.TrimSpace(output.ParseFilePath)
 		if parsePath == "" {
+			logger.Warn("TaskExec", runID, "原始输出解析文件路径为空，标记 skipped: device=%s, outputID=%d, cmd=%s", deviceIP, output.ID, output.CommandKey)
 			handler.LogDBErrorWithContext("更新 parse_status 为 skipped", e.db.Model(&TaskRawOutput{}).Where("id = ?", output.ID).
 				Updates(map[string]interface{}{"parse_status": "skipped", "parse_error": "parse file path empty"}).Error,
 				map[string]interface{}{"runID": runID, "deviceIP": deviceIP, "outputID": output.ID, "commandKey": output.CommandKey})
@@ -264,6 +274,7 @@ func (e *ParseExecutor) parseAndSaveRunDevice(ctx RuntimeContext, deviceIP, vend
 		}
 		rawText, err := os.ReadFile(parsePath)
 		if err != nil {
+			logger.Warn("TaskExec", runID, "读取待解析文件失败，标记 parse_failed: device=%s, outputID=%d, cmd=%s, path=%s, err=%v", deviceIP, output.ID, output.CommandKey, parsePath, err)
 			handler.LogDBErrorWithContext("更新 parse_status 为 parse_failed", e.db.Model(&TaskRawOutput{}).Where("id = ?", output.ID).
 				Updates(map[string]interface{}{"parse_status": "parse_failed", "parse_error": err.Error()}).Error,
 				map[string]interface{}{"runID": runID, "deviceIP": deviceIP, "outputID": output.ID, "commandKey": output.CommandKey})
@@ -274,6 +285,7 @@ func (e *ParseExecutor) parseAndSaveRunDevice(ctx RuntimeContext, deviceIP, vend
 		}
 		rows, err := parseWithMetrics(runID, parserEngine, output.CommandKey, string(rawText))
 		if err != nil {
+			logger.Warn("TaskExec", runID, "解析命令原始输出失败，标记 parse_failed: device=%s, outputID=%d, cmd=%s, err=%v", deviceIP, output.ID, output.CommandKey, err)
 			handler.LogDBErrorWithContext("更新 parse_status 为 parse_failed", e.db.Model(&TaskRawOutput{}).Where("id = ?", output.ID).
 				Updates(map[string]interface{}{"parse_status": "parse_failed", "parse_error": err.Error()}).Error,
 				map[string]interface{}{"runID": runID, "deviceIP": deviceIP, "outputID": output.ID, "commandKey": output.CommandKey})
@@ -310,6 +322,9 @@ func (e *ParseExecutor) parseAndSaveRunDevice(ctx RuntimeContext, deviceIP, vend
 	NormalizeIdentity(identity)
 
 	logger.Verbose("TaskExec", runID, "解析汇总: device=%s, vendor=%s, hostname=%s, mgmtIP=%s, interfaces=%d, lldps=%d, fdbs=%d, arps=%d, aggs=%d", deviceIP, identity.Vendor, identity.Hostname, identity.MgmtIP, len(interfaces), len(lldps), len(fdbs), len(arps), len(aggs))
+	if len(interfaces) == 0 {
+		logger.Warn("TaskExec", runID, "设备未解析出任何接口信息: device=%s, vendor=%s, outputs=%d", deviceIP, identity.Vendor, len(outputs))
+	}
 	if len(lldps) == 0 {
 		logger.Warn("TaskExec", runID, "设备未解析出任何 LLDP 邻居: device=%s, vendor=%s, outputs=%d", deviceIP, identity.Vendor, len(outputs))
 	}
@@ -320,11 +335,11 @@ func (e *ParseExecutor) parseAndSaveRunDevice(ctx RuntimeContext, deviceIP, vend
 
 	persister := NewTopologyFactsPersister(e.db)
 	if err := persister.SaveDeviceIdentity(runID, deviceIP, identity); err != nil {
-		logger.Warn("TaskExec", runID, "保存设备身份失败: device=%s, err=%v", deviceIP, err)
+		logger.Error("TaskExec", runID, "保存设备身份失败: device=%s, err=%v", deviceIP, err)
 		return err
 	}
 	if err := persister.SaveParsedFacts(runID, deviceIP, interfaces, lldps, fdbs, arps, aggs); err != nil {
-		logger.Warn("TaskExec", runID, "持久化解析结果失败: device=%s, err=%v", deviceIP, err)
+		logger.Error("TaskExec", runID, "持久化解析结果失败: device=%s, err=%v", deviceIP, err)
 		return err
 	}
 	logger.Verbose("TaskExec", runID, "解析结果已持久化: device=%s, interfaces=%d, lldps=%d, fdbs=%d, arps=%d, aggs=%d", deviceIP, len(interfaces), len(lldps), len(fdbs), len(arps), len(aggs))

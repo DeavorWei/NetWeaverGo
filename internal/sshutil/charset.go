@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/transform"
@@ -129,6 +130,7 @@ func charsetTransformer(charset string) transform.Transformer {
 		return simplifiedchinese.HZGB2312.NewDecoder()
 	default:
 		// 未知字符集按 GBK 兜底，保证中文设备可读
+		logger.Debug("SSH", "-", "未知字符集 %q，回退使用 GBK 解码", charset)
 		return simplifiedchinese.GBK.NewDecoder()
 	}
 }
@@ -265,6 +267,7 @@ func (a *autoDetectCharsetReader) Read(p []byte) (int, error) {
 	}
 
 	// 判定为 GBK 等需转码字符集：拼接已读样本 + 保留的错误 + 后续流
+	logger.Debug("SSH", "-", "自动字符集探测锁定非 UTF-8 编码: charset=%s sampleBytes=%d", charset, len(chunk))
 	sampleCopy := append([]byte(nil), chunk...)
 	var merged io.Reader
 	switch err {

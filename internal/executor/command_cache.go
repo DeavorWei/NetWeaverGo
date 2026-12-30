@@ -3,6 +3,8 @@ package executor
 import (
 	"strings"
 	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // IsReadOnlyCommand 判断命令是否为可安全缓存的只读查询命令。
@@ -131,6 +133,7 @@ func (c *CommandCache) Put(cmd string, result *CommandResult) {
 	entrySize := result.RawSize + result.NormalizedSize
 	if entrySize > c.maxEntrySize {
 		// 单条回显超限，禁止入缓存保全内存
+		logger.Debug("CommandCache", "-", "跳过超限缓存条目: key=%q size=%d limit=%d", sanitizeCmdForLog("", cmd), entrySize, c.maxEntrySize)
 		return
 	}
 
@@ -233,6 +236,9 @@ func (c *CommandCache) removeTail() {
 		return
 	}
 	lru := c.tail
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("CommandCache", "-", "LRU淘汰缓存条目: key=%q size=%d totalBefore=%d entries=%d", sanitizeCmdForLog("", lru.key), lru.size, c.currentTotalSize, len(c.items))
+	}
 	delete(c.items, lru.key)
 	c.currentTotalSize -= lru.size
 	c.removeNode(lru)

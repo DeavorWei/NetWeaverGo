@@ -255,6 +255,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { createModuleLogger } from '@/utils/logger'
+
+const log = createModuleLogger('RiskCommandPanel')
 import { Loader2, Plus, RefreshCw, RotateCcw, ShieldAlert } from '@lucide/vue'
 import {
   DeleteRiskCommand,
@@ -367,8 +370,8 @@ const fetchPolicySettings = async (): Promise<void> => {
         policySettings.value.rawBufferLimitMB = raw.rawBufferLimitMB
       }
     }
-  } catch {
-    // 静默兜底使用默认值
+  } catch (err) {
+    log.warn('加载风险命令策略配置失败，回退默认值', err)
   }
 }
 
@@ -382,8 +385,10 @@ const savePolicySettings = async (): Promise<void> => {
     raw.commandCacheEnabled = policySettings.value.commandCacheEnabled
     raw.rawBufferLimitMB = Math.min(64, Math.max(1, Number(policySettings.value.rawBufferLimitMB) || 8))
     await SaveSettings(raw)
+    log.info(`保存安全门禁策略: mode=${raw.riskCommandMode}, confirm=${raw.confirmPolicy}, parser=${raw.parserEngineMode}`)
     toast.success('安全门禁与灰度策略配置已保存并即时生效')
   } catch (err: unknown) {
+    log.error('保存策略配置失败', err)
     toast.error(`保存策略配置失败: ${getErrMessage(err)}`)
   } finally {
     savingPolicy.value = false
@@ -398,6 +403,7 @@ const fetchRules = async (): Promise<void> => {
       rules.value = res
     }
   } catch (err: unknown) {
+    log.error('获取风险命令规则列表失败', err)
     toast.error(`获取风险命令规则列表失败: ${getErrMessage(err)}`)
   } finally {
     loading.value = false
@@ -430,10 +436,12 @@ const submitRule = async (): Promise<void> => {
   savingRule.value = true
   try {
     await SaveRiskCommand(new RiskCommand(rule))
+    log.info(`保存风险命令规则: vendor=${rule.vendor}, action=${rule.action}, enabled=${rule.enabled}`)
     toast.success('风险命令规则已保存并热重载')
     dialogVisible.value = false
     await fetchRules()
   } catch (err: unknown) {
+    log.error('保存风险命令规则失败', err)
     toast.error(`保存风险命令规则失败: ${getErrMessage(err)}`)
   } finally {
     savingRule.value = false
@@ -445,9 +453,11 @@ const toggleEnabled = async (row: RiskCommand, value: boolean): Promise<void> =>
   row.enabled = value
   try {
     await SaveRiskCommand(new RiskCommand({ ...row, enabled: value }))
+    log.info(`切换风险命令规则状态: id=${row.id}, enabled=${value}`)
     toast.success(value ? '规则已启用' : '规则已停用')
   } catch (err: unknown) {
     row.enabled = prev
+    log.error(`切换风险命令规则状态失败: id=${row.id}`, err)
     toast.error(`切换规则状态失败: ${getErrMessage(err)}`)
   }
 }
@@ -463,9 +473,11 @@ const confirmRemoveRule = async (): Promise<void> => {
   if (!row) return
   try {
     await DeleteRiskCommand(row.id)
+    log.info(`删除风险命令规则: id=${row.id}`)
     toast.success('规则已删除')
     await fetchRules()
   } catch (err: unknown) {
+    log.error(`删除风险命令规则失败: id=${row.id}`, err)
     toast.error(`删除规则失败: ${getErrMessage(err)}`)
   } finally {
     pendingDeleteRule.value = null
@@ -476,10 +488,12 @@ const resetBuiltinRules = async (): Promise<void> => {
   resetting.value = true
   try {
     await ResetRiskCommandRules()
+    log.info('内置风险命令规则已重置')
     toast.success('内置风险命令规则已重置')
     confirmResetOpen.value = false
     await fetchRules()
   } catch (err: unknown) {
+    log.error('重置内置风险命令规则失败', err)
     toast.error(`重置内置规则失败: ${getErrMessage(err)}`)
   } finally {
     resetting.value = false

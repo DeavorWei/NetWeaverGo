@@ -7,6 +7,7 @@ import (
 
 	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/executor"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/report"
 	"github.com/NetWeaverGo/core/internal/repository"
@@ -51,6 +52,8 @@ func resolveDeviceConnectionRouting(
 		if settings != nil && settings.ConnectTimeout != "" {
 			if d, parseErr := time.ParseDuration(settings.ConnectTimeout); parseErr == nil {
 				timeout = d
+			} else {
+				logger.Warn("TaskExec", device.IP, "跳板机 ConnectTimeout 配置格式无效，将使用默认超时: value=%q, err=%v", settings.ConnectTimeout, parseErr)
 			}
 		}
 		hostKeyPolicy, knownHostsPath := config.ResolveSSHHostKeyPolicy()
@@ -75,6 +78,9 @@ func resolveDeviceConnectionRouting(
 		}
 		if proxyAddr == "" && strings.HasPrefix(device.Description, "proxy=") {
 			proxyAddr = strings.TrimSpace(strings.TrimPrefix(device.Description, "proxy="))
+		}
+		if proxyAddr == "" {
+			logger.Warn("TaskExec", device.IP, "设备配置为 proxy 模式，但未解析到有效代理地址")
 		}
 		return nil, proxyAddr, nil
 
@@ -127,6 +133,10 @@ func buildDeviceExecutorOptions(
 	if errorMode != "" {
 		opts.DecisionHandler = BuildDefaultDecisionHandler(runID, errorMode)
 		opts.SuspendHandler = BuildDefaultSuspendHandler(runID, errorMode)
+	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("TaskExec", runID, "已解析设备连接配置: device=%s, mode=%s, vendor=%s, protocol=%s, hasJumpHost=%t, hasProxy=%t, hasProfile=%t",
+			device.IP, device.ConnectMode, vendor, device.Protocol, jumpHost != nil, proxyAddr != "", profile != nil)
 	}
 	return opts, nil
 }

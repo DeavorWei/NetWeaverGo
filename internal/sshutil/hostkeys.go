@@ -51,15 +51,33 @@ func buildHostKeyCallback(cfg Config) (ssh.HostKeyCallback, error) {
 	}
 }
 
+func extractHostIP(addr string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.Trim(strings.TrimSpace(addr), "[]")
+}
+
 // createKeyboardInteractiveHandler 创建键盘交互认证处理器
 // 用于处理 SSH 键盘交互式认证，当问题包含 "password" 时返回密码
 func createKeyboardInteractiveHandler(password string) ssh.KeyboardInteractiveChallenge {
+	return createKeyboardInteractiveHandlerForHost("-", password)
+}
+
+func createKeyboardInteractiveHandlerForHost(ip string, password string) ssh.KeyboardInteractiveChallenge {
 	return func(user, instruction string, questions []string, echos []bool) (answers []string, err error) {
 		answers = make([]string, len(questions))
+		matched := false
 		for i, q := range questions {
 			if strings.Contains(strings.ToLower(q), "password") {
 				answers[i] = password
+				matched = true
 			}
+		}
+		logger.Debug("SSH", ip, "keyboard-interactive 质询: questions=%q", questions)
+		if len(questions) > 0 && !matched {
+			logger.Warn("SSH", ip, "keyboard-interactive 质询未匹配 password 字段: questions=%q", questions)
 		}
 		return answers, nil
 	}
@@ -68,9 +86,13 @@ func createKeyboardInteractiveHandler(password string) ssh.KeyboardInteractiveCh
 // buildAuthMethods 构造 SSH 认证方法列表
 // 返回 Password 和 KeyboardInteractive 两种认证方法，支持大多数网络设备的 SSH 认证场景
 func buildAuthMethods(password string) []ssh.AuthMethod {
+	return buildAuthMethodsForHost("-", password)
+}
+
+func buildAuthMethodsForHost(ip string, password string) []ssh.AuthMethod {
 	return []ssh.AuthMethod{
 		ssh.Password(password),
-		ssh.KeyboardInteractive(createKeyboardInteractiveHandler(password)),
+		ssh.KeyboardInteractive(createKeyboardInteractiveHandlerForHost(ip, password)),
 	}
 }
 
@@ -92,7 +114,12 @@ func strictKnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 		if err != nil {
 			return err
 		}
-		return cb(hostname, remote, key)
+		if err := cb(hostname, remote, key); err != nil {
+			logger.Error("SSH", extractHostIP(hostname), "主机密钥校验被拒绝: policy=%s keyType=%s fingerprint=%s err=%v",
+				hostKeyPolicyStrict, key.Type(), ssh.FingerprintSHA256(key), err)
+			return err
+		}
+		return nil
 	}, nil
 }
 
@@ -122,6 +149,8 @@ func acceptNewKnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 
 		var keyErr *knownhosts.KeyError
 		if !errors.As(err, &keyErr) {
+			logger.Error("SSH", extractHostIP(hostname), "主机密钥校验失败: policy=%s keyType=%s fingerprint=%s err=%v",
+				hostKeyPolicyAcceptNew, key.Type(), ssh.FingerprintSHA256(key), err)
 			return err
 		}
 
@@ -132,6 +161,8 @@ func acceptNewKnownHostsCallback(path string) (ssh.HostKeyCallback, error) {
 			}
 			return nil
 		}
+		logger.Error("SSH", extractHostIP(hostname), "主机密钥不匹配被拒绝: policy=%s keyType=%s fingerprint=%s err=%v",
+			hostKeyPolicyAcceptNew, key.Type(), ssh.FingerprintSHA256(key), err)
 		return fmt.Errorf("主机密钥不匹配: %w", err)
 	}, nil
 }
@@ -215,12 +246,14 @@ func appendKnownHost(path string, hostname string, remote net.Addr, key ssh.Publ
 		return fmt.Errorf("新增 known_hosts 失败: %w", err)
 	}
 
-	logger.Info("SSH", hostname, "检测到新主机密钥，已写入 known_hosts")
+	logger.Info("SSH", extractHostIP(hostname), "检测到新主机密钥，已写入 known_hosts: keyType=%s fingerprint=%s",
+		key.Type(), ssh.FingerprintSHA256(key))
 	return nil
 }
 
 // RemoveKnownHost 删除 known_hosts 中与指定主机完全匹配的记录。
 func RemoveKnownHost(path string, hostname string) (bool, error) {
+	hostIP := extractHostIP(hostname)
 	normalizedHost := knownhosts.Normalize(strings.TrimSpace(hostname))
 	if normalizedHost == "" {
 		return false, fmt.Errorf("主机地址为空")
@@ -230,11 +263,13 @@ func RemoveKnownHost(path string, hostname string) (bool, error) {
 	defer knownHostsMu.Unlock()
 
 	if err := ensureKnownHostsFileLocked(path); err != nil {
+		logger.Error("SSH", hostIP, "RemoveKnownHost 初始化文件失败: err=%v", err)
 		return false, err
 	}
 
 	file, err := os.Open(path)
 	if err != nil {
+		logger.Error("SSH", hostIP, "RemoveKnownHost 打开文件失败: err=%v", err)
 		return false, err
 	}
 
@@ -320,8 +355,10 @@ func RemoveKnownHost(path string, hostname string) (bool, error) {
 	}
 
 	if err := os.Rename(tmpPath, path); err != nil {
+		logger.Error("SSH", hostIP, "RemoveKnownHost 原子替换文件失败: err=%v", err)
 		return false, err
 	}
 	cleanupTmp = false
+	logger.Info("SSH", hostIP, "已从 known_hosts 移除主机记录: host=%s", normalizedHost)
 	return true, nil
 }

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 //go:embed connect_commands.json
@@ -61,7 +63,9 @@ var (
 func GetDefaultJumpConnector() *JumpConnector {
 	defaultJumpConnectorOnce.Do(func() {
 		defaultJumpConnector = NewJumpConnector()
-		_ = defaultJumpConnector.LoadEmbeddedTemplates()
+		if err := defaultJumpConnector.LoadEmbeddedTemplates(); err != nil {
+			logger.Error("JumpHost", "-", "加载内置跳板命令模板失败: %v", err)
+		}
 	})
 	return defaultJumpConnector
 }
@@ -85,6 +89,7 @@ func (jc *JumpConnector) LoadEmbeddedTemplates() error {
 	for _, tpl := range list {
 		jc.templates[tpl.ID] = tpl
 	}
+	logger.Debug("JumpHost", "-", "已加载内置跳板命令模板: count=%d", len(list))
 	return nil
 }
 
@@ -124,6 +129,7 @@ func (jc *JumpConnector) BuildJumpCommand(cfg JumpHostConfig) (string, error) {
 
 	tpl, err := jc.FindTemplate(tplID)
 	if err != nil {
+		logger.Warn("JumpHost", cfg.TargetIP, "未找到跳板命令模板: templateId=%s protocol=%s", tplID, cfg.TargetProtocol)
 		return "", err
 	}
 

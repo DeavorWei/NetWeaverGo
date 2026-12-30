@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/config"
@@ -91,8 +92,6 @@ func (s *SFTPServer) Start(config *models.FileServerConfig) error {
 	s.sshListener = listener
 	s.running = true
 
-	logger.Info("FileServer:SFTP", "-", "SFTP 服务器已启动，监听端口 %d", config.Port)
-
 	// 使用 safeGo 启动连接接受循环
 	safeGo(ProtocolSFTP, "SFTP-acceptConnections", func() {
 		s.acceptConnections(listener)
@@ -102,7 +101,7 @@ func (s *SFTPServer) Start(config *models.FileServerConfig) error {
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolSFTP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("SFTP 服务器已启动，监听端口 %d", config.Port),
+		Message:  fmt.Sprintf("SFTP 服务器已启动，监听 %s", addr),
 	})
 
 	return nil
@@ -142,8 +141,6 @@ func (s *SFTPServer) Stop() error {
 		logger.Warn("FileServer:SFTP", "-", "等待 SFTP 连接退出超时 (%v)，强制返回", defaultServerStopWaitTimeout)
 	}
 
-	logger.Info("FileServer:SFTP", "-", "SFTP 服务器已停止")
-
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
 		Protocol: ProtocolSFTP,
@@ -158,7 +155,6 @@ func (s *SFTPServer) Stop() error {
 func (s *SFTPServer) IsRunning() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	logger.Verbose("FileServer:SFTP", "-", "IsRunning: %v", s.running)
 	return s.running
 }
 
@@ -174,8 +170,6 @@ func (s *SFTPServer) DisconnectAll() error {
 		s.connections.Delete(key)
 		return true
 	})
-
-	logger.Info("FileServer:SFTP", "-", "所有 SFTP 连接已断开")
 
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
@@ -194,7 +188,7 @@ func (s *SFTPServer) GetProtocol() Protocol {
 
 // acceptConnections 接受客户端连接
 func (s *SFTPServer) acceptConnections(listener net.Listener) {
-	logger.Info("FileServer:SFTP", "-", "连接接受循环已启动")
+	logger.Debug("FileServer:SFTP", "-", "连接接受循环已启动")
 
 	for {
 		s.mu.RLock()
@@ -202,7 +196,7 @@ func (s *SFTPServer) acceptConnections(listener net.Listener) {
 		s.mu.RUnlock()
 
 		if !running {
-			logger.Info("FileServer:SFTP", "-", "服务器已停止，退出连接接受循环")
+			logger.Debug("FileServer:SFTP", "-", "服务器已停止，退出连接接受循环")
 			return
 		}
 
@@ -212,10 +206,9 @@ func (s *SFTPServer) acceptConnections(listener net.Listener) {
 			running := s.running
 			s.mu.RUnlock()
 			if !running {
-				logger.Info("FileServer:SFTP", "-", "服务器已停止，退出连接接受循环")
+				logger.Debug("FileServer:SFTP", "-", "服务器已停止，退出连接接受循环")
 				return
 			}
-			logger.Error("FileServer:SFTP", "-", "接受连接失败: %v", err)
 			s.manager.emitLog(LogEvent{
 				Level:    LogLevelError,
 				Protocol: ProtocolSFTP,
@@ -229,7 +222,7 @@ func (s *SFTPServer) acceptConnections(listener net.Listener) {
 		if !s.running {
 			s.mu.RUnlock()
 			_ = conn.Close()
-			logger.Info("FileServer:SFTP", "-", "服务器已停止，拒绝新连接")
+			logger.Debug("FileServer:SFTP", "-", "服务器已停止，拒绝新连接")
 			return
 		}
 		// L-12 修复：在释放 s.mu 前同步完成 connWg.Add 与连接登记，消除 Stop() 漏关新连接的竞态窗口
@@ -266,7 +259,6 @@ func (s *SFTPServer) handleConnection(conn net.Conn) {
 
 	sshConn, chans, reqs, err := ssh.NewServerConn(conn, sshCfg)
 	if err != nil {
-		logger.Error("FileServer:SFTP", clientIP, "SSH 握手失败: %v", err)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelError,
 			Protocol: ProtocolSFTP,
@@ -278,14 +270,13 @@ func (s *SFTPServer) handleConnection(conn net.Conn) {
 	}
 	defer sshConn.Close()
 
-	logger.Info("FileServer:SFTP", clientIP, "用户 %s 已连接", sshConn.User())
-
+	username := sshConn.User()
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
 		Protocol: ProtocolSFTP,
 		ClientIP: clientIP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("用户 %s 已连接", sshConn.User()),
+		Message:  fmt.Sprintf("用户 %s 已连接", username),
 	})
 
 	go ssh.DiscardRequests(reqs)
@@ -304,7 +295,6 @@ func (s *SFTPServer) handleConnection(conn net.Conn) {
 
 		channel, requests, err := newChannel.Accept()
 		if err != nil {
-			logger.Error("FileServer:SFTP", clientIP, "无法接受通道: %v", err)
 			s.manager.emitLog(LogEvent{
 				Level:    LogLevelError,
 				Protocol: ProtocolSFTP,
@@ -316,17 +306,19 @@ func (s *SFTPServer) handleConnection(conn net.Conn) {
 		}
 
 		logger.Verbose("FileServer:SFTP", clientIP, "会话通道已建立")
-		go s.handleSession(channel, requests, clientIP)
+		safeGo(ProtocolSFTP, fmt.Sprintf("SFTP-handleSession-%s", clientIP), func() {
+			s.handleSession(channel, requests, clientIP, username)
+		})
 	}
 
 	logger.Verbose("FileServer:SFTP", clientIP, "SSH 连接处理完成")
 }
 
 // handleSession 处理 SFTP 会话
-func (s *SFTPServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Request, clientIP string) {
+func (s *SFTPServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Request, clientIP, username string) {
 	defer channel.Close()
 
-	logger.Verbose("FileServer:SFTP", clientIP, "开始处理 SFTP 会话")
+	logger.Verbose("FileServer:SFTP", clientIP, "开始处理 SFTP 会话 (user=%s)", username)
 
 	for req := range requests {
 		logger.Verbose("FileServer:SFTP", clientIP, "收到会话请求: type=%s, wantReply=%v", req.Type, req.WantReply)
@@ -354,11 +346,12 @@ func (s *SFTPServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Req
 				s.mu.RUnlock()
 				homeDir := cfg.HomeDir
 
-				logger.Debug("FileServer:SFTP", clientIP, "启动 SFTP 服务器，根目录: %s", homeDir)
+				logger.Debug("FileServer:SFTP", clientIP, "启动 SFTP 服务器: user=%s homeDir=%s", username, homeDir)
 
 				handler := &sftpHandler{
 					homeDir:  homeDir,
 					clientIP: clientIP,
+					username: username,
 					manager:  s.manager,
 					config:   cfg,
 				}
@@ -371,27 +364,27 @@ func (s *SFTPServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Req
 				}
 
 				server := sftp.NewRequestServer(channel, handlers)
+				sessionStart := time.Now()
 
-				logger.Info("FileServer:SFTP", clientIP, "SFTP 会话已开始")
+				logger.Debug("FileServer:SFTP", clientIP, "SFTP 会话已开始 (user=%s)", username)
 
 				if err := server.Serve(); err != nil && err != io.EOF {
-					logger.Error("FileServer:SFTP", clientIP, "SFTP 会话错误: %v", err)
 					s.manager.emitLog(LogEvent{
 						Level:    LogLevelError,
 						Protocol: ProtocolSFTP,
 						ClientIP: clientIP,
 						Action:   ActionError,
-						Message:  fmt.Sprintf("SFTP 会话错误: %v", err),
+						Message:  fmt.Sprintf("SFTP 会话错误 (user=%s): %v", username, err),
 					})
 				}
 
-				logger.Info("FileServer:SFTP", clientIP, "SFTP 会话已结束")
+				elapsed := time.Since(sessionStart).Round(time.Millisecond)
 				s.manager.emitLog(LogEvent{
 					Level:    LogLevelInfo,
 					Protocol: ProtocolSFTP,
 					ClientIP: clientIP,
 					Action:   ActionDisconnect,
-					Message:  "SFTP 会话已结束",
+					Message:  fmt.Sprintf("SFTP 会话已结束 (user=%s, elapsed=%v)", username, elapsed),
 				})
 				return
 			}
@@ -424,7 +417,6 @@ func (s *SFTPServer) passwordCallback(conn ssh.ConnMetadata, password []byte) (*
 	userMatch := subtle.ConstantTimeCompare([]byte(user), []byte(config.Username)) == 1
 	passMatch := subtle.ConstantTimeCompare(password, []byte(config.Password)) == 1
 	if !userMatch || !passMatch {
-		logger.Warn("FileServer:SFTP", clientIP, "认证失败: 用户名或密码错误 (user: %s)", user)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolSFTP,
@@ -435,7 +427,6 @@ func (s *SFTPServer) passwordCallback(conn ssh.ConnMetadata, password []byte) (*
 		return nil, fmt.Errorf("认证失败")
 	}
 
-	logger.Info("FileServer:SFTP", clientIP, "用户 %s 认证成功", user)
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolSFTP,
@@ -538,6 +529,7 @@ func (s *SFTPServer) validateConfig(config *models.FileServerConfig) error {
 type sftpHandler struct {
 	homeDir  string
 	clientIP string
+	username string
 	manager  *ServerManager
 	config   *models.FileServerConfig // 权限配置
 }
@@ -548,7 +540,6 @@ func (h *sftpHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 
 	// 检查下载权限
 	if !h.config.AllowGet {
-		logger.Warn("FileServer:SFTP", h.clientIP, "拒绝读取文件 %s: 不允许下载", r.Filepath)
 		h.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolSFTP,
@@ -572,17 +563,8 @@ func (h *sftpHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 		return nil, sftp.ErrSSHFxNoSuchFile
 	}
 
-	logger.Debug("FileServer:SFTP", h.clientIP, "读取文件: %s", r.Filepath)
-	h.manager.emitLog(LogEvent{
-		Level:    LogLevelInfo,
-		Protocol: ProtocolSFTP,
-		ClientIP: h.clientIP,
-		Action:   ActionDownload,
-		Message:  fmt.Sprintf("读取文件 %s", r.Filepath),
-		File:     r.Filepath,
-	})
-
-	return file, nil
+	logger.Debug("FileServer:SFTP", h.clientIP, "开始读取文件: user=%s file=%s", h.username, r.Filepath)
+	return newCountingSFTPReader(file, h.manager, h.clientIP, h.username, r.Filepath), nil
 }
 
 // Filewrite 打开文件用于写入
@@ -591,7 +573,6 @@ func (h *sftpHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 
 	// 检查上传权限
 	if !h.config.AllowPut {
-		logger.Warn("FileServer:SFTP", h.clientIP, "拒绝写入文件 %s: 不允许上传", r.Filepath)
 		h.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolSFTP,
@@ -611,7 +592,14 @@ func (h *sftpHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 
 	dir := filepath.Dir(safePath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		logger.Error("FileServer:SFTP", h.clientIP, "Filewrite 创建目录失败: %s, err: %v", dir, err)
+		h.manager.emitLog(LogEvent{
+			Level:    LogLevelError,
+			Protocol: ProtocolSFTP,
+			ClientIP: h.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("创建目录失败 %s: %v", dir, err),
+			File:     r.Filepath,
+		})
 		return nil, sftp.ErrSSHFxFailure
 	}
 
@@ -619,7 +607,6 @@ func (h *sftpHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 	osFlags := os.O_WRONLY
 	if pflags.Read {
 		if !h.config.AllowGet {
-			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝读写打开文件 %s: 不允许下载", r.Filepath)
 			h.manager.emitLog(LogEvent{
 				Level:    LogLevelWarn,
 				Protocol: ProtocolSFTP,
@@ -647,27 +634,26 @@ func (h *sftpHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 
 	file, err := os.OpenFile(safePath, osFlags, 0644)
 	if err != nil {
-		logger.Error("FileServer:SFTP", h.clientIP, "Filewrite 打开文件失败: %s, err: %v", r.Filepath, err)
+		h.manager.emitLog(LogEvent{
+			Level:    LogLevelError,
+			Protocol: ProtocolSFTP,
+			ClientIP: h.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("打开文件失败 %s: %v", r.Filepath, err),
+			File:     r.Filepath,
+		})
 		if os.IsNotExist(err) {
 			return nil, sftp.ErrSSHFxNoSuchFile
 		}
 		return nil, sftp.ErrSSHFxFailure
 	}
 
-	logger.Debug("FileServer:SFTP", h.clientIP, "写入文件: %s", r.Filepath)
-	h.manager.emitLog(LogEvent{
-		Level:    LogLevelInfo,
-		Protocol: ProtocolSFTP,
-		ClientIP: h.clientIP,
-		Action:   ActionUpload,
-		Message:  fmt.Sprintf("写入文件 %s", r.Filepath),
-		File:     r.Filepath,
-	})
+	logger.Debug("FileServer:SFTP", h.clientIP, "开始写入文件: user=%s file=%s", h.username, r.Filepath)
 
 	if pflags.Append {
-		return &sftpAppendFile{File: file}, nil
+		return newCountingSFTPWriter(&sftpAppendFile{File: file}, h.manager, h.clientIP, h.username, r.Filepath), nil
 	}
-	return file, nil
+	return newCountingSFTPWriter(file, h.manager, h.clientIP, h.username, r.Filepath), nil
 }
 
 // Filecmd 处理文件命令
@@ -687,7 +673,6 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 	case "Rename":
 		// 检查重命名权限
 		if !h.config.AllowRename {
-			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝重命名 %s: 权限不足", r.Filepath)
 			h.manager.emitLog(LogEvent{
 				Level:    LogLevelWarn,
 				Protocol: ProtocolSFTP,
@@ -704,10 +689,16 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 			return sftp.ErrSSHFxPermissionDenied
 		}
 		if err := os.Rename(safePath, safeTarget); err != nil {
-			logger.Error("FileServer:SFTP", h.clientIP, "Rename 失败: %s -> %s, err: %v", r.Filepath, r.Target, err)
+			h.manager.emitLog(LogEvent{
+				Level:    LogLevelError,
+				Protocol: ProtocolSFTP,
+				ClientIP: h.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("重命名失败 %s -> %s: %v", r.Filepath, r.Target, err),
+				File:     r.Filepath,
+			})
 			return sftp.ErrSSHFxFailure
 		}
-		logger.Info("FileServer:SFTP", h.clientIP, "重命名: %s -> %s", r.Filepath, r.Target)
 		h.manager.emitLog(LogEvent{
 			Level:    LogLevelSuccess,
 			Protocol: ProtocolSFTP,
@@ -719,7 +710,6 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 	case "Rmdir":
 		// 检查删除权限
 		if !h.config.AllowDel {
-			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝删除目录 %s: 权限不足", r.Filepath)
 			h.manager.emitLog(LogEvent{
 				Level:    LogLevelWarn,
 				Protocol: ProtocolSFTP,
@@ -735,10 +725,16 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 			return sftp.ErrSSHFxPermissionDenied
 		}
 		if err := os.Remove(safePath); err != nil {
-			logger.Error("FileServer:SFTP", h.clientIP, "Rmdir 失败: %s, err: %v", r.Filepath, err)
+			h.manager.emitLog(LogEvent{
+				Level:    LogLevelError,
+				Protocol: ProtocolSFTP,
+				ClientIP: h.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("删除目录失败 %s: %v", r.Filepath, err),
+				File:     r.Filepath,
+			})
 			return sftp.ErrSSHFxFailure
 		}
-		logger.Info("FileServer:SFTP", h.clientIP, "删除目录: %s", r.Filepath)
 		h.manager.emitLog(LogEvent{
 			Level:    LogLevelSuccess,
 			Protocol: ProtocolSFTP,
@@ -750,7 +746,6 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 	case "Remove":
 		// 检查删除权限
 		if !h.config.AllowDel {
-			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝删除文件 %s: 权限不足", r.Filepath)
 			h.manager.emitLog(LogEvent{
 				Level:    LogLevelWarn,
 				Protocol: ProtocolSFTP,
@@ -766,10 +761,16 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 			return sftp.ErrSSHFxPermissionDenied
 		}
 		if err := os.Remove(safePath); err != nil {
-			logger.Error("FileServer:SFTP", h.clientIP, "Remove 失败: %s, err: %v", r.Filepath, err)
+			h.manager.emitLog(LogEvent{
+				Level:    LogLevelError,
+				Protocol: ProtocolSFTP,
+				ClientIP: h.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("删除文件失败 %s: %v", r.Filepath, err),
+				File:     r.Filepath,
+			})
 			return sftp.ErrSSHFxFailure
 		}
-		logger.Info("FileServer:SFTP", h.clientIP, "删除文件: %s", r.Filepath)
 		h.manager.emitLog(LogEvent{
 			Level:    LogLevelSuccess,
 			Protocol: ProtocolSFTP,
@@ -781,7 +782,6 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 	case "Mkdir":
 		// 检查上传权限（创建目录属于写操作）
 		if !h.config.AllowPut {
-			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝创建目录 %s: 权限不足", r.Filepath)
 			h.manager.emitLog(LogEvent{
 				Level:    LogLevelWarn,
 				Protocol: ProtocolSFTP,
@@ -793,10 +793,16 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 			return sftp.ErrSSHFxPermissionDenied
 		}
 		if err := os.MkdirAll(safePath, 0755); err != nil {
-			logger.Error("FileServer:SFTP", h.clientIP, "Mkdir 失败: %s, err: %v", r.Filepath, err)
+			h.manager.emitLog(LogEvent{
+				Level:    LogLevelError,
+				Protocol: ProtocolSFTP,
+				ClientIP: h.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("创建目录失败 %s: %v", r.Filepath, err),
+				File:     r.Filepath,
+			})
 			return sftp.ErrSSHFxFailure
 		}
-		logger.Info("FileServer:SFTP", h.clientIP, "创建目录: %s", r.Filepath)
 		h.manager.emitLog(LogEvent{
 			Level:    LogLevelSuccess,
 			Protocol: ProtocolSFTP,
@@ -807,7 +813,6 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 		})
 	case "Symlink":
 		if !h.config.AllowPut {
-			logger.Warn("FileServer:SFTP", h.clientIP, "拒绝创建符号链接 %s: 权限不足", r.Filepath)
 			h.manager.emitLog(LogEvent{
 				Level:    LogLevelWarn,
 				Protocol: ProtocolSFTP,
@@ -824,7 +829,14 @@ func (h *sftpHandler) Filecmd(r *sftp.Request) error {
 			return sftp.ErrSSHFxPermissionDenied
 		}
 		if err := os.Symlink(safeTarget, safePath); err != nil {
-			logger.Error("FileServer:SFTP", h.clientIP, "Symlink 失败: %s -> %s, err: %v", safeTarget, safePath, err)
+			h.manager.emitLog(LogEvent{
+				Level:    LogLevelError,
+				Protocol: ProtocolSFTP,
+				ClientIP: h.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("创建符号链接失败 %s -> %s: %v", r.Filepath, r.Target, err),
+				File:     r.Filepath,
+			})
 			return sftp.ErrSSHFxFailure
 		}
 		logger.Info("FileServer:SFTP", h.clientIP, "创建符号链接: %s -> %s", r.Filepath, r.Target)
@@ -839,7 +851,6 @@ func (h *sftpHandler) PosixRename(r *sftp.Request) error {
 
 	// 检查重命名权限
 	if !h.config.AllowRename {
-		logger.Warn("FileServer:SFTP", h.clientIP, "拒绝重命名 %s: 权限不足", r.Filepath)
 		h.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolSFTP,
@@ -863,11 +874,17 @@ func (h *sftpHandler) PosixRename(r *sftp.Request) error {
 	}
 
 	if err := os.Rename(safePath, safeTarget); err != nil {
-		logger.Error("FileServer:SFTP", h.clientIP, "PosixRename 失败: %s -> %s, err: %v", r.Filepath, r.Target, err)
+		h.manager.emitLog(LogEvent{
+			Level:    LogLevelError,
+			Protocol: ProtocolSFTP,
+			ClientIP: h.clientIP,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("POSIX 重命名失败 %s -> %s: %v", r.Filepath, r.Target, err),
+			File:     r.Filepath,
+		})
 		return sftp.ErrSSHFxFailure
 	}
 
-	logger.Info("FileServer:SFTP", h.clientIP, "POSIX 重命名: %s -> %s", r.Filepath, r.Target)
 	h.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolSFTP,
@@ -1017,6 +1034,127 @@ func (f *sftpAppendFile) WriteAt(p []byte, _ int64) (int, error) {
 		return 0, err
 	}
 	return f.File.Write(p)
+}
+
+type sftpWriteAtCloser interface {
+	io.WriterAt
+	io.Closer
+}
+
+type countingSFTPReader struct {
+	file      *os.File
+	manager   *ServerManager
+	clientIP  string
+	username  string
+	filePath  string
+	startTime time.Time
+	bytes     atomic.Int64
+	closed    atomic.Bool
+}
+
+func newCountingSFTPReader(file *os.File, manager *ServerManager, clientIP, username, filePath string) *countingSFTPReader {
+	return &countingSFTPReader{
+		file:      file,
+		manager:   manager,
+		clientIP:  clientIP,
+		username:  username,
+		filePath:  filePath,
+		startTime: time.Now(),
+	}
+}
+
+func (r *countingSFTPReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.file.ReadAt(p, off)
+	if n > 0 {
+		r.bytes.Add(int64(n))
+	}
+	return n, err
+}
+
+func (r *countingSFTPReader) Close() error {
+	err := r.file.Close()
+	if r.closed.CompareAndSwap(false, true) {
+		elapsed := time.Since(r.startTime).Round(time.Millisecond)
+		bytes := r.bytes.Load()
+		if err != nil {
+			r.manager.emitLog(LogEvent{
+				Level:    LogLevelError,
+				Protocol: ProtocolSFTP,
+				ClientIP: r.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("下载关闭失败 %s (user=%s bytes=%d elapsed=%v): %v", r.filePath, r.username, bytes, elapsed, err),
+				File:     r.filePath,
+			})
+		} else {
+			r.manager.emitLog(LogEvent{
+				Level:    LogLevelSuccess,
+				Protocol: ProtocolSFTP,
+				ClientIP: r.clientIP,
+				Action:   ActionDownload,
+				Message:  fmt.Sprintf("下载完成 %s (user=%s bytes=%d elapsed=%v)", r.filePath, r.username, bytes, elapsed),
+				File:     r.filePath,
+			})
+		}
+	}
+	return err
+}
+
+type countingSFTPWriter struct {
+	writer    sftpWriteAtCloser
+	manager   *ServerManager
+	clientIP  string
+	username  string
+	filePath  string
+	startTime time.Time
+	bytes     atomic.Int64
+	closed    atomic.Bool
+}
+
+func newCountingSFTPWriter(writer sftpWriteAtCloser, manager *ServerManager, clientIP, username, filePath string) *countingSFTPWriter {
+	return &countingSFTPWriter{
+		writer:    writer,
+		manager:   manager,
+		clientIP:  clientIP,
+		username:  username,
+		filePath:  filePath,
+		startTime: time.Now(),
+	}
+}
+
+func (w *countingSFTPWriter) WriteAt(p []byte, off int64) (int, error) {
+	n, err := w.writer.WriteAt(p, off)
+	if n > 0 {
+		w.bytes.Add(int64(n))
+	}
+	return n, err
+}
+
+func (w *countingSFTPWriter) Close() error {
+	err := w.writer.Close()
+	if w.closed.CompareAndSwap(false, true) {
+		elapsed := time.Since(w.startTime).Round(time.Millisecond)
+		bytes := w.bytes.Load()
+		if err != nil {
+			w.manager.emitLog(LogEvent{
+				Level:    LogLevelError,
+				Protocol: ProtocolSFTP,
+				ClientIP: w.clientIP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("上传关闭失败 %s (user=%s bytes=%d elapsed=%v): %v", w.filePath, w.username, bytes, elapsed, err),
+				File:     w.filePath,
+			})
+		} else {
+			w.manager.emitLog(LogEvent{
+				Level:    LogLevelSuccess,
+				Protocol: ProtocolSFTP,
+				ClientIP: w.clientIP,
+				Action:   ActionUpload,
+				Message:  fmt.Sprintf("上传完成 %s (user=%s bytes=%d elapsed=%v)", w.filePath, w.username, bytes, elapsed),
+				File:     w.filePath,
+			})
+		}
+	}
+	return err
 }
 
 // listerAt 实现 sftp.ListerAt 接口

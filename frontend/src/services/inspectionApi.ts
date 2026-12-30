@@ -7,6 +7,7 @@ import type {
 } from "@/bindings/github.com/NetWeaverGo/core/internal/models/models";
 import type { InspectionSummaryVO } from "@/bindings/github.com/NetWeaverGo/core/internal/ui/models";
 import type { TaskRun } from "@/bindings/github.com/NetWeaverGo/core/internal/taskexec/models";
+import { invoke } from "@/shared/api/invoke";
 
 export type {
   InspectionTemplate,
@@ -22,56 +23,80 @@ export const InspectionAPI = {
    * 获取所有巡检模板列表
    */
   async listTemplates(): Promise<InspectionTemplate[]> {
-    return InspectionService.ListInspectionTemplates();
+    return invoke(() => InspectionService.ListInspectionTemplates(), {
+      operation: "InspectionService.ListInspectionTemplates",
+      notify: false,
+    });
   },
 
   /**
    * 获取指定巡检模板详情
    */
   async getTemplate(id: string): Promise<InspectionTemplate | null> {
-    return InspectionService.GetInspectionTemplate(id);
+    return invoke(() => InspectionService.GetInspectionTemplate(id), {
+      operation: "InspectionService.GetInspectionTemplate",
+      notify: false,
+    });
   },
 
   /**
    * 保存巡检模板
    */
   async saveTemplate(tpl: InspectionTemplate): Promise<void> {
-    return InspectionService.SaveInspectionTemplate(tpl);
+    return invoke(() => InspectionService.SaveInspectionTemplate(tpl), {
+      operation: "InspectionService.SaveInspectionTemplate",
+      notify: false,
+    });
   },
 
   /**
    * 删除巡检模板
    */
   async deleteTemplate(id: string): Promise<void> {
-    return InspectionService.DeleteInspectionTemplate(id);
+    return invoke(() => InspectionService.DeleteInspectionTemplate(id), {
+      operation: "InspectionService.DeleteInspectionTemplate",
+      notify: false,
+    });
   },
 
   /**
    * 获取指定模板的巡检检查项
    */
   async listItems(templateId: string): Promise<InspectionItem[]> {
-    return InspectionService.ListInspectionItems(templateId);
+    return invoke(() => InspectionService.ListInspectionItems(templateId), {
+      operation: "InspectionService.ListInspectionItems",
+      notify: false,
+    });
   },
 
   /**
    * 保存巡检检查项
    */
   async saveItem(item: InspectionItem): Promise<void> {
-    return InspectionService.SaveInspectionItem(item);
+    return invoke(() => InspectionService.SaveInspectionItem(item), {
+      operation: "InspectionService.SaveInspectionItem",
+      notify: false,
+    });
   },
 
   /**
    * 删除巡检检查项
    */
   async deleteItem(id: number): Promise<void> {
-    return InspectionService.DeleteInspectionItem(id);
+    return invoke(() => InspectionService.DeleteInspectionItem(id), {
+      operation: "InspectionService.DeleteInspectionItem",
+      notify: false,
+    });
   },
 
   /**
    * 切换检查项启用状态
    */
   async toggleItemEnabled(id: number, enabled: boolean): Promise<void> {
-    return InspectionService.ToggleInspectionItemEnabled(id, enabled);
+    return invoke(() => InspectionService.ToggleInspectionItemEnabled(id, enabled), {
+      operation: "InspectionService.ToggleInspectionItemEnabled",
+      notify: false,
+    });
   },
 
   /**
@@ -82,7 +107,10 @@ export const InspectionAPI = {
     deviceIps: string[],
     concurrency = 10
   ): Promise<string> {
-    return InspectionService.TriggerInspection(templateId, deviceIps, concurrency);
+    return invoke(() => InspectionService.TriggerInspection(templateId, deviceIps, concurrency), {
+      operation: "InspectionService.TriggerInspection",
+      notify: false,
+    });
   },
 
   /**
@@ -94,48 +122,72 @@ export const InspectionAPI = {
     status = "",
     severity = ""
   ): Promise<InspectionResult[]> {
-    return InspectionService.GetInspectionResults(runId, deviceIp, status, severity);
+    return invoke(
+      () => InspectionService.GetInspectionResults(runId, deviceIp, status, severity),
+      {
+        operation: "InspectionService.GetInspectionResults",
+        notify: false,
+      }
+    );
   },
 
   /**
    * 获取巡检报告汇总数据
    */
   async getSummary(runId = ""): Promise<InspectionSummaryVO | null> {
-    return InspectionService.GetInspectionSummary(runId);
+    return invoke(() => InspectionService.GetInspectionSummary(runId), {
+      operation: "InspectionService.GetInspectionSummary",
+      notify: false,
+    });
   },
 
   /**
    * 查询最近巡检任务执行记录
    */
   async listRecentRuns(limit = 20): Promise<TaskRun[]> {
-    return InspectionService.ListRecentInspectionRuns(limit);
+    return invoke(() => InspectionService.ListRecentInspectionRuns(limit), {
+      operation: "InspectionService.ListRecentInspectionRuns",
+      notify: false,
+    });
   },
 
   /**
    * 导出巡检报告为 CSV (带 UTF-8 BOM)
    */
   async exportCSV(runId = ""): Promise<string> {
-    return InspectionService.ExportInspectionCSV(runId);
+    return invoke(() => InspectionService.ExportInspectionCSV(runId), {
+      operation: "InspectionService.ExportInspectionCSV",
+      notify: false,
+    });
   },
 
   /**
    * 导出巡检报告为结构化 JSON
    */
   async exportJSON(runId = ""): Promise<string> {
-    return InspectionService.ExportInspectionJSON(runId);
+    return invoke(() => InspectionService.ExportInspectionJSON(runId), {
+      operation: "InspectionService.ExportInspectionJSON",
+      notify: false,
+    });
   },
 
   /**
    * 按语言导出巡检报告为 CSV（locale 为空等价于中文，行为与 exportCSV 一致）
    */
   async exportCSVWithLocale(runId = "", locale = ""): Promise<string> {
-    return InspectionService.ExportInspectionCSVWithLocale(runId, locale);
+    return invoke(() => InspectionService.ExportInspectionCSVWithLocale(runId, locale), {
+      operation: "InspectionService.ExportInspectionCSVWithLocale",
+      notify: false,
+    });
   },
 
   /**
    * 按语言导出巡检报告为结构化 JSON（locale 为空等价于中文）
    */
   async exportJSONWithLocale(runId = "", locale = ""): Promise<string> {
-    return InspectionService.ExportInspectionJSONWithLocale(runId, locale);
+    return invoke(() => InspectionService.ExportInspectionJSONWithLocale(runId, locale), {
+      operation: "InspectionService.ExportInspectionJSONWithLocale",
+      notify: false,
+    });
   },
 };

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/connutil"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/matcher"
 )
 
@@ -282,10 +283,17 @@ func (ch *CLIChannel) Close() error {
 	if ch.taintReason == "" {
 		ch.taintReason = "closed"
 	}
+	reason := ch.taintReason
+	lastView := ch.currentView
 	tr := ch.transport
 	ch.stateMu.Unlock()
+	logger.Debug("CLIChannel", ch.logTarget(), "关闭CLI通道: reason=%s lastView=%s", reason, lastView)
 	if tr != nil {
-		return tr.Close()
+		if err := tr.Close(); err != nil {
+			logger.Warn("CLIChannel", ch.logTarget(), "关闭底层传输通道失败: err=%v", err)
+			return err
+		}
+		return nil
 	}
 	return nil
 }
@@ -315,6 +323,7 @@ func (ch *CLIChannel) checkSendable() error {
 	if ch.transport == nil || ch.transport.IsClosed() {
 		ch.tainted = true
 		ch.taintReason = "transport_closed"
+		logger.Warn("CLIChannel", ch.logTarget(), "发送前检测到传输层已关闭，通道标记为 tainted: reason=transport_closed")
 		return ErrTransportClosed
 	}
 	return nil

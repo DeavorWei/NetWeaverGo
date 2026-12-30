@@ -662,7 +662,8 @@ async function exportCSV() {
     }
   } catch (err: any) {
     if (err.name !== "AbortError") {
-      console.error("导出失败:", err);
+      logger.error("导出拓扑 CSV 失败", "Topology", err);
+      toast.error("导出 CSV 失败");
     }
   }
 }

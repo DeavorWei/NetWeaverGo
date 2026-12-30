@@ -159,10 +159,10 @@ func IcmpCreateFile() (syscall.Handle, error) {
 // IcmpCloseHandle closes an ICMP handle.
 func IcmpCloseHandle(handle syscall.Handle) error {
 	logger.Verbose("ICMP", "-", "调用 IcmpCloseHandle: handle=%v", handle)
-	ret, _, _ := procIcmpCloseHandle.Call(uintptr(handle))
+	ret, _, lastErr := procIcmpCloseHandle.Call(uintptr(handle))
 	if ret == 0 {
-		logger.Debug("ICMP", "-", "IcmpCloseHandle 失败")
-		return fmt.Errorf("failed to close ICMP handle")
+		logger.Debug("ICMP", "-", "IcmpCloseHandle 失败: err=%v", lastErr)
+		return fmt.Errorf("failed to close ICMP handle: %w", lastErr)
 	}
 	logger.Verbose("ICMP", "-", "IcmpCloseHandle 成功")
 	return nil
@@ -217,7 +217,7 @@ func IcmpSendEcho(handle syscall.Handle, destAddr uint32, sendData []byte, timeo
 		uintptr(timeout),
 	)
 
-	logger.Debug("ICMP", "-", "IcmpSendEcho 返回: ret=%d, err=%v", ret, err)
+	logger.Verbose("ICMP", "-", "IcmpSendEcho 返回: ret=%d, err=%v", ret, err)
 
 	if ret == 0 {
 		// Even when ret == 0, we may have reply data with error status
@@ -225,15 +225,12 @@ func IcmpSendEcho(handle syscall.Handle, destAddr uint32, sendData []byte, timeo
 		if len(replyBuffer) >= int(unsafe.Sizeof(ICMP_ECHO_REPLY{})) {
 			reply := (*ICMP_ECHO_REPLY)(unsafe.Pointer(&replyBuffer[0]))
 			statusStr := icmpStatusToString(reply.Status)
-			logger.Debug("ICMP", "-", "IcmpSendEcho 失败: status=%d(%s)", reply.Status, statusStr)
 			return nil, nil, fmt.Errorf("ICMP error: %s (code: %d)", statusStr, reply.Status)
 		}
 		// No valid reply data, return syscall error
 		if err != nil {
-			logger.Debug("ICMP", "-", "IcmpSendEcho 无响应或错误: err=%v", err)
 			return nil, nil, fmt.Errorf("ICMP send failed: %w", err)
 		}
-		logger.Debug("ICMP", "-", "IcmpSendEcho 无响应")
 		return nil, nil, fmt.Errorf("ICMP send failed: no reply")
 	}
 
@@ -242,10 +239,12 @@ func IcmpSendEcho(handle syscall.Handle, destAddr uint32, sendData []byte, timeo
 	// 将 reply.Address 转换为可读 IP 用于日志
 	// reply.Address 是 in_addr 结构，在 x86 小端序上 Go 读取后为小端序 uint32，
 	// 需要用 LittleEndian 反向解析回 IP 字节
-	replyIP := make(net.IP, 4)
-	binary.LittleEndian.PutUint32(replyIP, reply.Address)
-	logger.Debug("ICMP", "-", "IcmpSendEcho 响应: status=%d(%s), rtt=%dms, ttl=%d, replyAddr=%s (%08x)",
-		reply.Status, icmpStatusToString(reply.Status), reply.RoundTripTime, reply.Options.TTL, replyIP.String(), reply.Address)
+	if logger.IsVerboseEnabled() {
+		replyIP := make(net.IP, 4)
+		binary.LittleEndian.PutUint32(replyIP, reply.Address)
+		logger.Verbose("ICMP", replyIP.String(), "IcmpSendEcho 响应: status=%d(%s), rtt=%dms, ttl=%d, replyAddr=%08x",
+			reply.Status, icmpStatusToString(reply.Status), reply.RoundTripTime, reply.Options.TTL, reply.Address)
+	}
 
 	// Extract reply data
 	var replyData []byte
@@ -332,7 +331,7 @@ func pingOneWindows(ip net.IP, timeout uint32, dataSize uint16) (*PingResult, er
 		result.Status = "Error"
 		result.Error = err.Error()
 		result.IP = "*" // 超时/错误时设置为未知
-		logger.Info("ICMP", ipStr, "Ping 失败 (API错误): status=%s, error=%s", result.Status, result.Error)
+		logger.Debug("ICMP", ipStr, "Ping 失败 (API错误): status=%s, error=%s", result.Status, result.Error)
 		return result, nil
 	}
 
@@ -342,7 +341,7 @@ func pingOneWindows(ip net.IP, timeout uint32, dataSize uint16) (*PingResult, er
 		result.Status = "No Reply"
 		result.Error = "No reply received"
 		result.IP = "*" // 超时/错误时设置为未知
-		logger.Info("ICMP", ipStr, "Ping 失败 (无响应): status=%s, error=%s", result.Status, result.Error)
+		logger.Debug("ICMP", ipStr, "Ping 失败 (无响应): status=%s, error=%s", result.Status, result.Error)
 		return result, nil
 	}
 
@@ -366,13 +365,13 @@ func pingOneWindows(ip net.IP, timeout uint32, dataSize uint16) (*PingResult, er
 		}
 		result.Success = true
 		result.Status = "Success"
-		logger.Info("ICMP", ipStr, "Ping 成功: rtt=%.2fms, ttl=%d", result.RoundTripTime, result.TTL)
+		logger.Debug("ICMP", ipStr, "Ping 成功: rtt=%.2fms, ttl=%d", result.RoundTripTime, result.TTL)
 	} else {
 		result.Success = false
 		result.Status = icmpStatusToString(reply.Status)
 		// Critical fix: Always set Error field with status description
 		result.Error = result.Status
-		logger.Info("ICMP", ipStr, "Ping 失败 (状态码错误): status=%s, code=%d", result.Status, reply.Status)
+		logger.Debug("ICMP", ipStr, "Ping 失败 (状态码错误): status=%s, code=%d", result.Status, reply.Status)
 	}
 
 	return result, nil
@@ -426,7 +425,7 @@ func pingOneWithTTLWindows(ip net.IP, timeout uint32, dataSize uint16, ttl uint8
 		result.Status = "Error"
 		result.Error = err.Error()
 		result.IP = "*" // 超时/错误时设置为未知
-		logger.Info("ICMP", ipStr, "Ping 失败 (API错误): status=%s, error=%s", result.Status, result.Error)
+		logger.Debug("ICMP", ipStr, "Ping 失败 (API错误): status=%s, error=%s", result.Status, result.Error)
 		return result, nil
 	}
 
@@ -436,7 +435,7 @@ func pingOneWithTTLWindows(ip net.IP, timeout uint32, dataSize uint16, ttl uint8
 		result.Status = "No Reply"
 		result.Error = "No reply received"
 		result.IP = "*" // 超时/错误时设置为未知
-		logger.Info("ICMP", ipStr, "Ping 失败 (无响应): status=%s, error=%s", result.Status, result.Error)
+		logger.Debug("ICMP", ipStr, "Ping 失败 (无响应): status=%s, error=%s", result.Status, result.Error)
 		return result, nil
 	}
 
@@ -460,7 +459,7 @@ func pingOneWithTTLWindows(ip net.IP, timeout uint32, dataSize uint16, ttl uint8
 		}
 		result.Success = true
 		result.Status = "Success"
-		logger.Info("ICMP", ipStr, "Ping 成功: rtt=%.2fms, ttl=%d", result.RoundTripTime, result.TTL)
+		logger.Debug("ICMP", ipStr, "Ping 成功: rtt=%.2fms, ttl=%d", result.RoundTripTime, result.TTL)
 	} else if reply.Status == IP_TTL_EXPIRED_TRANSIT || reply.Status == IP_TTL_EXPIRED_REASSEM {
 		// TTL 过期是 Tracert 的正常行为，表示到达中间路由器
 		// 提取响应 IP（中间路由器 IP）而非目标 IP
@@ -470,7 +469,7 @@ func pingOneWithTTLWindows(ip net.IP, timeout uint32, dataSize uint16, ttl uint8
 		result.Status = "TTLExpired"
 		result.IP = replyIP.String() // 使用响应 IP（中间路由器）
 		// 保留 RTT 数据，不设置 Error 字段（这不是错误）
-		logger.Info("ICMP", ipStr, "TTL 过期: 中间路由器=%s, rtt=%.2fms, ttl=%d", result.IP, result.RoundTripTime, result.TTL)
+		logger.Debug("ICMP", ipStr, "TTL 过期: 中间路由器=%s, rtt=%.2fms, ttl=%d", result.IP, result.RoundTripTime, result.TTL)
 	} else {
 		result.Success = false
 		result.Status = icmpStatusToString(reply.Status)
@@ -478,7 +477,7 @@ func pingOneWithTTLWindows(ip net.IP, timeout uint32, dataSize uint16, ttl uint8
 		result.Error = result.Status
 		// 超时或其他错误时，IP 设置为 * 表示未获取到响应地址
 		result.IP = "*"
-		logger.Info("ICMP", ipStr, "Ping 失败 (状态码错误): status=%s, code=%d", result.Status, reply.Status)
+		logger.Debug("ICMP", ipStr, "Ping 失败 (状态码错误): status=%s, code=%d", result.Status, reply.Status)
 	}
 
 	return result, nil

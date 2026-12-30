@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -116,7 +117,9 @@ func (c *defaultRuntimeContext) Emit(event *TaskEvent) {
 	if isCriticalLifecycleEvent(event.Type) || !c.eventBus.IsStarted() {
 		if event.Type == EventTypeRunFinished || event.Type == EventTypeRunAborted {
 			flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = c.eventBus.Flush(flushCtx)
+			if err := c.eventBus.Flush(flushCtx); err != nil {
+				logger.Warn("TaskExec", c.runID, "发射终态事件前排空事件总线失败: type=%s, err=%v", event.Type, err)
+			}
 			cancel()
 		}
 		if err := c.eventBus.EmitSync(event); err != nil {
@@ -247,6 +250,11 @@ func (m *RuntimeManager) Start() {
 
 	go func() {
 		defer m.evictWg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("TaskExec", "-", "快照清理协程发生 panic: %v\n%s", r, debug.Stack())
+			}
+		}()
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -260,6 +268,7 @@ func (m *RuntimeManager) Start() {
 			}
 		}
 	}()
+	logger.Info("TaskExec", "-", "任务运行时管理器已启动")
 }
 
 // GetEventBus 获取事件总线（用于事件桥接）
@@ -331,6 +340,7 @@ func (m *RuntimeManager) Stop() {
 	if m.eventProjector != nil {
 		m.eventProjector.Close()
 	}
+	logger.Info("TaskExec", "-", "任务运行时管理器已停止")
 }
 
 func (m *RuntimeManager) flushEventPipeline(timeout time.Duration) {
@@ -622,10 +632,11 @@ func (m *RuntimeManager) exportExecutionReportCSV(runID string, snapshot *Execut
 	defer file.Close()
 
 	// 写入 UTF-8 BOM，以防止在中文系统的 Excel 中被默认以 ANSI/GBK 格式打开导致乱码
-	file.Write([]byte{0xEF, 0xBB, 0xBF})
+	if _, err := file.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		return "", fmt.Errorf("写入 UTF-8 BOM 失败: %w", err)
+	}
 
 	writer := csv.NewWriter(file)
-	defer writer.Flush()
 
 	// 写入表头
 	if err := writer.Write([]string{"Target IP", "Final Status", "Commands Executed", "Total Commands", "Message/Error"}); err != nil {
@@ -651,5 +662,9 @@ func (m *RuntimeManager) exportExecutionReportCSV(runID string, snapshot *Execut
 		}
 	}
 
+	writer.Flush()
+	if err := writer.Error(); err != nil {
+		return "", fmt.Errorf("刷新报告 CSV 失败: %w", err)
+	}
 	return reportPath, nil
 }

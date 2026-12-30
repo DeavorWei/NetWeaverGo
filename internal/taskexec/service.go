@@ -82,6 +82,7 @@ func (s *TaskExecutionService) Start() {
 
 // Stop 停止服务
 func (s *TaskExecutionService) Stop() {
+	logger.Info("TaskExec", "-", "停止统一任务执行服务")
 	s.runtime.Stop()
 }
 
@@ -169,11 +170,19 @@ func (s *TaskExecutionService) StartTask(ctx context.Context, def *TaskDefinitio
 func (s *TaskExecutionService) StartTaskWithMetadata(ctx context.Context, def *TaskDefinition, metadata *RunMetadata) (string, error) {
 	plan, err := s.compiler.Compile(ctx, def)
 	if err != nil {
+		defID := ""
+		defKind := ""
+		if def != nil {
+			defID = def.ID
+			defKind = def.Kind
+		}
+		logger.Error("TaskExec", "-", "编译任务计划失败: defID=%s, kind=%s, err=%v", defID, defKind, err)
 		return "", fmt.Errorf("fail to compile plan: %w", err)
 	}
 
 	run, err := s.runtime.Execute(ctx, plan, def, metadata)
 	if err != nil {
+		logger.Error("TaskExec", "-", "启动任务执行失败: runKind=%s, err=%v", plan.RunKind, err)
 		return "", fmt.Errorf("fail to start task: %w", err)
 	}
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"strings"
 	"sync"
@@ -251,7 +250,8 @@ collectLoop:
 	if opts.OnUpdate != nil {
 		currentReachedTTL := atomic.LoadInt32(&progress.MinReachedTTL)
 		filtered := progress.CloneForDisplay(currentReachedTTL)
-		log.Printf("[TRACERT] runRound() OnUpdate: round=%d, reachedTTL=%d, originalHops=%d, filteredHops=%d", progress.Round, currentReachedTTL, len(progress.Hops), len(filtered.Hops))
+		logger.Debug("Tracert", targetIP, "runRound OnUpdate: round=%d, reachedTTL=%d, originalHops=%d, filteredHops=%d",
+			progress.Round, currentReachedTTL, len(progress.Hops), len(filtered.Hops))
 		opts.OnUpdate(filtered)
 	}
 
@@ -348,6 +348,7 @@ func (e *TracertEngine) probeHop(ctx context.Context, destIP net.IP, ttl int, op
 	e.socketsMu.RLock()
 	if e.sockets == nil || ttl < 1 || ttl > len(e.sockets) {
 		e.socketsMu.RUnlock()
+		logger.Error("Tracert", ipStr, "TTL=%d Socket 未初始化或越界", ttl)
 		hop.Status = "error"
 		hop.ErrorMsg = "Socket未初始化"
 		return hop
@@ -355,6 +356,7 @@ func (e *TracertEngine) probeHop(ctx context.Context, destIP net.IP, ttl int, op
 	conn := e.sockets[ttl-1]
 	e.socketsMu.RUnlock()
 	if conn == nil {
+		logger.Error("Tracert", ipStr, "TTL=%d Socket 为 nil", ttl)
 		hop.Status = "error"
 		hop.ErrorMsg = "Socket未初始化"
 		return hop
@@ -383,9 +385,12 @@ func (e *TracertEngine) probeHop(ctx context.Context, destIP net.IP, ttl int, op
 	sendTime := time.Now()
 
 	if _, err := conn.WriteTo(wb, dst); err != nil {
+		logger.Error("Tracert", ipStr, "TTL=%d WriteTo 失败: %v", ttl, err)
 		if e.isSocketInvalidError(err) {
 			logger.Warn("Tracert", ipStr, "TTL=%d Socket 可能失效，尝试重建", ttl)
-			e.rebuildSocket(ttl)
+			if rebuildErr := e.rebuildSocket(ttl); rebuildErr != nil {
+				logger.Error("Tracert", ipStr, "TTL=%d rebuildSocket 失败: %v", ttl, rebuildErr)
+			}
 		}
 		hop.SentCount = 1
 		hop.LossRate = 100
@@ -418,6 +423,7 @@ func (e *TracertEngine) probeHop(ctx context.Context, destIP net.IP, ttl int, op
 				hop.Status = "timeout"
 				hop.ErrorMsg = "Request Timed Out"
 			} else {
+				logger.Error("Tracert", ipStr, "TTL=%d ReadFrom 失败: %v", ttl, err)
 				hop.Status = "error"
 				hop.ErrorMsg = err.Error()
 			}
@@ -552,6 +558,7 @@ func (e *TracertEngine) resolveTarget(ctx context.Context, target string) (strin
 	resolver := &net.Resolver{}
 	ips, err := resolver.LookupIPAddr(resolveCtx, target)
 	if err != nil {
+		logger.Warn("Tracert", target, "DNS 解析失败: %v", err)
 		// 区分超时错误、取消错误和其他DNS错误
 		if errors.Is(err, context.DeadlineExceeded) {
 			return "", fmt.Errorf("DNS 解析超时 '%s'（3秒）", target)
@@ -646,6 +653,7 @@ func (e *TracertEngine) InitSockets() error {
 				}
 			}
 			e.sockets = nil
+			logger.Error("Tracert", "-", "InitSockets 创建 TTL=%d 的 Socket 失败: %v", ttl, err)
 			return fmt.Errorf("创建 TTL=%d 的 Socket 失败: %w", ttl, err)
 		}
 
@@ -658,6 +666,7 @@ func (e *TracertEngine) InitSockets() error {
 				}
 			}
 			e.sockets = nil
+			logger.Error("Tracert", "-", "InitSockets 设置 TTL=%d 失败: %v", ttl, err)
 			return fmt.Errorf("设置 TTL=%d 失败: %w", ttl, err)
 		}
 
@@ -693,6 +702,7 @@ func (e *TracertEngine) Close() {
 // RunRound 执行单轮 tracert 探测
 func (e *TracertEngine) RunRound(ctx context.Context, target string, resolvedIP string, opts TracertRunOptions) *TracertProgress {
 	if !e.socketsInitialized() {
+		logger.Error("Tracert", target, "RunRound 失败: Socket 组未初始化")
 		progress := NewTracertProgress(target, e.config.MaxHops)
 		progress.IsRunning = false
 		return progress
@@ -732,6 +742,9 @@ func (e *TracertEngine) RunRound(ctx context.Context, target string, resolvedIP 
 			}
 		}
 	}
+
+	logger.Info("Tracert", resolvedIP, "单轮探测完成: target=%s reached=%v minTTL=%d elapsed=%dms",
+		target, progress.ReachedDest, minReachedTTL, progress.ElapsedMs)
 
 	return progress
 }

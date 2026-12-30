@@ -8,6 +8,9 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"time"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // 解析安全边界：防止超大文件/超大帧/无上限帧数拖垮内存。
@@ -31,26 +34,48 @@ var errPcapFrameTooLarge = errors.New("pcap 单帧数据超过上限")
 // 超过硬上限时按硬上限截断。TotalFrames 始终统计完整文件帧数（包括因单帧捕获长度
 // 超限而被跳过的完整帧记录）；单帧超限、截断帧或帧数超过 maxFrames 时 Truncated 置 true。
 func ParsePcap(data []byte, maxFrames int) (*PcapImportResult, error) {
+	start := time.Now()
 	if len(data) > MaxPcapFileBytes {
+		logger.Warn("PacketDoc", "-", "PCAP 导入拒绝：文件超过大小上限: bytes=%d max=%d", len(data), MaxPcapFileBytes)
 		return nil, fmt.Errorf("pcap 文件超过 %d 字节上限", MaxPcapFileBytes)
 	}
+	origMax := maxFrames
 	if maxFrames <= 0 {
 		maxFrames = DefaultMaxPcapFrames
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("PacketDoc", "-", "PCAP maxFrames 非正，回退默认值: requested=%d applied=%d", origMax, maxFrames)
+		}
 	}
 	if maxFrames > HardMaxPcapFrames {
 		maxFrames = HardMaxPcapFrames
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("PacketDoc", "-", "PCAP maxFrames 超过硬上限，已钳位: requested=%d applied=%d", origMax, maxFrames)
+		}
 	}
 	if len(data) < 4 {
+		logger.Warn("PacketDoc", "-", "PCAP 导入拒绝：数据过短: bytes=%d", len(data))
 		return nil, errors.New("pcap 数据过短")
 	}
+
+	var (
+		res *PcapImportResult
+		err error
+	)
 	switch {
 	case isPcapMagic(data):
-		return parsePcapClassic(data, maxFrames)
+		res, err = parsePcapClassic(data, maxFrames)
 	case isPcapngMagic(data):
-		return parsePcapNG(data, maxFrames)
+		res, err = parsePcapNG(data, maxFrames)
 	default:
+		logger.Warn("PacketDoc", "-", "PCAP 导入拒绝：无法识别的抓包格式: magic=%s bytes=%d", hex.EncodeToString(data[:4]), len(data))
 		return nil, errors.New("无法识别的抓包文件格式")
 	}
+	if err != nil {
+		return nil, err
+	}
+	logger.Info("PacketDoc", "-", "PCAP 解析完成: format=%s linkType=%s frames=%d totalFrames=%d truncated=%v bytes=%d elapsedMs=%d",
+		res.Format, res.LinkTypeName, res.FrameCount, res.TotalFrames, res.Truncated, len(data), time.Since(start).Milliseconds())
+	return res, nil
 }
 
 // 常用链路类型（LINKTYPE_ 值，与 pcap/pcapng 全局头一致）。
@@ -139,6 +164,7 @@ func parsePcapClassic(data []byte, maxFrames int) (*PcapImportResult, error) {
 	nanoseconds := string(data[:4]) == string(magicLENS) || string(data[:4]) == string(magicBENS)
 	const headerLen = 24
 	if len(data) < headerLen {
+		logger.Warn("PacketDoc", "-", "PCAP 全局头不完整: bytes=%d required=%d", len(data), headerLen)
 		return nil, errors.New("pcap 全局头不完整")
 	}
 	var order binary.ByteOrder = binary.LittleEndian
@@ -153,6 +179,12 @@ func parsePcapClassic(data []byte, maxFrames int) (*PcapImportResult, error) {
 		LinkTypeName: ltName,
 		Frames:       []PcapFrame{},
 	}
+	var (
+		oversizeSkipped int
+		oversizeStop    bool
+		truncatedFrame  bool
+		truncatedTail   bool
+	)
 	off := headerLen
 	for off+16 <= len(data) {
 		tsSec := int64(order.Uint32(data[off : off+4]))
@@ -164,8 +196,10 @@ func parsePcapClassic(data []byte, maxFrames int) (*PcapImportResult, error) {
 			// 记录在文件内完整存在时跳过并继续解析后续帧（仍计入 TotalFrames），否则终止。
 			result.Truncated = true
 			if inclLen < 0 || inclLen > len(data)-off-16 {
+				oversizeStop = true
 				break
 			}
+			oversizeSkipped++
 			result.TotalFrames++
 			off += 16 + inclLen
 			continue
@@ -173,6 +207,7 @@ func parsePcapClassic(data []byte, maxFrames int) (*PcapImportResult, error) {
 		if off+16+inclLen > len(data) {
 			// 帧数据被截断：优雅终止并标记 truncated。
 			result.Truncated = true
+			truncatedFrame = true
 			break
 		}
 		result.TotalFrames++
@@ -205,9 +240,14 @@ func parsePcapClassic(data []byte, maxFrames int) (*PcapImportResult, error) {
 	// 尾部不足一个完整帧头：同样视为截断。
 	if off < len(data) && off+16 > len(data) {
 		result.Truncated = true
+		truncatedTail = true
 	}
 	if result.TotalFrames > maxFrames {
 		result.Truncated = true
+	}
+	if oversizeSkipped > 0 || oversizeStop || truncatedFrame || truncatedTail {
+		logger.Warn("PacketDoc", "-", "PCAP 解析检测到异常帧/截断: oversizeSkipped=%d oversizeStop=%v truncatedFrame=%v truncatedTail=%v",
+			oversizeSkipped, oversizeStop, truncatedFrame, truncatedTail)
 	}
 	result.FrameCount = len(result.Frames)
 	return result, nil
@@ -232,10 +272,18 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 	// 避免后续 SHB 节的 IDB 覆盖首节链路类型。
 	hasPrimaryLinkType := false
 	littleEndian := true
+	var (
+		truncatedBlock    bool
+		missingIfaceEPB   int
+		missingIfaceSPB   int
+		oversizeEPB       int
+		oversizeSPB       int
+	)
 	off := 0
 	for off < len(data) {
 		if off+12 > len(data) {
 			result.Truncated = true
+			truncatedBlock = true
 			break
 		}
 		// SHB 的块长按节字节序写入：先由 BOM (0x1A2B3C4D) 确定字节序，再读取块长。
@@ -248,6 +296,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 			case bom[0] == 0x1a && bom[1] == 0x2b && bom[2] == 0x3c && bom[3] == 0x4d:
 				littleEndian = false
 			default:
+				logger.Warn("PacketDoc", "-", "PCAPNG SHB 字节序魔数非法: offset=%d bom=%s", off, hex.EncodeToString(bom))
 				return nil, errors.New("pcapng SHB 字节序魔数非法")
 			}
 		}
@@ -258,10 +307,12 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 		blockType := order.Uint32(data[off : off+4])
 		blockLen := int(order.Uint32(data[off+4 : off+8]))
 		if blockLen < 12 {
+			logger.Warn("PacketDoc", "-", "PCAPNG 块长度非法: offset=%d blockType=0x%08x blockLen=%d", off, blockType, blockLen)
 			return nil, fmt.Errorf("pcapng 块长度非法: %d", blockLen)
 		}
 		if blockLen > len(data)-off || int(order.Uint32(data[off+blockLen-4:off+blockLen])) != blockLen {
 			result.Truncated = true
+			truncatedBlock = true
 			break
 		}
 		switch blockType {
@@ -308,6 +359,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 			if ifaceID < 0 || ifaceID >= len(ifaces) {
 				// 引用当前节未声明的接口：不静默回退到 ifaces[0]，按异常块跳过并标记截断。
 				result.Truncated = true
+				missingIfaceEPB++
 				result.TotalFrames++
 				break
 			}
@@ -317,9 +369,11 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 				if errors.Is(err, errPcapFrameTooLarge) {
 					// 单帧捕获长度超限：按截断帧优雅跳过，保留帧数统计。
 					result.Truncated = true
+					oversizeEPB++
 					result.TotalFrames++
 					break
 				}
+				logger.Warn("PacketDoc", "-", "PCAPNG EPB 解析失败: offset=%d err=%v", off, err)
 				return nil, err
 			}
 			result.TotalFrames++
@@ -333,6 +387,7 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 				// 当前节未声明任何接口：SPB 隐式引用 interface 0，无法确定链路类型，
 				// 按异常块跳过并标记截断，不回退到过期的 result.LinkType。
 				result.Truncated = true
+				missingIfaceSPB++
 				result.TotalFrames++
 				break
 			}
@@ -342,9 +397,11 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 				if errors.Is(err, errPcapFrameTooLarge) {
 					// 实际捕获数据超过单帧上限：按截断帧优雅跳过，保留帧数统计。
 					result.Truncated = true
+					oversizeSPB++
 					result.TotalFrames++
 					break
 				}
+				logger.Warn("PacketDoc", "-", "PCAPNG SPB 解析失败: offset=%d err=%v", off, err)
 				return nil, err
 			}
 			result.TotalFrames++
@@ -355,6 +412,10 @@ func parsePcapNG(data []byte, maxFrames int) (*PcapImportResult, error) {
 			}
 		}
 		off += blockLen
+	}
+	if truncatedBlock || missingIfaceEPB > 0 || missingIfaceSPB > 0 || oversizeEPB > 0 || oversizeSPB > 0 {
+		logger.Warn("PacketDoc", "-", "PCAPNG 解析检测到异常块/截断: truncatedBlock=%v missingIfaceEPB=%d missingIfaceSPB=%d oversizeEPB=%d oversizeSPB=%d",
+			truncatedBlock, missingIfaceEPB, missingIfaceSPB, oversizeEPB, oversizeSPB)
 	}
 	result.FrameCount = len(result.Frames)
 	if result.TotalFrames > maxFrames {

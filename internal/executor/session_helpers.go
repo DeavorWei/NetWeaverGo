@@ -4,9 +4,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/matcher"
 	"github.com/NetWeaverGo/core/internal/terminal"
 )
+
+// sanitizeCmdForLog 对待写入日志的 CLI 命令执行敏感凭据脱敏。
+// 显式传入空 command 上下文，以确保 sensitive_cmd.json 中的厂商规则被匹配应用。
+func sanitizeCmdForLog(vendor, cmd string) string {
+	return logger.WithVendor(vendor).WithCommand("").Sanitize(cmd)
+}
 
 // ErrorContext 错误上下文，用于传递错误检测信息给外部决策处理器。
 type ErrorContext struct {
@@ -26,6 +33,8 @@ func parseInlineCommand(rawCmd string) (string, time.Duration) {
 		timeoutStr := strings.TrimSpace(rawCmd[idx+len("// nw-timeout="):])
 		if pd, err := time.ParseDuration(timeoutStr); err == nil {
 			customTimeout = pd
+		} else {
+			logger.Warn("Executor", "-", "忽略无效的内联超时参数: raw=%q err=%v", timeoutStr, err)
 		}
 	}
 

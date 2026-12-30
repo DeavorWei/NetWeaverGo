@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
-
-	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 const defaultSummaryTailCapacity = 100
@@ -83,8 +81,8 @@ func (l *SummaryLogger) WriteLine(message string) error {
 		return os.ErrClosed
 	}
 
-	// 统一脱敏处理：摘要日志中的敏感信息脱敏
-	message = logger.Sanitize(message)
+	// 统一脱敏处理：摘要日志中的敏感信息脱敏（全局规则 + 分厂商通用规则）
+	message = SanitizeContent("", "", "", message)
 	formatted := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), message)
 
 	if _, err := l.writer.WriteString(formatted + "\n"); err != nil {

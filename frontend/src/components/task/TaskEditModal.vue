@@ -716,6 +716,10 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { createModuleLogger } from '@/utils/logger'
+import { isLoggedError } from '@/shared/api/invoke'
+
+const log = createModuleLogger('TaskEditModal')
 import { Cpu, Info, Loader2, RotateCcw, Search, X } from '@lucide/vue'
 import {
   Alert,
@@ -1206,6 +1210,7 @@ async function loadTopologyPreview() {
     topologyPreviewDirty.value = false
     ensureOverrideFieldSelected()
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error('加载拓扑命令预览失败', err)
     const message = err instanceof Error ? err.message : String(err)
     topologyPreviewError.value = `命令预览加载失败: ${message}`
   } finally {

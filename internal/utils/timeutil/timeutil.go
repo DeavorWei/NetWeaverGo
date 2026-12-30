@@ -3,6 +3,8 @@ package timeutil
 import (
 	"fmt"
 	"time"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // 常用时间格式
@@ -47,6 +49,7 @@ func ParseDurationWithDefault(input string, defaultValue time.Duration, fieldNam
 
 	d, err := time.ParseDuration(input)
 	if err != nil {
+		logger.Warn("TimeUtil", "-", "解析时间参数 %s 失败 (%q)，回退默认值 %s: %v", fieldName, input, defaultValue, err)
 		return defaultValue, false
 	}
 	return d, true

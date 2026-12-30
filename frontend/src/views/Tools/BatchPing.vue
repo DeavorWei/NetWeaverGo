@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from 'vue'
-import { Events } from '@wailsio/runtime'
+import { onDesktopEvent } from '@/shared/api/events'
 import * as PingService from '@/bindings/github.com/NetWeaverGo/core/internal/ui/pingservice'
 import * as DeviceService from '@/bindings/github.com/NetWeaverGo/core/internal/ui/deviceservice'
 import type { PingConfig, BatchPingProgress, HostPingUpdate } from '@/bindings/github.com/NetWeaverGo/core/internal/icmp/models'
@@ -78,7 +78,7 @@ const loadColumnConfig = () => {
         const savedCol = parsed.find((c: ColumnConfig) => c.key === col.key)
         return savedCol ? { ...col, visible: savedCol.visible } : col
       })
-    } catch { /* ignored */ }
+    } catch (err) { logger.warn('解析 pingColumns 列配置失败，回退默认配置', 'BatchPing', err) }
   }
 }
 
@@ -342,8 +342,8 @@ const handleDeviceConfirm = async (items: ListItem[]) => {
 }
 
 // 启动轮询兜底
-const startPolling = () => {
-  if (pollingTimer) return
+const POLLING_ERROR_CAP = 5; let pollingConsecutiveErrors = 0; const startPolling = () => {
+  if (pollingTimer) return; pollingConsecutiveErrors = 0
 
   pollingTimer = setInterval(async () => {
     // 只在运行中时轮询
@@ -353,7 +353,7 @@ const startPolling = () => {
     }
 
     try {
-      const currentProgress = await PingService.GetPingProgress()
+      const currentProgress = await PingService.GetPingProgress(); if (pollingConsecutiveErrors > 0) { logger.info(`Ping 进度轮询已恢复 (此前连续失败 ${pollingConsecutiveErrors} 次)`, 'BatchPing'); pollingConsecutiveErrors = 0 }
       if (currentProgress) {
         // 检查是否需要更新（Event 可能已更新）
         const now = Date.now()
@@ -363,7 +363,7 @@ const startPolling = () => {
         }
       }
     } catch (err) {
-      logger.error('Polling progress failed', 'BatchPing', err)
+      pollingConsecutiveErrors++; if (pollingConsecutiveErrors === 1) { logger.warn('Ping 进度轮询失败（后续连续失败将抑制日志）', 'BatchPing', err) }; if (pollingConsecutiveErrors >= POLLING_ERROR_CAP) { logger.error(`Ping 进度轮询连续失败 ${pollingConsecutiveErrors} 次，已停止轮询`, 'BatchPing', err); stopPolling() }
     }
   }, POLLING_INTERVAL)
 }
@@ -412,7 +412,7 @@ const startPing = async () => {
         realtimeThrottle: realtimeThrottle.value * MILLISECOND // ms to ns
       }
     }
-    const result = await PingService.StartBatchPing(request)
+    const result = await PingService.StartBatchPing(request); logger.info(`启动批量 Ping: targets=${targetInput.value.split(/[\s,;]+/).filter(Boolean).length}`, 'BatchPing')
     progress.value = result
     lastProgressTime = Date.now()
 
@@ -429,7 +429,7 @@ const startPing = async () => {
 
 const stopPing = async () => {
   try {
-    await PingService.StopBatchPing()
+    await PingService.StopBatchPing(); logger.info('停止批量 Ping', 'BatchPing')
     stopPolling()
     toast.info('正在停止...')
   } catch (err: any) {
@@ -455,7 +455,7 @@ const exportCSV = async () => {
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
-    URL.revokeObjectURL(url)
+    URL.revokeObjectURL(url); logger.info(`导出批量 Ping CSV: file=${result.fileName || 'ping_result.csv'}`, 'BatchPing')
     toast.success('导出成功')
   } catch (err: any) {
     logger.error('Failed to export CSV', 'BatchPing', err)
@@ -615,8 +615,8 @@ onMounted(async () => {
   }
 
   // Subscribe to events - Events.On 返回取消函数
-  unlistenProgress = Events.On('ping:progress', handleProgressEvent)
-  unlistenHostUpdate = Events.On('ping:host-update', handleHostUpdateEvent)
+  unlistenProgress = onDesktopEvent('ping:progress', (data) => handleProgressEvent({ name: 'ping:progress', data: data as BatchPingProgress | null }))
+  unlistenHostUpdate = onDesktopEvent('ping:host-update', (data) => handleHostUpdateEvent({ name: 'ping:host-update', data: data as HostPingUpdate }))
 })
 
 onUnmounted(() => {

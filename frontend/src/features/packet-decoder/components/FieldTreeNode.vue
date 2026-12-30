@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { createModuleLogger } from '@/utils/logger';
+
+const log = createModuleLogger('FieldTreeNode');
 import { ChevronDown, ChevronRight, CircleAlert, Copy, Hash } from '@lucide/vue';
 import { Badge, Tooltip } from '@/shared/components/ui';
 import type { ParsedField } from '@/features/packet-decoder/engine';
@@ -108,12 +111,12 @@ function onHover(enter: boolean): void {
 }
 
 async function copyValue(): Promise<void> {
-  try { await navigator.clipboard.writeText(displayValue.value); emit('copied', 'value'); } catch { /* clipboard unavailable */ }
+  try { await navigator.clipboard.writeText(displayValue.value); emit('copied', 'value'); } catch (err) { log.warn('复制字段值到剪贴板失败', err); }
 }
 
 async function copyHex(): Promise<void> {
   if (fieldHex.value === '') return;
-  try { await navigator.clipboard.writeText(fieldHex.value); emit('copied', 'hex'); } catch { /* clipboard unavailable */ }
+  try { await navigator.clipboard.writeText(fieldHex.value); emit('copied', 'hex'); } catch (err) { log.warn('复制字段十六进制到剪贴板失败', err); }
 }
 </script>
 

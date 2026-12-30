@@ -123,19 +123,26 @@ func InitRuntimeSettings(db *gorm.DB) error {
 
 	// 自动迁移表结构
 	if err := db.AutoMigrate(&RuntimeSetting{}); err != nil {
+		logger.Error("Config", "-", "运行时配置表迁移失败: %v", err)
 		return fmt.Errorf("运行时配置表迁移失败: %v", err)
 	}
 
 	// 检查是否需要初始化默认值
 	var count int64
-	db.Model(&RuntimeSetting{}).Count(&count)
+	if err := db.Model(&RuntimeSetting{}).Count(&count).Error; err != nil {
+		logger.Error("Config", "-", "查询运行时配置记录数失败: %v", err)
+		return fmt.Errorf("查询运行时配置记录数失败: %w", err)
+	}
 
 	if count == 0 {
 		logger.Info("Config", "-", "运行时配置表为空，初始化默认值")
 		return ResetRuntimeSettingsToDefault(db)
 	}
 
-	db.Where("category = ? AND key = ?", "topology", "useNewBuilder").Delete(&RuntimeSetting{})
+	if err := db.Where("category = ? AND key = ?", "topology", "useNewBuilder").Delete(&RuntimeSetting{}).Error; err != nil {
+		logger.Error("Config", "-", "清理废弃运行时配置失败 [topology.useNewBuilder]: %v", err)
+		return fmt.Errorf("清理废弃运行时配置失败: %w", err)
+	}
 
 	return nil
 }
@@ -145,7 +152,10 @@ func ResetRuntimeSettingsToDefault(db *gorm.DB) error {
 	defaults := DefaultRuntimeConfig()
 
 	// 清除旧配置
-	db.Where("1 = 1").Delete(&RuntimeSetting{})
+	if err := db.Where("1 = 1").Delete(&RuntimeSetting{}).Error; err != nil {
+		logger.Error("Config", "-", "清除旧运行时配置失败: %v", err)
+		return fmt.Errorf("清除旧运行时配置失败: %w", err)
+	}
 
 	// 插入新配置
 	settings := []RuntimeSetting{
@@ -189,6 +199,7 @@ func ResetRuntimeSettingsToDefault(db *gorm.DB) error {
 
 	for _, s := range settings {
 		if err := db.Create(&s).Error; err != nil {
+			logger.Error("Config", "-", "创建运行时配置失败 [%s.%s]: %v", s.Category, s.Key, err)
 			return fmt.Errorf("创建运行时配置失败 [%s.%s]: %v", s.Category, s.Key, err)
 		}
 	}
@@ -234,6 +245,8 @@ func applyRuntimeSetting(cfg *RuntimeConfig, setting RuntimeSetting) error {
 			cfg.Timeouts.ShortCmd = val
 		case "longCmd":
 			cfg.Timeouts.LongCmd = val
+		default:
+			logger.Debug("Config", "-", "忽略未识别的运行时配置项: category=%s, key=%s", setting.Category, setting.Key)
 		}
 	case "limit":
 		val, err := strconv.Atoi(setting.Value)
@@ -249,6 +262,8 @@ func applyRuntimeSetting(cfg *RuntimeConfig, setting RuntimeSetting) error {
 			cfg.Limits.LogTruncateThreshold = val
 		case "maxConcurrentDevices":
 			cfg.Limits.MaxConcurrentDevices = val
+		default:
+			logger.Debug("Config", "-", "忽略未识别的运行时配置项: category=%s, key=%s", setting.Category, setting.Key)
 		}
 	case "engine":
 		switch setting.Key {
@@ -265,6 +280,7 @@ func applyRuntimeSetting(cfg *RuntimeConfig, setting RuntimeSetting) error {
 			}
 			cfg.Engine.EventBufferSize = val
 		default:
+			logger.Debug("Config", "-", "忽略未识别的运行时配置项: category=%s, key=%s", setting.Category, setting.Key)
 			return nil
 		}
 	case "discovery":
@@ -279,6 +295,8 @@ func applyRuntimeSetting(cfg *RuntimeConfig, setting RuntimeSetting) error {
 			cfg.Discovery.PerDeviceTimeout = val
 		case "commandTimeout":
 			cfg.Discovery.CommandTimeout = val
+		default:
+			logger.Debug("Config", "-", "忽略未识别的运行时配置项: category=%s, key=%s", setting.Category, setting.Key)
 		}
 	case "topology":
 		switch setting.Key {
@@ -306,6 +324,8 @@ func applyRuntimeSetting(cfg *RuntimeConfig, setting RuntimeSetting) error {
 				return fmt.Errorf("无效的配置值: %s", setting.Value)
 			}
 			cfg.Topology.SaveDecisionTraces = val
+		default:
+			logger.Debug("Config", "-", "忽略未识别的运行时配置项: category=%s, key=%s", setting.Category, setting.Key)
 		}
 	case "buffer":
 		val, err := strconv.Atoi(setting.Value)
@@ -319,6 +339,8 @@ func applyRuntimeSetting(cfg *RuntimeConfig, setting RuntimeSetting) error {
 			cfg.Buffers.SmallSize = val
 		case "largeSize":
 			cfg.Buffers.LargeSize = val
+		default:
+			logger.Debug("Config", "-", "忽略未识别的运行时配置项: category=%s, key=%s", setting.Category, setting.Key)
 		}
 	case "pagination":
 		val, err := strconv.Atoi(setting.Value)
@@ -330,7 +352,11 @@ func applyRuntimeSetting(cfg *RuntimeConfig, setting RuntimeSetting) error {
 			cfg.Pagination.LineThreshold = val
 		case "checkInterval":
 			cfg.Pagination.CheckInterval = val
+		default:
+			logger.Debug("Config", "-", "忽略未识别的运行时配置项: category=%s, key=%s", setting.Category, setting.Key)
 		}
+	default:
+		logger.Debug("Config", "-", "忽略未识别的运行时配置分类: category=%s, key=%s", setting.Category, setting.Key)
 	}
 
 	return nil
@@ -378,7 +404,7 @@ func SaveRuntimeConfig(db *gorm.DB, config RuntimeConfig) error {
 	}
 
 	// 使用事务批量更新
-	return db.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("category = ? AND key = ?", "engine", "useNewSessionArchitecture").Delete(&RuntimeSetting{}).Error; err != nil {
 			return fmt.Errorf("删除废弃配置失败 [engine.useNewSessionArchitecture]: %v", err)
 		}
@@ -401,6 +427,11 @@ func SaveRuntimeConfig(db *gorm.DB, config RuntimeConfig) error {
 		}
 		return nil
 	})
+	if err != nil {
+		logger.Error("Config", "-", "保存运行时配置事务失败: %v", err)
+		return err
+	}
+	return nil
 }
 
 // RuntimeConfigManager 运行时配置管理器（支持热更新）
@@ -421,6 +452,7 @@ func InitRuntimeManager(db *gorm.DB) error {
 	once.Do(func() {
 		// 初始化表结构
 		if err = InitRuntimeSettings(db); err != nil {
+			logger.Error("Config", "-", "初始化运行时配置管理器失败: %v", err)
 			return
 		}
 
@@ -428,6 +460,7 @@ func InitRuntimeManager(db *gorm.DB) error {
 		cfg, loadErr := LoadRuntimeConfig(db)
 		if loadErr != nil {
 			err = loadErr
+			logger.Error("Config", "-", "初始化运行时配置管理器失败: %v", err)
 			return
 		}
 
@@ -444,6 +477,7 @@ func InitRuntimeManager(db *gorm.DB) error {
 // GetRuntimeManager 获取配置管理器实例
 func GetRuntimeManager() *RuntimeConfigManager {
 	if runtimeManager == nil {
+		logger.Error("Config", "-", "运行时配置管理器未初始化，即将触发 panic")
 		panic("运行时配置管理器未初始化")
 	}
 	return runtimeManager

@@ -196,10 +196,12 @@ func (c *NormalTaskCompiler) resolveCommands(taskConfig *NormalTaskConfig) []str
 	}
 	commandGroupID, err := strconv.ParseUint(strings.TrimSpace(taskConfig.CommandGroupID), 10, 64)
 	if err != nil {
+		logger.Warn("TaskCompiler", "-", "解析普通任务命令组 ID 失败: commandGroupID=%q, err=%v", taskConfig.CommandGroupID, err)
 		return nil
 	}
 	group, err := config.GetCommandGroup(uint(commandGroupID))
 	if err != nil || group == nil {
+		logger.Warn("TaskCompiler", "-", "查询普通任务命令组失败: commandGroupID=%d, err=%v", commandGroupID, err)
 		return nil
 	}
 	return filterEmptyCommands(group.Commands)
@@ -227,10 +229,12 @@ func (c *NormalTaskCompiler) resolveItemCommands(item *NormalTaskItem) []string 
 	}
 	commandGroupID, err := strconv.ParseUint(strings.TrimSpace(item.CommandGroupID), 10, 64)
 	if err != nil {
+		logger.Warn("TaskCompiler", "-", "解析任务项命令组 ID 失败: commandGroupID=%q, err=%v", item.CommandGroupID, err)
 		return nil
 	}
 	group, err := config.GetCommandGroup(uint(commandGroupID))
 	if err != nil || group == nil {
+		logger.Warn("TaskCompiler", "-", "查询任务项命令组失败: commandGroupID=%d, err=%v", commandGroupID, err)
 		return nil
 	}
 	return filterEmptyCommands(group.Commands)

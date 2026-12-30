@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/NetWeaverGo/core/internal/logger"
 )
@@ -35,16 +36,22 @@ func (h *ErrorHandler) Handle(ctx context.Context, err *ExecutionError) bool {
 
 // logError 记录错误日志
 func (h *ErrorHandler) logError(err *ExecutionError) {
+	safeCmd := sanitizeCmdForLog("", err.Command)
+	safeMsg := sanitizeCmdForLog("", err.Message)
+	ctxSuffix := ""
+	if len(err.Context) > 0 {
+		ctxSuffix = " context=" + logger.Sanitize(fmt.Sprintf("%v", err.Context))
+	}
 	switch err.Type {
 	case ErrorTypeWarning:
-		logger.Warn("Executor", err.IP, "[%s] 设备=%s 阶段=%s 命令=%s: %s",
-			err.Type, err.IP, err.Stage, err.Command, err.Message)
+		logger.Warn("Executor", err.IP, "[%s] 阶段=%s 命令=%q: %s%s",
+			err.Type, err.Stage, safeCmd, safeMsg, ctxSuffix)
 	case ErrorTypeCritical:
-		logger.Error("Executor", err.IP, "[%s] 设备=%s 阶段=%s 命令=%s: %s",
-			err.Type, err.IP, err.Stage, err.Command, err.Message)
+		logger.Error("Executor", err.IP, "[%s] 阶段=%s 命令=%q: %s%s",
+			err.Type, err.Stage, safeCmd, safeMsg, ctxSuffix)
 	case ErrorTypeFatal:
-		logger.Error("Executor", err.IP, "[%s] 设备=%s 阶段=%s 命令=%s: %s",
-			err.Type, err.IP, err.Stage, err.Command, err.Message)
+		logger.Error("Executor", err.IP, "[%s] 阶段=%s 命令=%q: %s%s",
+			err.Type, err.Stage, safeCmd, safeMsg, ctxSuffix)
 	}
 }
 

@@ -3,6 +3,9 @@ package forge
 import (
 	"errors"
 	"strings"
+	"time"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // BuildRequest 构建请求
@@ -41,7 +44,9 @@ func NewConfigBuilder() *ConfigBuilder {
 //  5. 使用 strings.NewReplacer 预编译所有替换对，单次遍历完成全部替换
 //  6. 返回构建结果
 func (b *ConfigBuilder) Build(req *BuildRequest) (*BuildResult, error) {
+	start := time.Now()
 	if req == nil {
+		logger.Warn("Forge", "-", "配置构建请求为空")
 		return nil, errors.New("构建请求不能为空")
 	}
 
@@ -52,8 +57,10 @@ func (b *ConfigBuilder) Build(req *BuildRequest) (*BuildResult, error) {
 
 	// 1. 转换变量输入格式（跳过空变量名，防止 strings.NewReplacer 字符间插值污染）
 	variables := make([]Variable, 0, len(req.Variables))
+	blankNames := 0
 	for _, v := range req.Variables {
 		if strings.TrimSpace(v.Name) == "" {
+			blankNames++
 			continue
 		}
 		variables = append(variables, Variable{
@@ -61,23 +68,35 @@ func (b *ConfigBuilder) Build(req *BuildRequest) (*BuildResult, error) {
 			ValueString: v.ValueString,
 		})
 	}
+	if blankNames > 0 {
+		logger.Warn("Forge", "-", "配置构建跳过空变量名: skipped=%d totalInputVars=%d", blankNames, len(req.Variables))
+	}
 
 	// 2. 解析变量并展开语法糖
 	parsedVars, err := ParseVariables(variables)
 	if err != nil {
+		logger.Error("Forge", "-", "配置构建解析变量失败: varCount=%d templateBytes=%d err=%v", len(variables), len(req.Template), err)
 		return nil, err
 	}
 
 	// 3. 过滤掉完全没有输入值的变量
 	activeVars := make([]Variable, 0)
+	inactiveCount := 0
 	for _, v := range parsedVars {
 		if len(v.Values) > 0 {
 			activeVars = append(activeVars, v)
+		} else {
+			inactiveCount++
 		}
+	}
+	if inactiveCount > 0 {
+		logger.Warn("Forge", "-", "配置构建过滤无值变量: inactive=%d active=%d", inactiveCount, len(activeVars))
 	}
 
 	// 如果没有活跃变量或模板为空，返回空结果
 	if len(activeVars) == 0 || strings.TrimSpace(req.Template) == "" {
+		logger.Warn("Forge", "-", "配置构建返回空结果: activeVars=%d templateEmpty=%v templateBytes=%d",
+			len(activeVars), strings.TrimSpace(req.Template) == "", len(req.Template))
 		return result, nil
 	}
 
@@ -120,6 +139,9 @@ func (b *ConfigBuilder) Build(req *BuildRequest) (*BuildResult, error) {
 	result.Blocks = blocks
 	result.Total = len(blocks)
 
+	logger.Info("Forge", "-", "配置构建完成: templateBytes=%d activeVars=%d totalBlocks=%d elapsedMs=%d",
+		len(req.Template), len(activeVars), result.Total, time.Since(start).Milliseconds())
+
 	return result, nil
 }
 
@@ -143,6 +165,7 @@ type ExpandResult struct {
 // 用于前端实时预览展开结果
 func (b *ConfigBuilder) ExpandValues(req *ExpandRequest) (*ExpandResult, error) {
 	if req == nil {
+		logger.Warn("Forge", "-", "变量值展开请求为空")
 		return nil, errors.New("展开请求不能为空")
 	}
 
@@ -157,6 +180,7 @@ func (b *ConfigBuilder) ExpandValues(req *ExpandRequest) (*ExpandResult, error) 
 	// 解析并展开语法糖
 	values, err := ParseVariableValues(req.ValueString)
 	if err != nil {
+		logger.Warn("Forge", "-", "变量值展开失败: inputBytes=%d originalLen=%d err=%v", len(req.ValueString), result.OriginalLen, err)
 		return nil, err
 	}
 
@@ -165,7 +189,9 @@ func (b *ConfigBuilder) ExpandValues(req *ExpandRequest) (*ExpandResult, error) 
 	// 如果指定了目标长度且当前值数量不足，尝试等差数列补全
 	if req.MaxLen > 0 && len(values) < req.MaxLen && len(values) >= 2 {
 		completed, err := InferArithmeticSequence(values, req.MaxLen)
-		if err == nil && len(completed) > len(values) {
+		if err != nil {
+			logger.Warn("Forge", "-", "变量值等差推断失败: currentLen=%d targetMaxLen=%d err=%v", len(values), req.MaxLen, err)
+		} else if len(completed) > len(values) {
 			values = completed
 			result.HasInferred = true
 		}
@@ -173,6 +199,11 @@ func (b *ConfigBuilder) ExpandValues(req *ExpandRequest) (*ExpandResult, error) 
 
 	result.Values = values
 	result.ExpandedLen = len(values)
+
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("Forge", "-", "变量值展开完成: inputBytes=%d originalLen=%d expandedLen=%d maxLen=%d hasExpanded=%v hasInferred=%v",
+			len(req.ValueString), result.OriginalLen, result.ExpandedLen, req.MaxLen, result.HasExpanded, result.HasInferred)
+	}
 
 	return result, nil
 }
@@ -193,6 +224,7 @@ type PreviewResult struct {
 // PreviewBlock 预览单个配置块
 func (b *ConfigBuilder) PreviewBlock(req *PreviewRequest) (*PreviewResult, error) {
 	if req == nil {
+		logger.Warn("Forge", "-", "配置块预览请求为空")
 		return nil, errors.New("预览请求不能为空")
 	}
 
@@ -212,7 +244,13 @@ func (b *ConfigBuilder) PreviewBlock(req *PreviewRequest) (*PreviewResult, error
 		block = strings.ReplaceAll(block, req.VariableName, val)
 	}
 
+	out := strings.TrimSpace(block)
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("Forge", "-", "配置块预览完成: varName=%q valueCount=%d requestedIdx=%d effectiveIdx=%d templateBytes=%d outputBytes=%d",
+			req.VariableName, len(req.Values), req.Index, valIndex, len(req.Template), len(out))
+	}
+
 	return &PreviewResult{
-		Block: strings.TrimSpace(block),
+		Block: out,
 	}, nil
 }

@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
+	"runtime/debug"
+	"time"
 
 	"github.com/NetWeaverGo/core"
 	"github.com/NetWeaverGo/core/internal/bootstrap"
@@ -37,14 +40,28 @@ func run() error {
 
 	pm := config.GetPathManager()
 	if err := pm.EnsureDirectories(); err != nil {
-		fmt.Printf("存储目录初始化失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "存储目录初始化失败: %v\n", err)
 		return err
 	}
 
 	if err := logger.InitGlobalLogger(pm.GetAppLogPath()); err != nil {
-		fmt.Printf("日志系统初始化失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "日志系统初始化失败: %v\n", err)
 		return err
 	}
+	defer func() { _ = logger.CloseGlobalLogger() }()
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("System", "-", "主进程未捕获 panic: %v\n%s", r, debug.Stack())
+			panic(r)
+		}
+	}()
+
+	// 补写日志系统初始化前缓存的启动期警告
+	pm.FlushBootstrapWarnings()
+	config.FlushDeviceProfileWarnings()
+
+	logger.Info("System", "-", "NetWeaverGo 启动: version=%s, pid=%d, os=%s, arch=%s, storageRoot=%s, appLogPath=%s",
+		version, os.Getpid(), runtime.GOOS, runtime.GOARCH, pm.GetStorageRoot(), pm.GetAppLogPath())
 
 	// 初始化前端日志写入器
 	if err := logger.InitFrontendLogWriter(pm.GetFrontendLogPath(), logger.DefaultFrontendLogWriterConfig, true); err != nil {
@@ -67,7 +84,11 @@ func run() error {
 	// 5. taskExecutionService.Stop()
 	// 6. logger.CloseFrontendLogWriter()
 	// 7. dbs.Close()
-	defer dbs.Close()
+	defer func() {
+		if err := dbs.Close(); err != nil {
+			logger.Warn("System", "-", "关闭数据库连接失败: %v", err)
+		}
+	}()
 	defer logger.CloseFrontendLogWriter()
 
 	// 脱敏引擎启动自检（P2-3）：输出有效/损坏规则清单，损坏规则逐条 WARN
@@ -112,19 +133,20 @@ func runGUI(dbs *bootstrap.Databases) error {
 	defer taskExecutionService.Stop()
 	logger.Info("System", "-", "统一任务执行服务已启动")
 
+	guiAssembleStart := time.Now()
 	// 创建 CEAS 硬件清单与批次预警管理服务（P3）
 	hardwareInventoryService := ui.NewHardwareInventoryService(dbs.Main, taskExecutionService)
-	logger.Info("System", "-", "CEAS 硬件清单与批次预警服务已创建")
+	logger.Debug("System", "-", "CEAS 硬件清单与批次预警服务已创建")
 
 	// 创建设备巡检管理与报告服务（P4）
 	inspectionService := ui.NewInspectionService(dbs.Main, taskExecutionService)
-	logger.Info("System", "-", "设备巡检管理服务已创建")
+	logger.Debug("System", "-", "设备巡检管理服务已创建")
 
 	// 创建任务调度服务
 	taskLaunchService := taskexec.NewTaskLaunchService(taskExecutionService)
 	taskScheduler := taskexec.NewTaskScheduler(taskLaunchService, taskExecutionService.GetEventBus(), dbs.Main)
 	scheduleUIService := ui.NewScheduleUIService(taskScheduler)
-	logger.Info("System", "-", "任务调度服务已创建")
+	logger.Debug("System", "-", "任务调度服务已创建")
 
 	// 创建各独立服务实例
 	deviceService := ui.NewDeviceServiceWithRepo(repository.NewDeviceRepositoryWithDB(dbs.Main))
@@ -184,53 +206,69 @@ func runGUI(dbs *bootstrap.Databases) error {
 		return fmt.Errorf("无法初始化嵌入资产子集: %w", err)
 	}
 
-	// 调试：打印资源列表，确保 index.html 存在于子 FS 根目录
-	logger.Info("System", "-", "--- [自检] 嵌入资源列表 ---")
-	fs.WalkDir(assetsFS, ".", func(path string, d fs.DirEntry, err error) error {
+	// 嵌入资产自检：确认 index.html 存在，明细仅在 Verbose 级别输出
+	var assetFileCount int
+	var hasIndex bool
+	verboseAssets := logger.IsVerboseEnabled()
+	if walkErr := fs.WalkDir(assetsFS, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		logger.Info("System", "-", "  > Asset File: %s (IsDir: %v)", path, d.IsDir())
+		if !d.IsDir() {
+			assetFileCount++
+			if path == "index.html" {
+				hasIndex = true
+			}
+		}
+		if verboseAssets {
+			logger.Verbose("System", "-", "  > Asset File: %s (IsDir: %v)", path, d.IsDir())
+		}
 		return nil
-	})
-	logger.Info("System", "-", "--- [自检] 结束 ---")
+	}); walkErr != nil {
+		logger.Error("System", "-", "前端嵌入资产自检失败: %v", walkErr)
+	} else {
+		logger.Debug("System", "-", "前端嵌入资产自检完成: files=%d, hasIndex=%t", assetFileCount, hasIndex)
+	}
 
 	// 根据保存的主题设置确定窗口初始背景色
 	// 这确保在 WebView 加载完成前，窗口背景色与主题一致，避免暗色闪烁
 	bgR, bgG, bgB := config.ResolveWindowBackgroundColour()
 	logger.Info("System", "-", "窗口背景色: rgb(%d, %d, %d)", bgR, bgG, bgB)
 
+	services := []application.Service{
+		application.NewService(desktop.NewOSBridge()),
+		application.NewService(deviceService),
+		application.NewService(commandGroupService),
+		application.NewService(settingsService),
+		application.NewService(taskGroupService),
+		application.NewService(queryService),
+		application.NewService(forgeService),
+		application.NewService(executionHistoryService),
+		application.NewService(topologyCommandService),
+		application.NewService(planCompareService),
+		application.NewService(pingService),              // 批量 Ping 服务
+		application.NewService(tracertService),           // Tracert 路径探测服务
+		application.NewService(fileServerService),        // 文件服务器服务
+		application.NewService(frontendLogService),       // 前端日志服务
+		application.NewService(bizCompareService),        // 业务比对服务
+		application.NewService(riskCommandService),       // 高危命令服务
+		application.NewService(alarmService),             // 告警归并服务
+		application.NewService(opticalService),           // 弱光检测服务
+		application.NewService(smartPingService),         // 智能 Ping 诊断服务
+		application.NewService(taskExecutionUIService),   // 统一任务执行UI服务（阶段1）
+		application.NewService(scheduleUIService),        // 任务调度配置服务
+		application.NewService(snmpQueryService),         // SNMP 即时查询服务
+		application.NewService(hardwareInventoryService), // 硬件清单与批次预警服务（P3）
+		application.NewService(inspectionService),        // 设备巡检管理与报告服务（P4）
+		application.NewService(packetDecoderService),     // 报文解码器：协议文档与抓包导入服务
+	}
+	logger.Info("System", "-", "GUI 服务装配完成: services=%d, elapsed=%s", len(services), time.Since(guiAssembleStart))
+
 	app := application.New(application.Options{
 		Name:        "NetWeaverGo",
 		Description: "网络自动化巡检与动作集散引擎",
 		Icon:        core.AppIcon,
-		Services: []application.Service{
-			application.NewService(desktop.NewOSBridge()),
-			application.NewService(deviceService),
-			application.NewService(commandGroupService),
-			application.NewService(settingsService),
-			application.NewService(taskGroupService),
-			application.NewService(queryService),
-			application.NewService(forgeService),
-			application.NewService(executionHistoryService),
-			application.NewService(topologyCommandService),
-			application.NewService(planCompareService),
-			application.NewService(pingService),              // 批量 Ping 服务
-			application.NewService(tracertService),           // Tracert 路径探测服务
-			application.NewService(fileServerService),        // 文件服务器服务
-			application.NewService(frontendLogService),       // 前端日志服务
-			application.NewService(bizCompareService),        // 业务比对服务
-			application.NewService(riskCommandService),       // 高危命令服务
-			application.NewService(alarmService),             // 告警归并服务
-			application.NewService(opticalService),           // 弱光检测服务
-			application.NewService(smartPingService),         // 智能 Ping 诊断服务
-			application.NewService(taskExecutionUIService),   // 统一任务执行UI服务（阶段1）
-			application.NewService(scheduleUIService),        // 任务调度配置服务
-			application.NewService(snmpQueryService),         // SNMP 即时查询服务
-			application.NewService(hardwareInventoryService), // 硬件清单与批次预警服务（P3）
-			application.NewService(inspectionService),        // 设备巡检管理与报告服务（P4）
-			application.NewService(packetDecoderService),     // 报文解码器：协议文档与抓包导入服务
-		},
+		Services:    services,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assetsFS),
 		},
@@ -266,6 +304,7 @@ func runGUI(dbs *bootstrap.Databases) error {
 		logger.Error("System", "-", "GUI 应用程序崩溃或异常退出: %v", err)
 		return fmt.Errorf("GUI 应用程序崩溃或异常退出: %w", err)
 	}
+	logger.Info("System", "-", "应用主循环已退出，开始优雅关闭")
 
 	return nil
 }

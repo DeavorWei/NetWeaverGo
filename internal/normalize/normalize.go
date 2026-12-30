@@ -3,6 +3,8 @@ package normalize
 import (
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // 接口名缩写映射
@@ -95,7 +97,11 @@ func NormalizeAggregateName(name string) string {
 		}
 	}
 
-	return NormalizeInterfaceName(name)
+	fallback := NormalizeInterfaceName(name)
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("Normalize", "-", "聚合口名未命中专属规则，回退通用归一化: raw=%q -> %q", name, fallback)
+	}
+	return fallback
 }
 
 func trailingDigits(s string) string {
@@ -174,6 +180,9 @@ func NormalizeMAC(mac string) string {
 	}
 
 	// 如果没有匹配到，返回原始值
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("Normalize", "-", "MAC地址格式未匹配，保留原值: mac=%q", mac)
+	}
 	return mac
 }
 
@@ -215,5 +224,8 @@ func ParseInterfaceSpeed(speed string) int {
 		}
 	}
 
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("Normalize", "-", "接口速率无法解析，返回0: speed=%q", speed)
+	}
 	return 0
 }

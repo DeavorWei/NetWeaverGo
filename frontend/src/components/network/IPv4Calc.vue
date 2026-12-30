@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { createModuleLogger } from '@/utils/logger'
+import { isLoggedError } from '@/shared/api/invoke'
+
+const log = createModuleLogger('IPv4Calc')
 import { Copy, Cpu, Download, LayoutGrid, ListChecks } from '@lucide/vue'
 import { Alert, Badge, Button, Input } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
@@ -79,7 +83,8 @@ const calculateFromBackend = async () => {
       subnets: result.subnets || [],
       totalSubnets: result.totalSubnets || 0,
     }
-  } catch {
+  } catch (err) {
+    if (!isLoggedError(err)) log.error('IPv4 子网计算失败', err)
     if (ticket !== calcTicket) return
     evaluation.value = { error: '后端计算失败，请重试', records: [] }
     subnettingEvaluation.value = {
@@ -122,10 +127,14 @@ watch(subnetCountStr, (newVal) => {
   if (sanitized !== newVal) subnetCountStr.value = sanitized
 })
 
-const copyText = (val: string) => {
-  if (val && val !== 'N/A') {
-    void navigator.clipboard.writeText(val)
+const copyText = async (val: string) => {
+  if (!val || val === 'N/A') return
+  try {
+    await navigator.clipboard.writeText(val)
     toast.success('已复制到剪贴板')
+  } catch (err) {
+    log.warn('复制到剪贴板失败', err)
+    toast.error('复制失败，请手动复制')
   }
 }
 
@@ -152,8 +161,10 @@ const exportToCSV = () => {
       link.click()
       document.body.removeChild(link)
       URL.revokeObjectURL(url)
-    } catch {
-      // 导出失败时静默处理
+      log.info(`导出 IPv4 子网 CSV: file=${exportResult.fileName || '子网划分明细.csv'}`)
+    } catch (err) {
+      if (!isLoggedError(err)) log.error('导出 IPv4 子网 CSV 失败', err)
+      toast.error('导出 CSV 失败')
     }
   })()
 }

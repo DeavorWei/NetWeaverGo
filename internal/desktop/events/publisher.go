@@ -1,11 +1,13 @@
 package events
 
 import (
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/fileserver"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/taskexec"
 )
 
@@ -33,6 +35,7 @@ func NewBatchPublisher(emit func(topic string, payload any), window ...time.Dura
 		interval = window[0]
 	}
 	if emit == nil {
+		logger.Warn("DesktopEvents", "-", "BatchPublisher emit 回调为空，将使用 no-op 函数")
 		emit = func(string, any) {}
 	}
 	p := &BatchPublisher{emit: emit, tasks: make(map[string]*TaskSnapshotBatchEvent), stop: make(chan struct{}), done: make(chan struct{})}
@@ -44,6 +47,11 @@ func (p *BatchPublisher) run(window time.Duration) {
 	ticker := time.NewTicker(window)
 	defer ticker.Stop()
 	defer close(p.done)
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("DesktopEvents", "-", "BatchPublisher 刷新协程发生 panic: %v\n%s", r, debug.Stack())
+		}
+	}()
 	for {
 		select {
 		case <-ticker.C:
@@ -65,6 +73,8 @@ func (p *BatchPublisher) PublishTaskItem(runID string, item TaskEventItem, delta
 	if batch != nil && delta != nil && batch.SnapshotDelta != nil {
 		previous := batch.SnapshotDelta
 		if delta.Seq > previous.Seq && delta.Snapshot == nil && (previous.Snapshot != nil || delta.BaseSeq != previous.Seq) {
+			logger.Warn("DesktopEvents", "-", "检测到任务快照增量序号跳变，提前冲刷批次: runID=%s, prevSeq=%d, nextBaseSeq=%d, nextSeq=%d",
+				runID, previous.Seq, delta.BaseSeq, delta.Seq)
 			p.flushLocked()
 			batch = nil
 		}
@@ -81,6 +91,10 @@ func (p *BatchPublisher) PublishTaskItem(runID string, item TaskEventItem, delta
 		previous := batch.SnapshotDelta
 		if previous != nil && delta.Seq <= previous.Seq {
 			// 忽略过期或乱序增量，保留已有较新快照/增量
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("DesktopEvents", "-", "忽略过期或重复任务快照增量: runID=%s, prevSeq=%d, deltaSeq=%d",
+					runID, previous.Seq, delta.Seq)
+			}
 		} else {
 			merged := *delta
 			merged.Ops = append([]taskexec.SnapshotDeltaOp(nil), delta.Ops...)

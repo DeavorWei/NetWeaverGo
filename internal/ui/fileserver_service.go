@@ -111,7 +111,7 @@ func (s *FileServerService) SaveServerConfig(cfg models.FileServerConfig) error 
 
 	// 验证协议类型
 	if !isValidProtocol(cfg.Protocol) {
-		logger.Error("FileServerService", "-", "无效的协议类型: %s", cfg.Protocol)
+		logger.Warn("FileServerService", "-", "保存配置失败：无效的协议类型 %s", cfg.Protocol)
 		return fmt.Errorf("无效的协议类型: %s", cfg.Protocol)
 	}
 
@@ -127,6 +127,9 @@ func (s *FileServerService) SaveServerConfig(cfg models.FileServerConfig) error 
 			return result.Error
 		}
 		logger.Info("FileServerService", "-", "配置已创建: %s", cfg.Protocol)
+	} else if result.Error != nil {
+		logger.Error("FileServerService", "-", "查询现有 %s 配置失败: %v", cfg.Protocol, result.Error)
+		return result.Error
 	} else {
 		logger.Verbose("FileServerService", "-", "更新现有配置: %s (ID=%d)", cfg.Protocol, existing.ID)
 		cfg.ID = existing.ID
@@ -147,7 +150,7 @@ func (s *FileServerService) ToggleServer(protocol string, start bool) error {
 
 	// 验证协议类型
 	if !isValidProtocol(protocol) {
-		logger.Error("FileServerService", "-", "无效的协议类型: %s", protocol)
+		logger.Warn("FileServerService", "-", "启停服务器失败：无效的协议类型 %s", protocol)
 		return fmt.Errorf("无效的协议类型: %s", protocol)
 	}
 
@@ -204,7 +207,7 @@ func (s *FileServerService) GetServerStatus(protocol string) (bool, error) {
 	logger.Debug("FileServerService", "-", "GetServerStatus 被调用: protocol=%s", protocol)
 
 	if !isValidProtocol(protocol) {
-		logger.Error("FileServerService", "-", "无效的协议类型: %s", protocol)
+		logger.Warn("FileServerService", "-", "获取服务器状态失败：无效的协议类型 %s", protocol)
 		return false, fmt.Errorf("无效的协议类型: %s", protocol)
 	}
 
@@ -218,7 +221,7 @@ func (s *FileServerService) DisconnectAll(protocol string) error {
 	logger.Debug("FileServerService", "-", "DisconnectAll 被调用: protocol=%s", protocol)
 
 	if !isValidProtocol(protocol) {
-		logger.Error("FileServerService", "-", "无效的协议类型: %s", protocol)
+		logger.Warn("FileServerService", "-", "断开客户端连接失败：无效的协议类型 %s", protocol)
 		return fmt.Errorf("无效的协议类型: %s", protocol)
 	}
 
@@ -370,5 +373,9 @@ func (s *FileServerService) GetDefaultHomeDir() (string, error) {
 // StopAll 停止所有服务器（应用退出时调用）
 func (s *FileServerService) StopAll() error {
 	logger.Info("FileServerService", "-", "正在停止所有文件服务器...")
-	return s.manager.StopAll()
+	if err := s.manager.StopAll(); err != nil {
+		logger.Error("FileServerService", "-", "停止所有文件服务器失败: %v", err)
+		return err
+	}
+	return nil
 }

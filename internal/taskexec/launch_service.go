@@ -155,7 +155,7 @@ func (s *TaskLaunchService) startTaskGroupInternal(ctx context.Context, taskGrou
 	defer s.launchMu.Unlock()
 
 	if err := s.validator.ValidateLaunchSpec(ctx, spec); err != nil {
-		logger.Error("TaskLaunchService", "-", "启动规格校验失败: taskGroupID=%d, err=%v", taskGroupID, err)
+		logger.Warn("TaskLaunchService", "-", "启动规格校验失败或存在冲突: taskGroupID=%d, runKind=%s, err=%v", taskGroupID, spec.RunKind, err)
 		return "", err
 	}
 
@@ -175,7 +175,8 @@ func (s *TaskLaunchService) startTaskGroupInternal(ctx context.Context, taskGrou
 		logger.Error("TaskLaunchService", "-", "启动任务组失败: taskGroupID=%d, err=%v", taskGroupID, err)
 		return "", err
 	}
-	logger.Info("TaskLaunchService", "-", "任务组启动成功: taskGroupID=%d, runID=%s, triggerSource=%s", taskGroupID, runID, triggerSource)
+	logger.Info("TaskLaunchService", runID, "任务组启动成功: taskGroupID=%d, runKind=%s, devices=%d, triggerSource=%s",
+		taskGroupID, spec.RunKind, countLaunchSpecDevices(spec), triggerSource)
 	return runID, nil
 }
 
@@ -265,7 +266,10 @@ func (n *LaunchNormalizer) normalizeNormal(taskGroup *models.TaskGroup) (*Canoni
 			}
 
 			deviceIDs = append(deviceIDs, item.DeviceIDs...)
-			ips, _ := n.lookupDeviceIPs(item.DeviceIDs)
+			ips, failedIDs := n.lookupDeviceIPs(item.DeviceIDs)
+			if len(failedIDs) > 0 {
+				logger.Warn("TaskLaunchService", "-", "普通任务(group)存在设备解析失败: taskGroupID=%d, failedDeviceIDs=%v", taskGroup.ID, failedIDs)
+			}
 			deviceIPs = append(deviceIPs, ips...)
 		}
 
@@ -281,7 +285,10 @@ func (n *LaunchNormalizer) normalizeNormal(taskGroup *models.TaskGroup) (*Canoni
 			if err != nil {
 				return nil, err
 			}
-			ips, _ := n.lookupDeviceIPs(item.DeviceIDs)
+			ips, failedIDs := n.lookupDeviceIPs(item.DeviceIDs)
+			if len(failedIDs) > 0 {
+				logger.Warn("TaskLaunchService", "-", "普通任务(binding)存在设备解析失败: taskGroupID=%d, failedDeviceIDs=%v", taskGroup.ID, failedIDs)
+			}
 			items = append(items, CanonicalNormalItem{
 				DeviceIDs:      uniqueSortedUint(item.DeviceIDs),
 				DeviceIPs:      uniqueSortedStrings(ips),
@@ -303,7 +310,10 @@ func (n *LaunchNormalizer) normalizeTopology(taskGroup *models.TaskGroup) (*Cano
 	for _, item := range taskGroup.Items {
 		deviceIDs = append(deviceIDs, item.DeviceIDs...)
 	}
-	ips, _ := n.lookupDeviceIPs(deviceIDs)
+	ips, failedIDs := n.lookupDeviceIPs(deviceIDs)
+	if len(failedIDs) > 0 {
+		logger.Warn("TaskLaunchService", "-", "拓扑任务存在设备解析失败: taskGroupID=%d, failedDeviceIDs=%v", taskGroup.ID, failedIDs)
+	}
 	topology := &CanonicalTopology{
 		DeviceIDs:      uniqueSortedUint(deviceIDs),
 		DeviceIPs:      uniqueSortedStrings(ips),
@@ -665,9 +675,53 @@ func (s *TaskExecutionService) CreateTaskDefinitionFromLaunchSpec(spec *Canonica
 	}, nil
 }
 
+func countLaunchSpecDevices(spec *CanonicalLaunchSpec) int {
+	if spec == nil {
+		return 0
+	}
+	switch spec.RunKind {
+	case string(RunKindNormal):
+		if spec.Normal == nil {
+			return 0
+		}
+		if len(spec.Normal.DeviceIPs) > 0 {
+			return len(spec.Normal.DeviceIPs)
+		}
+		total := 0
+		for _, item := range spec.Normal.Items {
+			total += len(item.DeviceIPs)
+		}
+		return total
+	case string(RunKindTopology):
+		if spec.Topology != nil {
+			return len(spec.Topology.DeviceIPs)
+		}
+	case string(RunKindBackup):
+		if spec.Backup != nil {
+			return len(spec.Backup.DeviceIPs)
+		}
+	case string(RunKindCEAS):
+		if spec.CEAS != nil {
+			return len(spec.CEAS.DeviceIPs)
+		}
+	case string(RunKindInspection):
+		if spec.Inspection != nil {
+			return len(spec.Inspection.DeviceIPs)
+		}
+	}
+	return 0
+}
+
 func parseUintID(value string) uint {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return 0
+	}
 	var parsed uint
-	fmt.Sscanf(strings.TrimSpace(value), "%d", &parsed)
+	if _, err := fmt.Sscanf(trimmed, "%d", &parsed); err != nil {
+		logger.Warn("TaskLaunchService", "-", "解析 ID 失败: value=%q, err=%v", trimmed, err)
+		return 0
+	}
 	return parsed
 }
 

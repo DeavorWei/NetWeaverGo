@@ -96,14 +96,18 @@ func (s *ExecutionHistoryService) ListTaskRunRecords(req ListTaskRunRecordsReque
 	var taskGroupID uint
 	if req.TaskGroupID != "" {
 		id, err := strconv.ParseUint(req.TaskGroupID, 10, 64)
-		if err == nil {
-			taskGroupID = uint(id)
+		if err != nil {
+			logger.Warn("ExecutionHistoryService", "-", "查询历史记录参数非法: taskGroupId=%q, err=%v", req.TaskGroupID, err)
+			return nil, fmt.Errorf("无效的任务组 ID: %s", req.TaskGroupID)
 		}
+		taskGroupID = uint(id)
 	}
 
 	// 从统一运行时获取运行记录（支持筛选）
 	runs, err := s.taskExecutionService.ListRunsFiltered(req.Limit, taskGroupID, req.RunKind, req.Status)
 	if err != nil {
+		logger.Error("ExecutionHistoryService", "-", "查询历史运行记录失败: taskGroupId=%d, runKind=%s, status=%s, limit=%d, err=%v",
+			taskGroupID, req.RunKind, req.Status, req.Limit, err)
 		return nil, err
 	}
 
@@ -197,8 +201,14 @@ func (s *ExecutionHistoryService) DeleteRunRecord(req DeleteRunRecordRequest) (*
 	}
 
 	// 3. 获取关联数据用于文件删除
-	units, _ := s.repo.GetUnitsByRun(context.Background(), req.RunID)
-	artifacts, _ := s.repo.GetArtifactsByRun(context.Background(), req.RunID)
+	units, unitsErr := s.repo.GetUnitsByRun(context.Background(), req.RunID)
+	if unitsErr != nil {
+		logger.Warn("ExecutionHistoryService", req.RunID, "删除记录前获取执行单元失败，可能残留日志文件: %v", unitsErr)
+	}
+	artifacts, artifactsErr := s.repo.GetArtifactsByRun(context.Background(), req.RunID)
+	if artifactsErr != nil {
+		logger.Warn("ExecutionHistoryService", req.RunID, "删除记录前获取产物索引失败，可能残留产物文件: %v", artifactsErr)
+	}
 	logger.Debug("ExecutionHistoryService", req.RunID, "获取关联数据: units=%d, artifacts=%d", len(units), len(artifacts))
 
 	// 4. 删除数据库记录
@@ -232,9 +242,11 @@ func (s *ExecutionHistoryService) DeleteAllRunRecords(req DeleteAllRunRecordsReq
 	var taskGroupID uint
 	if req.TaskGroupID != "" {
 		id, err := strconv.ParseUint(req.TaskGroupID, 10, 64)
-		if err == nil {
-			taskGroupID = uint(id)
+		if err != nil {
+			logger.Warn("ExecutionHistoryService", "-", "删除历史记录参数非法: taskGroupId=%q, err=%v", req.TaskGroupID, err)
+			return &DeleteRunRecordResponse{Success: false, Message: "无效的任务组 ID"}, fmt.Errorf("无效的任务组 ID: %w", err)
 		}
+		taskGroupID = uint(id)
 	}
 
 	// 检查是否有正在运行的任务
@@ -272,14 +284,19 @@ func (s *ExecutionHistoryService) DeleteAllRunRecords(req DeleteAllRunRecordsReq
 
 	// 获取要删除的运行记录
 	var runs []taskexec.TaskRun
+	var listErr error
 	if taskGroupID > 0 {
 		// 只获取指定任务组的记录
-		runs, _ = s.repo.ListRunsFiltered(context.Background(), 0, taskGroupID, req.RunKind, "")
+		runs, listErr = s.repo.ListRunsFiltered(context.Background(), 0, taskGroupID, req.RunKind, "")
 	} else if req.RunKind != "" {
-		runs, _ = s.repo.ListRunsFiltered(context.Background(), 0, 0, req.RunKind, "")
+		runs, listErr = s.repo.ListRunsFiltered(context.Background(), 0, 0, req.RunKind, "")
 	} else {
 		// 获取所有记录
-		runs, _ = s.repo.ListRuns(context.Background(), 0)
+		runs, listErr = s.repo.ListRuns(context.Background(), 0)
+	}
+	if listErr != nil {
+		logger.Error("ExecutionHistoryService", "-", "批量删除前查询待删除记录失败: taskGroupId=%d, runKind=%s, err=%v", taskGroupID, req.RunKind, listErr)
+		return &DeleteRunRecordResponse{Success: false, Message: fmt.Sprintf("查询待删除记录失败: %v", listErr)}, nil
 	}
 	logger.Debug("ExecutionHistoryService", "-", "获取运行记录: count=%d", len(runs))
 
@@ -297,6 +314,8 @@ func (s *ExecutionHistoryService) DeleteAllRunRecords(req DeleteAllRunRecordsReq
 						artifactPaths = append(artifactPaths, art.FilePath)
 					}
 				}
+			} else {
+				logger.Warn("ExecutionHistoryService", run.ID, "批量删除前获取产物索引失败，可能残留文件: %v", err)
 			}
 			if units, err := s.repo.GetUnitsByRun(context.Background(), run.ID); err == nil {
 				for _, u := range units {
@@ -313,6 +332,8 @@ func (s *ExecutionHistoryService) DeleteAllRunRecords(req DeleteAllRunRecordsReq
 						logPaths = append(logPaths, u.JournalLogPath)
 					}
 				}
+			} else {
+				logger.Warn("ExecutionHistoryService", run.ID, "批量删除前获取执行单元失败，可能残留日志: %v", err)
 			}
 		}
 	}
@@ -446,8 +467,12 @@ func (s *ExecutionHistoryService) deleteAllRunFiles(runs []taskexec.TaskRun, art
 
 	for _, run := range runs {
 		if run.RunKind == "topology" {
-			os.RemoveAll(filepath.Join(pm.TopologyRawDir, run.ID))
-			os.RemoveAll(filepath.Join(normalizedDir, run.ID))
+			if err := os.RemoveAll(filepath.Join(pm.TopologyRawDir, run.ID)); err != nil && !os.IsNotExist(err) {
+				logger.Error("ExecutionHistoryService", run.ID, "删除拓扑原始数据目录失败: %v", err)
+			}
+			if err := os.RemoveAll(filepath.Join(normalizedDir, run.ID)); err != nil && !os.IsNotExist(err) {
+				logger.Error("ExecutionHistoryService", run.ID, "删除拓扑标准化数据目录失败: %v", err)
+			}
 		} else if run.RunKind == "ceas" {
 			ceasRunDir := filepath.Join(ceasBaseDir, run.ID)
 			if isStrictSubDir(ceasBaseDir, ceasRunDir) {
@@ -608,6 +633,7 @@ func (s *ExecutionHistoryService) GetDeviceDetails(req DeviceDetailsRequest) (*D
 	logger.Debug("ExecutionHistoryService", req.RunID, "获取任务设备执行详情")
 
 	if s.repo == nil {
+		logger.Error("ExecutionHistoryService", req.RunID, "获取设备执行详情失败：仓库未初始化")
 		return nil, fmt.Errorf("仓库未初始化")
 	}
 
@@ -737,16 +763,18 @@ func (s *ExecutionHistoryService) OpenFileLocation(req FileLocationRequest) (*Fi
 	// 1. 从数据库解析文件路径（安全：不直接使用前端传入的路径）
 	filePath, err := s.resolveFilePathFromRequest(req)
 	if err != nil {
+		logger.Warn("ExecutionHistoryService", req.RunID, "解析文件路径失败: type=%s, unitId=%s, err=%v", req.FileType, req.UnitID, err)
 		return &FileLocationResponse{Success: false, Message: err.Error()}, nil
 	}
 
 	if filePath == "" {
+		logger.Warn("ExecutionHistoryService", req.RunID, "打开文件位置跳过：文件路径为空 (type=%s, unitId=%s)", req.FileType, req.UnitID)
 		return &FileLocationResponse{Success: false, Message: "文件路径为空"}, nil
 	}
 
 	// 2. 验证路径安全性
 	if err := s.validatePathWithinAllowedDir(filePath); err != nil {
-		logger.Error("ExecutionHistoryService", "-", "路径安全验证失败: %v", err)
+		logger.Error("ExecutionHistoryService", req.RunID, "路径安全验证失败: %v", err)
 		return &FileLocationResponse{Success: false, Message: "文件路径不合法"}, nil
 	}
 
@@ -754,14 +782,16 @@ func (s *ExecutionHistoryService) OpenFileLocation(req FileLocationRequest) (*Fi
 	_, err = os.Stat(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			logger.Warn("ExecutionHistoryService", req.RunID, "打开文件位置失败：文件不存在 (type=%s, unitId=%s)", req.FileType, req.UnitID)
 			return &FileLocationResponse{Success: false, Message: "文件不存在"}, nil
 		}
+		logger.Warn("ExecutionHistoryService", req.RunID, "访问文件失败: type=%s, unitId=%s, err=%v", req.FileType, req.UnitID, err)
 		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("访问文件失败: %v", err)}, nil
 	}
 
 	// 4. 委托 OSBridge 打开文件所在位置并选中文件
 	if err := s.getOSBridge().OpenFileLocation(filePath); err != nil {
-		logger.Error("ExecutionHistoryService", "-", "打开文件位置失败: %v", err)
+		logger.Error("ExecutionHistoryService", req.RunID, "打开文件位置失败: %v", err)
 		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("打开失败: %v", err)}, nil
 	}
 
@@ -787,30 +817,34 @@ func (s *ExecutionHistoryService) OpenFileWithDefaultApp(req OpenFileWithDefault
 		FileType: req.FileType,
 	})
 	if err != nil {
+		logger.Warn("ExecutionHistoryService", req.RunID, "解析文件路径失败: type=%s, unitId=%s, err=%v", req.FileType, req.UnitID, err)
 		return &FileLocationResponse{Success: false, Message: err.Error()}, nil
 	}
 
 	if filePath == "" {
+		logger.Warn("ExecutionHistoryService", req.RunID, "打开文件跳过：文件路径为空 (type=%s, unitId=%s)", req.FileType, req.UnitID)
 		return &FileLocationResponse{Success: false, Message: "文件路径为空"}, nil
 	}
 
 	// 2. 验证路径安全性
 	if err := s.validatePathWithinAllowedDir(filePath); err != nil {
-		logger.Error("ExecutionHistoryService", "-", "路径安全验证失败: %v", err)
+		logger.Error("ExecutionHistoryService", req.RunID, "路径安全验证失败: %v", err)
 		return &FileLocationResponse{Success: false, Message: "文件路径不合法"}, nil
 	}
 
 	// 3. 检查文件是否存在
 	if _, err := os.Stat(filePath); err != nil {
 		if os.IsNotExist(err) {
+			logger.Warn("ExecutionHistoryService", req.RunID, "打开文件失败：文件不存在 (type=%s, unitId=%s)", req.FileType, req.UnitID)
 			return &FileLocationResponse{Success: false, Message: "文件不存在"}, nil
 		}
+		logger.Warn("ExecutionHistoryService", req.RunID, "访问文件失败: type=%s, unitId=%s, err=%v", req.FileType, req.UnitID, err)
 		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("访问文件失败: %v", err)}, nil
 	}
 
 	// 4. 委托 OSBridge 使用系统默认应用打开文件（消除 cmd /c start 注入风险）
 	if err := s.getOSBridge().OpenFileWithDefaultApp(filePath); err != nil {
-		logger.Error("ExecutionHistoryService", "-", "打开文件失败: %v", err)
+		logger.Error("ExecutionHistoryService", req.RunID, "打开文件失败: %v", err)
 		return &FileLocationResponse{Success: false, Message: fmt.Sprintf("打开失败: %v", err)}, nil
 	}
 
@@ -822,6 +856,7 @@ func (s *ExecutionHistoryService) GetReportPath(req ReportPathRequest) (*ReportP
 	logger.Debug("ExecutionHistoryService", req.RunID, "获取任务报告路径")
 
 	if s.repo == nil {
+		logger.Error("ExecutionHistoryService", req.RunID, "获取任务报告路径失败：仓库未初始化")
 		return nil, fmt.Errorf("仓库未初始化")
 	}
 
@@ -855,11 +890,13 @@ func (s *ExecutionHistoryService) OpenRunOutputFolder(req RunOutputFolderRequest
 	logger.Info("ExecutionHistoryService", runID, "打开任务回显文件夹")
 
 	if runID == "" {
+		logger.Warn("ExecutionHistoryService", "-", "打开回显文件夹失败：runID 为空")
 		return &FileLocationResponse{Success: false, Message: "runID 不能为空"}, nil
 	}
 
 	folderPath, err := s.resolveRunOutputFolder(runID)
 	if err != nil {
+		logger.Warn("ExecutionHistoryService", runID, "解析回显文件夹失败: %v", err)
 		return &FileLocationResponse{Success: false, Message: err.Error()}, nil
 	}
 
@@ -869,6 +906,7 @@ func (s *ExecutionHistoryService) OpenRunOutputFolder(req RunOutputFolderRequest
 	}
 
 	if !dirExists(folderPath) {
+		logger.Warn("ExecutionHistoryService", runID, "打开回显文件夹失败：目录不存在")
 		return &FileLocationResponse{Success: false, Message: "回显文件夹不存在"}, nil
 	}
 

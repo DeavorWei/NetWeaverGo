@@ -678,6 +678,7 @@ async function loadSettings() {
         theme: rawResult.theme || 'system',
         sshAlgorithms: rawResult.sshAlgorithms || { ...defaultSSHAlgorithms }
       }
+      logger.configure({ minLevel: settings.value.debug || settings.value.verbose ? 'debug' : 'info' })
     }
   } catch (err) {
     logger.error('加载设置失败', 'Settings', err)
@@ -715,6 +716,9 @@ async function saveSettings() {
     const existing = await SettingsAPI.loadSettings()
     const backendSettings = toBackendSettings(settings.value, existing)
     await SettingsAPI.saveSettings(backendSettings)
+    const minLevel = settings.value.debug || settings.value.verbose ? 'debug' : 'info'
+    logger.configure({ minLevel })
+    logger.info(`保存应用设置成功: errorMode=${settings.value.errorMode}, debug=${settings.value.debug}, verbose=${settings.value.verbose}, theme=${settings.value.theme}`, 'Settings')
     showToast('设置已保存')
   } catch (err) {
     logger.error('保存设置失败', 'Settings', err)

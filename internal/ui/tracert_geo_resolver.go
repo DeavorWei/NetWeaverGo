@@ -372,7 +372,7 @@ func (r *TracertGeoResolver) queryGeoInfo(ctx context.Context, ip string) (*icmp
 	url := "http://ip-api.com/json/" + ip + "?lang=zh-CN"
 
 	// 首次请求
-	geoInfo, failType, err := r.doQueryAttempt(ctx, url)
+	geoInfo, failType, err := r.doQueryAttempt(ctx, ip, url)
 	if err == nil {
 		return geoInfo, ""
 	}
@@ -390,12 +390,13 @@ func (r *TracertGeoResolver) queryGeoInfo(ctx context.Context, ip string) (*icmp
 
 	// 网络错误：重试1次
 	logger.Debug("TracertGeoResolver", ip, "首次请求失败，重试: %s", err.Error())
-	geoInfo, failType, err = r.doQueryAttempt(ctx, url)
+	geoInfo, failType, err = r.doQueryAttempt(ctx, ip, url)
 	if err == nil {
 		return geoInfo, ""
 	}
 
 	if errors.Is(err, rateLimitError) {
+		logger.Debug("TracertGeoResolver", ip, "重试仍触发 API 限频(429)")
 		return nil, "rate_limit"
 	}
 
@@ -404,6 +405,9 @@ func (r *TracertGeoResolver) queryGeoInfo(ctx context.Context, ip string) (*icmp
 	}
 
 	// 重试仍然失败
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("TracertGeoResolver", ip, "Geo 查询重试后仍失败: failType=%s, err=%v", failType, err)
+	}
 	if failType != "" {
 		return nil, failType
 	}
@@ -416,8 +420,8 @@ func (r *TracertGeoResolver) queryGeoInfo(ctx context.Context, ip string) (*icmp
 //   - geoInfo: 解析结果
 //   - failType: 失败类型
 //   - err: 错误（rateLimitError 或网络错误）
-func (r *TracertGeoResolver) doQueryAttempt(ctx context.Context, url string) (*icmp.GeoInfo, string, error) {
-	resp, err := r.doSingleRequest(ctx, url)
+func (r *TracertGeoResolver) doQueryAttempt(ctx context.Context, ip, url string) (*icmp.GeoInfo, string, error) {
+	resp, err := r.doSingleRequest(ctx, ip, url)
 	if err != nil {
 		return nil, "", err
 	}
@@ -430,13 +434,17 @@ func (r *TracertGeoResolver) doQueryAttempt(ctx context.Context, url string) (*i
 	}
 
 	// Verbose 日志：响应体读取成功
-	logger.Verbose("TracertGeoResolver", "-", "读取响应体成功, 长度: %d 字节", len(body))
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("TracertGeoResolver", ip, "读取响应体成功, 长度: %d 字节", len(body))
+	}
 
 	// 解析JSON
 	var geoInfo icmp.GeoInfo
 	if err := json.Unmarshal(body, &geoInfo); err != nil {
 		// Verbose 日志：JSON 解析失败，打印原始响应体
-		logger.Verbose("TracertGeoResolver", "-", "解析JSON失败: %v, 原始响应体(前500字符): %s", err, truncateBody(body, 500))
+		if logger.IsVerboseEnabled() {
+			logger.Verbose("TracertGeoResolver", ip, "解析JSON失败: %v, 原始响应体(前500字符): %s", err, truncateBody(body, 500))
+		}
 		return nil, "api_fail", fmt.Errorf("解析JSON失败: %w", err)
 	}
 
@@ -460,25 +468,30 @@ func (r *TracertGeoResolver) doQueryAttempt(ctx context.Context, url string) (*i
 //
 // Parameters:
 //   - ctx: 上下文
+//   - ip: 目标 IP（仅用于日志关联）
 //   - url: 请求URL
 //
 // Returns:
 //   - 200: 返回响应
 //   - 429: 返回 rateLimitError
 //   - 其他: 返回错误
-func (r *TracertGeoResolver) doSingleRequest(ctx context.Context, url string) (*http.Response, error) {
+func (r *TracertGeoResolver) doSingleRequest(ctx context.Context, ip, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败: %w", err)
 	}
 
 	// Verbose 日志：发起 HTTP 请求
-	logger.Verbose("TracertGeoResolver", "-", "发起HTTP请求: %s", url)
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("TracertGeoResolver", ip, "发起HTTP请求: %s", url)
+	}
 
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
 		// Debug 日志：HTTP 请求失败
-		logger.Debug("TracertGeoResolver", "-", "HTTP请求失败: %v, URL: %s", err, url)
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("TracertGeoResolver", ip, "HTTP请求失败: %v, URL: %s", err, url)
+		}
 		return nil, fmt.Errorf("HTTP请求失败: %w", err)
 	}
 
@@ -487,7 +500,9 @@ func (r *TracertGeoResolver) doSingleRequest(ctx context.Context, url string) (*
 	}
 
 	// Debug 日志：非 200 状态码
-	logger.Debug("TracertGeoResolver", "-", "HTTP状态码非200: %d, URL: %s", resp.StatusCode, url)
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("TracertGeoResolver", ip, "HTTP状态码非200: %d, URL: %s", resp.StatusCode, url)
+	}
 
 	// 非200状态码，立即关闭响应体
 	resp.Body.Close()

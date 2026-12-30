@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -169,25 +170,37 @@ func buildExplorerSelectCmdLine(abs string) (string, error) {
 func (b *OSBridge) OpenFileLocation(path string) error {
 	abs, info, err := validateExistingPath(path)
 	if err != nil {
+		logger.Warn("Desktop", "-", "OpenFileLocation 安全校验拒绝: path=%q, err=%v", path, err)
 		return err
 	}
 	fn := b.openLocationFn
 	if fn == nil {
 		fn = openFileLocationPlatform
 	}
-	return fn(abs, info.IsDir())
+	if err := fn(abs, info.IsDir()); err != nil {
+		logger.Error("Desktop", "-", "OpenFileLocation 启动失败: path=%q, isDir=%t, err=%v", abs, info.IsDir(), err)
+		return err
+	}
+	logger.Debug("Desktop", "-", "OpenFileLocation 启动成功: path=%q, isDir=%t", abs, info.IsDir())
+	return nil
 }
 
 func (b *OSBridge) OpenFileWithDefaultApp(path string) error {
 	abs, err := validateDefaultAppFile(path)
 	if err != nil {
+		logger.Warn("Desktop", "-", "OpenFileWithDefaultApp 安全校验拒绝: path=%q, err=%v", path, err)
 		return err
 	}
 	fn := b.openDefaultFn
 	if fn == nil {
 		fn = openDefaultPlatform
 	}
-	return fn(abs)
+	if err := fn(abs); err != nil {
+		logger.Error("Desktop", "-", "OpenFileWithDefaultApp 启动失败: path=%q, err=%v", abs, err)
+		return err
+	}
+	logger.Debug("Desktop", "-", "OpenFileWithDefaultApp 启动成功: path=%q", abs)
+	return nil
 }
 
 // OpenURL 使用系统默认浏览器打开外部 URL。
@@ -196,16 +209,28 @@ func (b *OSBridge) OpenFileWithDefaultApp(path string) error {
 func (b *OSBridge) OpenURL(rawURL string) error {
 	cleaned, err := validateOpenURL(rawURL)
 	if err != nil {
+		logger.Warn("Desktop", "-", "OpenURL 安全校验拒绝: url=%q, err=%v", rawURL, err)
 		return err
 	}
 	if fn := b.openURLFn; fn != nil {
-		return fn(cleaned)
+		if err := fn(cleaned); err != nil {
+			logger.Error("Desktop", "-", "OpenURL 调用失败: url=%q, err=%v", cleaned, err)
+			return err
+		}
+		logger.Debug("Desktop", "-", "OpenURL 启动成功: url=%q", cleaned)
+		return nil
 	}
 	app := application.Get()
 	if app == nil || app.Browser == nil {
+		logger.Error("Desktop", "-", "OpenURL 失败: desktop application is not initialized")
 		return errors.New("desktop application is not initialized")
 	}
-	return app.Browser.OpenURL(cleaned)
+	if err := app.Browser.OpenURL(cleaned); err != nil {
+		logger.Error("Desktop", "-", "OpenURL 调用浏览器失败: url=%q, err=%v", cleaned, err)
+		return err
+	}
+	logger.Debug("Desktop", "-", "OpenURL 启动成功: url=%q", cleaned)
+	return nil
 }
 
 // validateOpenURL 校验并规范化外部 URL；返回规范化后的 http/https URL。
@@ -236,36 +261,59 @@ func validateOpenURL(rawURL string) (string, error) {
 func startCommand(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	if err := cmd.Start(); err != nil {
+		logger.Error("Desktop", "-", "启动外部命令失败: cmd=%s, err=%v", name, err)
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			logger.Debug("Desktop", "-", "外部命令退出异常: cmd=%s, err=%v", name, err)
+		}
+	}()
 	return nil
 }
 
 func (b *OSBridge) SelectFile(title string, filterName string, pattern string) (string, error) {
 	app := application.Get()
 	if app == nil {
+		logger.Error("Desktop", "-", "SelectFile 失败: desktop application is not initialized")
 		return "", errors.New("desktop application is not initialized")
 	}
 	dialog := app.Dialog.OpenFile().SetTitle(title).CanChooseFiles(true).CanChooseDirectories(false)
 	if pattern != "" {
 		dialog.AddFilter(filterName, pattern)
 	}
-	return dialog.PromptForSingleSelection()
+	selected, err := dialog.PromptForSingleSelection()
+	if err != nil {
+		logger.Error("Desktop", "-", "SelectFile 对话框失败: title=%q, err=%v", title, err)
+		return "", err
+	}
+	return selected, nil
 }
 
 func (b *OSBridge) SelectDirectory(title string) (string, error) {
 	app := application.Get()
 	if app == nil {
+		logger.Error("Desktop", "-", "SelectDirectory 失败: desktop application is not initialized")
 		return "", errors.New("desktop application is not initialized")
 	}
-	return app.Dialog.OpenFile().SetTitle(title).CanChooseFiles(false).CanChooseDirectories(true).PromptForSingleSelection()
+	selected, err := app.Dialog.OpenFile().SetTitle(title).CanChooseFiles(false).CanChooseDirectories(true).PromptForSingleSelection()
+	if err != nil {
+		logger.Error("Desktop", "-", "SelectDirectory 对话框失败: title=%q, err=%v", title, err)
+		return "", err
+	}
+	return selected, nil
 }
 
 func (b *OSBridge) SaveFile(title string, defaultFilename string) (string, error) {
 	app := application.Get()
 	if app == nil {
+		logger.Error("Desktop", "-", "SaveFile 失败: desktop application is not initialized")
 		return "", errors.New("desktop application is not initialized")
 	}
-	return app.Dialog.SaveFile().SetMessage(title).SetFilename(defaultFilename).PromptForSingleSelection()
+	selected, err := app.Dialog.SaveFile().SetMessage(title).SetFilename(defaultFilename).PromptForSingleSelection()
+	if err != nil {
+		logger.Error("Desktop", "-", "SaveFile 对话框失败: title=%q, err=%v", title, err)
+		return "", err
+	}
+	return selected, nil
 }

@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-
-	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // JournalLogger 记录结构化执行事件，作为投影与排障的事实源。
@@ -66,7 +64,7 @@ func (l *JournalLogger) WriteRecord(record interface{}) error {
 		return err
 	}
 
-	sanitized := logger.SanitizeText(string(data))
+	sanitized := SanitizeContent("", "", "", string(data))
 
 	l.mu.Lock()
 	defer l.mu.Unlock()

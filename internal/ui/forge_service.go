@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/NetWeaverGo/core/internal/forge"
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // ForgeService 配置构建服务 (Wails Binding)
@@ -25,13 +26,23 @@ func NewForgeService() *ForgeService {
 // BuildConfig 构建配置 (Wails Binding)
 // 前端调用此方法执行配置生成
 func (s *ForgeService) BuildConfig(req *forge.BuildRequest) (*forge.BuildResult, error) {
-	return s.builder.Build(req)
+	res, err := s.builder.Build(req)
+	if err != nil {
+		logger.Warn("ForgeService", "-", "构建配置失败: %v", err)
+		return nil, err
+	}
+	return res, nil
 }
 
 // ExpandValues 展开变量值 (Wails Binding)
 // 前端调用此方法预览语法糖展开结果
 func (s *ForgeService) ExpandValues(req *forge.ExpandRequest) (*forge.ExpandResult, error) {
-	return s.builder.ExpandValues(req)
+	res, err := s.builder.ExpandValues(req)
+	if err != nil {
+		logger.Warn("ForgeService", "-", "展开变量值失败: %v", err)
+		return nil, err
+	}
+	return res, nil
 }
 
 // ForgeIPValidationResult IP验证结果（Forge专用）
@@ -230,6 +241,7 @@ func (s *ForgeService) GenerateBindingPreview(template string, variables []forge
 
 	result, err := s.builder.Build(req)
 	if err != nil {
+		logger.Warn("ForgeService", "-", "生成绑定预览构建配置失败: %v", err)
 		return nil, err
 	}
 
@@ -240,6 +252,7 @@ func (s *ForgeService) GenerateBindingPreview(template string, variables []forge
 
 	expanded, err := forge.ParseVariableValues(variables[0].ValueString)
 	if err != nil {
+		logger.Warn("ForgeService", "-", "生成绑定预览解析变量值失败: %v", err)
 		return nil, err
 	}
 

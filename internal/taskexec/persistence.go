@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
@@ -454,7 +455,7 @@ func (r *GormRepository) GetArtifactsByUnit(ctx context.Context, unitID string) 
 
 // DeleteRun 删除运行记录（含级联删除所有关联数据；L-06 修复：事务内原子防删活跃运行）
 func (r *GormRepository) DeleteRun(ctx context.Context, runID string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var existing TaskRun
 		if err := tx.Select("id", "status").Where("id = ?", runID).First(&existing).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -463,6 +464,7 @@ func (r *GormRepository) DeleteRun(ctx context.Context, runID string) error {
 			return fmt.Errorf("校验运行记录状态失败: %w", err)
 		}
 		if IsActiveRunStatus(existing.Status) {
+			logger.Warn("TaskExecRepo", runID, "拒绝删除活跃运行记录: status=%s", existing.Status)
 			return fmt.Errorf("run %s status=%s: %w", runID, existing.Status, ErrCannotDeleteActiveRun)
 		}
 
@@ -551,6 +553,14 @@ func (r *GormRepository) DeleteRun(ctx context.Context, runID string) error {
 
 		return nil
 	})
+	if err != nil {
+		if !errors.Is(err, ErrCannotDeleteActiveRun) {
+			logger.Error("TaskExecRepo", runID, "删除运行记录失败: %v", err)
+		}
+		return err
+	}
+	logger.Info("TaskExecRepo", runID, "已删除运行记录及其关联数据")
+	return nil
 }
 
 // deleteRunsByIDsInTx 在单事务内原子校验并级联删除指定 runIDs 列表（分批规避 SQLite 999 变量上限）。
@@ -602,7 +612,7 @@ func (r *GormRepository) DeleteAllRuns(ctx context.Context) error {
 
 // DeleteAllRunsBatch 批量删除所有运行记录（单事务，性能优化版本；L-06 修复：事务内原子检查活跃运行）
 func (r *GormRepository) DeleteAllRunsBatch(ctx context.Context) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var activeCount int64
 		if err := tx.Model(&TaskRun{}).
 			Where("status IN ?", []string{string(RunStatusPending), string(RunStatusRunning)}).
@@ -610,6 +620,7 @@ func (r *GormRepository) DeleteAllRunsBatch(ctx context.Context) error {
 			return fmt.Errorf("检查活跃运行记录失败: %w", err)
 		}
 		if activeCount > 0 {
+			logger.Warn("TaskExecRepo", "-", "拒绝批量删除所有运行记录: activeCount=%d", activeCount)
 			return fmt.Errorf("found %d active runs: %w", activeCount, ErrCannotDeleteActiveRun)
 		}
 
@@ -642,11 +653,20 @@ func (r *GormRepository) DeleteAllRunsBatch(ctx context.Context) error {
 
 		return nil
 	})
+	if err != nil {
+		if !errors.Is(err, ErrCannotDeleteActiveRun) {
+			logger.Error("TaskExecRepo", "-", "批量删除所有运行记录失败: %v", err)
+		}
+		return err
+	}
+	logger.Info("TaskExecRepo", "-", "已批量清空所有运行记录及相关表")
+	return nil
 }
 
 // DeleteRunsByKind 按类型删除运行记录（L-06 修复：单事务内原子校验该类型无活跃运行，避免部分删除）
 func (r *GormRepository) DeleteRunsByKind(ctx context.Context, runKind string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var deletedCount int
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var activeCount int64
 		if err := tx.Model(&TaskRun{}).
 			Where("run_kind = ? AND status IN ?", runKind, []string{string(RunStatusPending), string(RunStatusRunning)}).
@@ -654,6 +674,7 @@ func (r *GormRepository) DeleteRunsByKind(ctx context.Context, runKind string) e
 			return fmt.Errorf("检查运行类型 %s 活跃状态失败: %w", runKind, err)
 		}
 		if activeCount > 0 {
+			logger.Warn("TaskExecRepo", "-", "拒绝按类型删除运行记录: runKind=%s, activeCount=%d", runKind, activeCount)
 			return fmt.Errorf("run_kind=%s has %d active runs: %w", runKind, activeCount, ErrCannotDeleteActiveRun)
 		}
 
@@ -661,13 +682,23 @@ func (r *GormRepository) DeleteRunsByKind(ctx context.Context, runKind string) e
 		if err := tx.Model(&TaskRun{}).Where("run_kind = ?", runKind).Pluck("id", &runIDs).Error; err != nil {
 			return fmt.Errorf("获取运行记录列表失败: %w", err)
 		}
+		deletedCount = len(runIDs)
 		return deleteRunsByIDsInTx(tx, runIDs)
 	})
+	if err != nil {
+		if !errors.Is(err, ErrCannotDeleteActiveRun) {
+			logger.Error("TaskExecRepo", "-", "按类型删除运行记录失败: runKind=%s, err=%v", runKind, err)
+		}
+		return err
+	}
+	logger.Info("TaskExecRepo", "-", "已按类型删除运行记录: runKind=%s, count=%d", runKind, deletedCount)
+	return nil
 }
 
 // DeleteRunsByTaskGroup 按任务组删除运行记录（L-06 修复：单事务内原子校验该任务组无活跃运行，避免部分删除）
 func (r *GormRepository) DeleteRunsByTaskGroup(ctx context.Context, taskGroupID uint) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var deletedCount int
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var activeCount int64
 		if err := tx.Model(&TaskRun{}).
 			Where("task_group_id = ? AND status IN ?", taskGroupID, []string{string(RunStatusPending), string(RunStatusRunning)}).
@@ -675,6 +706,7 @@ func (r *GormRepository) DeleteRunsByTaskGroup(ctx context.Context, taskGroupID 
 			return fmt.Errorf("检查任务组 %d 活跃状态失败: %w", taskGroupID, err)
 		}
 		if activeCount > 0 {
+			logger.Warn("TaskExecRepo", "-", "拒绝按任务组删除运行记录: taskGroupID=%d, activeCount=%d", taskGroupID, activeCount)
 			return fmt.Errorf("task_group_id=%d has %d active runs: %w", taskGroupID, activeCount, ErrCannotDeleteActiveRun)
 		}
 
@@ -682,13 +714,23 @@ func (r *GormRepository) DeleteRunsByTaskGroup(ctx context.Context, taskGroupID 
 		if err := tx.Model(&TaskRun{}).Where("task_group_id = ?", taskGroupID).Pluck("id", &runIDs).Error; err != nil {
 			return fmt.Errorf("获取运行记录列表失败: %w", err)
 		}
+		deletedCount = len(runIDs)
 		return deleteRunsByIDsInTx(tx, runIDs)
 	})
+	if err != nil {
+		if !errors.Is(err, ErrCannotDeleteActiveRun) {
+			logger.Error("TaskExecRepo", "-", "按任务组删除运行记录失败: taskGroupID=%d, err=%v", taskGroupID, err)
+		}
+		return err
+	}
+	logger.Info("TaskExecRepo", "-", "已按任务组删除运行记录: taskGroupID=%d, count=%d", taskGroupID, deletedCount)
+	return nil
 }
 
 // AutoMigrate 自动迁移数据库表
 func AutoMigrate(db *gorm.DB) error {
-	return db.AutoMigrate(
+	logger.Info("TaskExecRepo", "-", "开始自动迁移 taskexec 数据库表")
+	err := db.AutoMigrate(
 		&TaskDefinition{},
 		&TaskRun{},
 		&TaskRunStage{},
@@ -714,6 +756,12 @@ func AutoMigrate(db *gorm.DB) error {
 		&models.TaskCEASNode{},
 		&models.BOMWatchlistItem{},
 	)
+	if err != nil {
+		logger.Error("TaskExecRepo", "-", "自动迁移 taskexec 数据库表失败: %v", err)
+		return err
+	}
+	logger.Info("TaskExecRepo", "-", "taskexec 数据库表自动迁移完成")
+	return nil
 }
 
 // EnsureRepository 确保仓库可用

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // TreeEngine 声明式规则树解析引擎
@@ -43,6 +45,10 @@ func (e *TreeEngine) ParseWithTemplate(tpl *CompiledTemplate, rawText string) ([
 
 	// 2. 笛卡尔拍平展开
 	rows := TileResultTree(rootNodes, ruleMap, maxLevel)
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("TreeEngine", "-", "树形解析完成: commandKey=%s roots=%d rows=%d maxLevel=%d",
+			tpl.CommandKey, len(rootNodes), len(rows), maxLevel)
+	}
 	return rows, nil
 }
 
@@ -186,6 +192,10 @@ func CompileTreeRules(rules []TreeRule) ([]*CompiledTreeRule, []*CompiledTreeRul
 
 	// 4. 编译期一次性固化 IsPath 标记（解决 M2：解析期并发写快照导致的数据竞争）
 	markPathNodes(ruleMap)
+
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("TreeEngine", "-", "规则树编译完成: totalRules=%d rootRules=%d", len(compiledList), len(rootRules))
+	}
 
 	return compiledList, rootRules, nil
 }

@@ -3,6 +3,8 @@ package ceas
 import (
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 var (
@@ -35,7 +37,13 @@ func ExtractESN(vendor, series, rawElabel, rawESN string) string {
 			if m := reH3CSN.FindStringSubmatch(rawESN); len(m) > 1 {
 				esn := cleanESN(m[1])
 				if isValidESN(esn) {
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 提取命中: strategy=h3c_display_esn vendor=%s esn=%s", upperVendor, esn)
+					}
 					return esn
+				}
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=h3c_display_esn candidate=%q", esn)
 				}
 			}
 		} else if strings.Contains(upperVendor, "CISCO") {
@@ -43,16 +51,28 @@ func ExtractESN(vendor, series, rawElabel, rawESN string) string {
 			if m := reCiscoSN.FindStringSubmatch(rawESN); len(m) > 1 {
 				esn := cleanESN(m[1])
 				if isValidESN(esn) {
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 提取命中: strategy=cisco_display_esn vendor=%s esn=%s", upperVendor, esn)
+					}
 					return esn
+				}
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=cisco_display_esn candidate=%q", esn)
 				}
 			}
 		}
 
-		for _, re := range reESNPatterns {
+		for i, re := range reESNPatterns {
 			if m := re.FindStringSubmatch(rawESN); len(m) > 1 {
 				esn := cleanESN(m[1])
 				if isValidESN(esn) {
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 提取命中: strategy=generic_display_esn[%d] esn=%s", i, esn)
+					}
 					return esn
+				}
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=generic_display_esn[%d] candidate=%q", i, esn)
 				}
 			}
 		}
@@ -67,7 +87,13 @@ func ExtractESN(vendor, series, rawElabel, rawESN string) string {
 				if bm := reElabelBarCode.FindStringSubmatch(m[1]); len(bm) > 1 {
 					esn := cleanESN(bm[1])
 					if isValidESN(esn) {
+						if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+							logger.Debug("CEAS", "-", "ESN 提取命中: strategy=elabel_wlan series=%s esn=%s", upperSeries, esn)
+						}
 						return esn
+					}
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=elabel_wlan candidate=%q", esn)
 					}
 				}
 			}
@@ -79,7 +105,13 @@ func ExtractESN(vendor, series, rawElabel, rawESN string) string {
 				if bm := reElabelBarCode.FindStringSubmatch(m[1]); len(bm) > 1 {
 					esn := cleanESN(bm[1])
 					if isValidESN(esn) {
+						if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+							logger.Debug("CEAS", "-", "ESN 提取命中: strategy=elabel_ce_s_backplane series=%s esn=%s", upperSeries, esn)
+						}
 						return esn
+					}
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=elabel_ce_s_backplane candidate=%q", esn)
 					}
 				}
 			}
@@ -91,7 +123,13 @@ func ExtractESN(vendor, series, rawElabel, rawESN string) string {
 				if bm := reElabelBarCode.FindStringSubmatch(m[1]); len(bm) > 1 {
 					esn := cleanESN(bm[1])
 					if isValidESN(esn) {
+						if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+							logger.Debug("CEAS", "-", "ESN 提取命中: strategy=elabel_ar_ne_mainboard series=%s esn=%s", upperSeries, esn)
+						}
 						return esn
+					}
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=elabel_ar_ne_mainboard candidate=%q", esn)
 					}
 				}
 			}
@@ -102,7 +140,13 @@ func ExtractESN(vendor, series, rawElabel, rawESN string) string {
 			if bm := reElabelBarCode.FindStringSubmatch(m[1]); len(bm) > 1 {
 				esn := cleanESN(bm[1])
 				if isValidESN(esn) {
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 提取命中: strategy=elabel_fallback_backplane esn=%s", esn)
+					}
 					return esn
+				}
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=elabel_fallback_backplane candidate=%q", esn)
 				}
 			}
 		}
@@ -110,7 +154,13 @@ func ExtractESN(vendor, series, rawElabel, rawESN string) string {
 			if bm := reElabelBarCode.FindStringSubmatch(m[1]); len(bm) > 1 {
 				esn := cleanESN(bm[1])
 				if isValidESN(esn) {
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 提取命中: strategy=elabel_fallback_mainboard esn=%s", esn)
+					}
 					return esn
+				}
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=elabel_fallback_mainboard candidate=%q", esn)
 				}
 			}
 		}
@@ -121,12 +171,21 @@ func ExtractESN(vendor, series, rawElabel, rawESN string) string {
 			if len(bm) > 1 {
 				esn := cleanESN(bm[1])
 				if isValidESN(esn) {
+					if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+						logger.Debug("CEAS", "-", "ESN 提取命中: strategy=elabel_fallback_any_barcode esn=%s", esn)
+					}
 					return esn
+				}
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("CEAS", "-", "ESN 候选值校验被拒: strategy=elabel_fallback_any_barcode candidate=%q", esn)
 				}
 			}
 		}
 	}
 
+	if strings.TrimSpace(rawESN) != "" || strings.TrimSpace(rawElabel) != "" {
+		logger.Warn("CEAS", "-", "未能从回显中提取有效 ESN: vendor=%s series=%s rawESNBytes=%d rawElabelBytes=%d", upperVendor, upperSeries, len(rawESN), len(rawElabel))
+	}
 	return ""
 }
 

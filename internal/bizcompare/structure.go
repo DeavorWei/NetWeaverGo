@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // 结构化键值行模式：`key: value` / `key = value` / `"key": "value"`
@@ -49,6 +51,9 @@ func ExtractStructuredItems(commandKey, category string, lines []string) []Snaps
 			continue
 		}
 		add(line, line)
+	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("BizCompare", "-", "结构化提取业务快照项完成: commandKey=%s category=%s lines=%d items=%d", commandKey, category, len(lines), len(items))
 	}
 	return items
 }

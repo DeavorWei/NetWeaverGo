@@ -105,6 +105,7 @@ func (r *TopologyCommandResolver) SupportedVendors() []string {
 // Resolve 为指定设备生成统一拓扑命令计划。
 func (r *TopologyCommandResolver) Resolve(taskVendor string, device *models.DeviceAsset, overrides []models.TopologyTaskFieldOverride) (*TopologyCommandResolution, error) {
 	if err := EnsureTopologyCommandSeeds(); err != nil {
+		logger.Error("TaskExec", "-", "初始化拓扑厂商命令种子失败: %v", err)
 		return nil, err
 	}
 

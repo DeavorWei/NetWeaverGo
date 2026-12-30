@@ -3,7 +3,6 @@ package taskexec
 import (
 	"context"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/config"
@@ -64,27 +63,27 @@ func (c *defaultRuntimeContext) refreshSnapshot() {
 	pCtx := c.persistenceCtx()
 	run, err := c.repo.GetRun(pCtx, c.runID)
 	if err != nil {
-		log.Printf("[Runtime] refreshSnapshot: GetRun failed, runID=%s, err=%v", c.runID, err)
+		logger.Warn("TaskExec", c.runID, "refreshSnapshot: GetRun 失败: err=%v", err)
 		return
 	}
 	if run == nil {
-		log.Printf("[Runtime] refreshSnapshot: run not found, runID=%s", c.runID)
+		logger.Warn("TaskExec", c.runID, "refreshSnapshot: run 不存在")
 		return
 	}
 
 	stages, err := c.repo.GetStagesByRun(pCtx, c.runID)
 	if err != nil {
-		log.Printf("[Runtime] refreshSnapshot: GetStagesByRun failed, runID=%s, err=%v", c.runID, err)
+		logger.Warn("TaskExec", c.runID, "refreshSnapshot: GetStagesByRun 失败: err=%v", err)
 	}
 
 	units, err := c.repo.GetUnitsByRun(pCtx, c.runID)
 	if err != nil {
-		log.Printf("[Runtime] refreshSnapshot: GetUnitsByRun failed, runID=%s, err=%v", c.runID, err)
+		logger.Warn("TaskExec", c.runID, "refreshSnapshot: GetUnitsByRun 失败: err=%v", err)
 	}
 
 	events, err := c.repo.GetEventsByRun(pCtx, c.runID, 50)
 	if err != nil {
-		log.Printf("[Runtime] refreshSnapshot: GetEventsByRun failed, runID=%s, err=%v", c.runID, err)
+		logger.Warn("TaskExec", c.runID, "refreshSnapshot: GetEventsByRun 失败: err=%v", err)
 	}
 
 	builder := NewSnapshotBuilder()
@@ -107,6 +106,7 @@ func (m *RuntimeManager) GetSnapshot(runID string) (*ExecutionSnapshot, error) {
 	}
 	fallback, err := m.loadSnapshotFromRepo(runID)
 	if err != nil {
+		logger.Warn("TaskExec", runID, "GetSnapshot 内存未命中且回源 DB 失败: %v", err)
 		return nil, fmt.Errorf("snapshot not found: %s", runID)
 	}
 	m.enrichSnapshotWithLogs(runID, fallback)
@@ -127,9 +127,18 @@ func (m *RuntimeManager) loadSnapshotFromRepo(runID string) (*ExecutionSnapshot,
 	if !RunStatus(run.Status).IsTerminal() {
 		return nil, fmt.Errorf("run %s is not terminal and absent from snapshot hub", runID)
 	}
-	stages, _ := m.repo.GetStagesByRun(ctx, runID)
-	units, _ := m.repo.GetUnitsByRun(ctx, runID)
-	events, _ := m.repo.GetEventsByRun(ctx, runID, 50)
+	stages, err := m.repo.GetStagesByRun(ctx, runID)
+	if err != nil {
+		logger.Warn("TaskExec", runID, "loadSnapshotFromRepo: 读取 stages 失败: %v", err)
+	}
+	units, err := m.repo.GetUnitsByRun(ctx, runID)
+	if err != nil {
+		logger.Warn("TaskExec", runID, "loadSnapshotFromRepo: 读取 units 失败: %v", err)
+	}
+	events, err := m.repo.GetEventsByRun(ctx, runID, 50)
+	if err != nil {
+		logger.Warn("TaskExec", runID, "loadSnapshotFromRepo: 读取 events 失败: %v", err)
+	}
 	return NewSnapshotBuilder().Build(run, stages, units, events), nil
 }
 
@@ -358,12 +367,14 @@ func (m *RuntimeManager) CancelRun(runID string) error {
 
 	run, err := m.repo.GetRun(context.Background(), runID)
 	if err != nil {
+		logger.Warn("TaskExec", runID, "CancelRun 读取运行记录失败: %v", err)
 		return fmt.Errorf("运行实例不存在: %s", runID)
 	}
 	if RunStatus(run.Status).IsTerminal() {
 		return nil
 	}
 
+	logger.Warn("TaskExec", runID, "运行实例不在内存中，执行补偿取消: status=%s", run.Status)
 	now := time.Now()
 	if updateErr := applyCompensationCancellation(m.repo, runID, now); updateErr != nil {
 		return fmt.Errorf("补偿取消运行失败: %w", updateErr)
@@ -424,7 +435,9 @@ func (m *RuntimeManager) projectCancellationToStages(runtimeCtx *defaultRuntimeC
 func (m *RuntimeManager) reconcileCancelledStage(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stageID string) {
 	pCtx := runtimeCtx.persistenceCtx()
 	plannedTotal := 0
-	if stage, sErr := m.repo.GetStage(pCtx, stageID); sErr == nil && stage != nil {
+	if stage, sErr := m.repo.GetStage(pCtx, stageID); sErr != nil {
+		logger.Warn("TaskExec", runtimeCtx.runID, "reconcileCancelledStage 读取 Stage 失败: stage=%s, err=%v", stageID, sErr)
+	} else if stage != nil {
 		plannedTotal = stage.TotalUnits
 	}
 	units, err := m.repo.GetUnitsByStage(pCtx, stageID)
@@ -442,7 +455,9 @@ func (m *RuntimeManager) reconcileCancelledStage(runtimeCtx *defaultRuntimeConte
 func (m *RuntimeManager) reconcileFailedStageUnits(runtimeCtx *defaultRuntimeContext, handler *ErrorHandler, stageID, reason string) {
 	pCtx := runtimeCtx.persistenceCtx()
 	plannedTotal := 0
-	if stage, sErr := m.repo.GetStage(pCtx, stageID); sErr == nil && stage != nil {
+	if stage, sErr := m.repo.GetStage(pCtx, stageID); sErr != nil {
+		logger.Warn("TaskExec", runtimeCtx.runID, "reconcileFailedStageUnits 读取 Stage 失败: stage=%s, err=%v", stageID, sErr)
+	} else if stage != nil {
 		plannedTotal = stage.TotalUnits
 	}
 	units, err := m.repo.GetUnitsByStage(pCtx, stageID)
@@ -510,7 +525,11 @@ func (m *RuntimeManager) reconcileNonTerminalOnAbortOrPanic(runtimeCtx *defaultR
 		}
 		if status == StageStatusFailed {
 			units, uErr := m.repo.GetUnitsByStage(pCtx, stage.ID)
-			if uErr != nil || !hasNonTerminalUnits(units) {
+			if uErr != nil {
+				logger.Warn("TaskExec", runID, "reconcileNonTerminalOnAbortOrPanic 读取 Stage Unit 失败: stage=%s, err=%v", stage.ID, uErr)
+				continue
+			}
+			if !hasNonTerminalUnits(units) {
 				continue
 			}
 		}

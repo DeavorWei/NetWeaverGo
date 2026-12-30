@@ -79,6 +79,10 @@ func (m *StreamMatcher) ApplyPolicy(p *MatchPolicy) {
 	if m.Shadow != nil {
 		m.Shadow.SetNewRules(m.Rules)
 	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("Matcher", "-", "已应用匹配策略: vendor=%s scene=%s deviceType=%s prompts=%d pagers=%d errorRules=%d confirms=%d",
+			p.Vendor, p.Scene, p.DeviceType, len(m.PromptPatterns), len(m.PaginationPrompts), len(m.Rules), len(m.ConfirmPatterns))
+	}
 }
 
 // ShadowMetrics 返回影子对比统计指标（未启用影子模式时 ok=false）
@@ -102,6 +106,9 @@ func (m *StreamMatcher) EnableShadowMode(enabled bool) {
 		m.Shadow.SetEnabled(enabled)
 		m.Shadow.SetNewRules(m.Rules)
 	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("Matcher", "-", "影子对比模式切换: enabled=%v newRules=%d", enabled, len(m.Rules))
+	}
 }
 
 // SetPrompts 设置提示符后缀
@@ -124,9 +131,12 @@ func (m *StreamMatcher) SetPromptPatterns(patterns []string) {
 	defer m.mu.Unlock()
 	m.PromptPatterns = make([]*regexp.Regexp, 0, len(patterns))
 	for _, pattern := range patterns {
-		if re, err := regexp.Compile(pattern); err == nil {
-			m.PromptPatterns = append(m.PromptPatterns, re)
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			logger.Warn("Matcher", "-", "提示符正则编译失败(已跳过): pattern=%q err=%v", pattern, err)
+			continue
 		}
+		m.PromptPatterns = append(m.PromptPatterns, re)
 	}
 }
 
@@ -158,9 +168,12 @@ func (m *StreamMatcher) ConfigureFromProfile(promptSuffixes []string, promptPatt
 	if len(promptPatterns) > 0 {
 		m.PromptPatterns = make([]*regexp.Regexp, 0, len(promptPatterns))
 		for _, pattern := range promptPatterns {
-			if re, err := regexp.Compile(pattern); err == nil {
-				m.PromptPatterns = append(m.PromptPatterns, re)
+			re, err := regexp.Compile(pattern)
+			if err != nil {
+				logger.Warn("Matcher", "-", "画像提示符正则编译失败(已跳过): pattern=%q err=%v", pattern, err)
+				continue
 			}
+			m.PromptPatterns = append(m.PromptPatterns, re)
 		}
 	}
 	if len(confirmPatterns) > 0 && len(confirmPatterns[0]) > 0 {
@@ -182,7 +195,10 @@ func (m *StreamMatcher) MatchErrorRule(line string) (bool, *ErrorRule) {
 	defer m.mu.RUnlock()
 	for _, rule := range m.Rules {
 		if rule.Pattern.MatchString(line) {
-			logger.Verbose("Matcher", "-", "行 `%s` 命中了错误规则 [%s]", line, rule.Name)
+			if logger.IsVerboseEnabled() {
+				logger.Verbose("Matcher", "-", "行命中错误规则: rule=%s severity=%s vendor=%s line=%q",
+					rule.Name, rule.Severity.String(), rule.Vendor, truncateString(line, 200))
+			}
 			// 在此简单返回命中的首个规则。可以通过重排序保证 critical 优先
 			return true, &rule
 		}
@@ -214,6 +230,9 @@ func (m *StreamMatcher) MatchPrompt(chunk string) (bool, string) {
 	// 这处理了分页符和提示符在同一 chunk 或相邻 chunk 的情况
 	for _, paginationPrompt := range m.PaginationPrompts {
 		if strings.Contains(cleanChunk, paginationPrompt) {
+			if logger.IsVerboseEnabled() {
+				logger.Verbose("Matcher", "-", "检测到分页符，抑制提示符判定: pager=%q line=%q", paginationPrompt, truncateString(promptLine, 120))
+			}
 			return false, ""
 		}
 	}
@@ -295,7 +314,6 @@ func (m *StreamMatcher) IsPromptStrict(line string) bool {
 			prefix := line[:idx]
 			// 主机名不能包含空格且必须包含字母或数字，前缀必须是已知的（或为空）
 			if inner != "" && !strings.Contains(inner, " ") && hasAlphaNumeric(inner) && isValidPromptPrefix(prefix) {
-				//logger.Verbose("Matcher", "-", "严格模式检测到华为尖括号格式提示符: '%s'", line)
 				return true
 			}
 		}
@@ -309,7 +327,6 @@ func (m *StreamMatcher) IsPromptStrict(line string) bool {
 			prefix := line[:idx]
 			// 主机名不能包含空格且必须包含字母或数字，前缀必须是已知的（或为空）
 			if inner != "" && !strings.Contains(inner, " ") && hasAlphaNumeric(inner) && isValidPromptPrefix(prefix) {
-				//logger.Verbose("Matcher", "-", "严格模式检测到方括号格式提示符: '%s'", line)
 				return true
 			}
 		}
@@ -322,7 +339,6 @@ func (m *StreamMatcher) IsPromptStrict(line string) bool {
 			prefix := strings.TrimSuffix(line, suffix)
 			// 主机名不能包含空格、必须包含字母或数字，不能包含 < 或 [（排除华为格式的变体）
 			if prefix != "" && !strings.Contains(prefix, " ") && !strings.Contains(prefix, "<") && !strings.Contains(prefix, "[") && hasAlphaNumeric(prefix) {
-				//logger.Verbose("Matcher", "-", "严格模式检测到特权模式提示符: '%s'", line)
 				return true
 			}
 		}
@@ -336,7 +352,6 @@ func (m *StreamMatcher) IsPromptStrict(line string) bool {
 	defer m.mu.RUnlock()
 	for _, pattern := range m.PromptPatterns {
 		if pattern.MatchString(line) {
-			//logger.Verbose("Matcher", "-", "严格模式正则匹配到了提示符: '%s'", pattern.String())
 			return true
 		}
 	}
@@ -351,7 +366,6 @@ func (m *StreamMatcher) IsPaginationPrompt(chunk string) bool {
 	defer m.mu.RUnlock()
 	for _, prompt := range m.PaginationPrompts {
 		if strings.Contains(cleanChunk, prompt) {
-			//logger.Verbose("Matcher", "-", "探测到了分页拦截符: '%s'", prompt)
 			return true
 		}
 	}

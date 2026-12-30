@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/xuri/excelize/v2"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -72,14 +73,17 @@ type BindingSpreadsheetParseResult struct {
 func (s *TaskGroupService) ParseBindingSpreadsheet(filePath string) (*BindingSpreadsheetParseResult, error) {
 	absPath, resolvedPath, fileType, err := validateBindingImportPath(filePath)
 	if err != nil {
+		logger.Warn("TaskGroupService", "-", "解析子任务绑定表格路径校验被拒绝: err=%v", err)
 		return nil, err
 	}
 	if s == nil || s.repo == nil {
+		logger.Error("TaskGroupService", "-", "解析子任务绑定表格失败：设备仓库未初始化")
 		return nil, errors.New("设备仓库未初始化，无法校验设备资产")
 	}
 
 	assets, err := s.repo.FindAll()
 	if err != nil {
+		logger.Error("TaskGroupService", "-", "解析子任务绑定表格加载设备资产失败: %v", err)
 		return nil, fmt.Errorf("加载设备资产失败: %w", err)
 	}
 	deviceByIP := buildBindingDeviceIPIndex(assets)
@@ -94,17 +98,21 @@ func (s *TaskGroupService) ParseBindingSpreadsheet(filePath string) (*BindingSpr
 	if fileType == "xlsx" {
 		sheets, parseErr := parseBindingXLSX(resolvedPath, deviceByIP)
 		if parseErr != nil {
+			logger.Error("TaskGroupService", "-", "解析子任务绑定 Excel 失败: file=%s, err=%v", result.FileName, parseErr)
 			return nil, parseErr
 		}
 		result.Sheets = sheets
+		logger.Info("TaskGroupService", "-", "解析子任务绑定表格完成: file=%s, type=xlsx, sheets=%d", result.FileName, len(sheets))
 		return result, nil
 	}
 
 	rows, err := readBindingCSV(resolvedPath)
 	if err != nil {
+		logger.Error("TaskGroupService", "-", "解析子任务绑定 CSV 失败: file=%s, err=%v", result.FileName, err)
 		return nil, err
 	}
 	result.Sheets = append(result.Sheets, parseBindingSpreadsheetRows("CSV", rows, deviceByIP))
+	logger.Info("TaskGroupService", "-", "解析子任务绑定表格完成: file=%s, type=csv, rows=%d", result.FileName, len(rows))
 	return result, nil
 }
 
@@ -112,6 +120,7 @@ func (s *TaskGroupService) ParseBindingSpreadsheet(filePath string) (*BindingSpr
 func (s *TaskGroupService) ExportBindingExcelTemplate(targetPath string) (string, error) {
 	absPath, err := prepareBindingExportPath(targetPath)
 	if err != nil {
+		logger.Warn("TaskGroupService", "-", "导出子任务绑定模板路径校验被拒绝: err=%v", err)
 		return "", err
 	}
 
@@ -175,8 +184,10 @@ func (s *TaskGroupService) ExportBindingExcelTemplate(targetPath string) (string
 	}
 
 	if err := f.SaveAs(absPath); err != nil {
+		logger.Error("TaskGroupService", "-", "保存子任务绑定 Excel 模板失败: file=%s, err=%v", filepath.Base(absPath), err)
 		return "", fmt.Errorf("保存 Excel 模板失败: %w", err)
 	}
+	logger.Info("TaskGroupService", "-", "导出子任务绑定 Excel 模板成功: file=%s", filepath.Base(absPath))
 	return absPath, nil
 }
 

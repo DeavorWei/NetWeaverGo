@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -150,33 +151,36 @@ func (m *ServerManager) SetLogPublisher(p eventport.Publisher) {
 
 // emitLog 发送日志事件到前端，同时写入日志文件
 func (m *ServerManager) emitLog(event LogEvent) {
-	m.eventMu.Lock()
-	defer m.eventMu.Unlock()
-
 	// 确保时间戳已设置
 	if event.Timestamp == 0 {
 		event.Timestamp = time.Now().UnixMilli()
 	}
 
-	// 构建日志模块名
-	module := fmt.Sprintf("FileServer:%s", event.Protocol)
+	// 统一归一化日志模块名：FileServer:<UPPER_PROTOCOL>
+	module := "FileServer"
+	if event.Protocol != "" {
+		module = "FileServer:" + strings.ToUpper(string(event.Protocol))
+	}
 
-	// 同步写入日志文件（确保所有事件都落盘）
+	if m != nil {
+		m.eventMu.Lock()
+		defer m.eventMu.Unlock()
+	}
+
+	// 同步写入日志文件（作为用户可见事件的单一落盘通道）
 	switch event.Level {
 	case LogLevelError:
 		logger.Error(module, event.ClientIP, "%s", event.Message)
 	case LogLevelWarn:
 		logger.Warn(module, event.ClientIP, "%s", event.Message)
-	case LogLevelSuccess:
-		logger.Info(module, event.ClientIP, "%s", event.Message)
-	case LogLevelInfo:
+	case LogLevelSuccess, LogLevelInfo:
 		logger.Info(module, event.ClientIP, "%s", event.Message)
 	default:
 		logger.Info(module, event.ClientIP, "%s", event.Message)
 	}
 
 	// 通过端口发布事件，由调用方决定传输方式。
-	if m.logPublisher != nil {
+	if m != nil && m.logPublisher != nil {
 		m.logPublisher.Publish("fileserver:log", event)
 	}
 }
@@ -186,11 +190,13 @@ func safeGo(protocol Protocol, name string, fn func()) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				logger.Error("FileServer", "-", "[%s] Goroutine 发生 panic: %v", name, r)
-				logger.Error("FileServer", "-", "[%s] Panic 堆栈:\n%s", name, string(debug.Stack()))
+				module := "FileServer"
+				if protocol != "" {
+					module = "FileServer:" + strings.ToUpper(string(protocol))
+				}
+				stack := string(debug.Stack())
 
 				// 尝试通知前端发生错误，防止程序静默崩溃
-				// 通过全局管理器发送错误事件
 				if manager := getGlobalManager(); manager != nil {
 					manager.emitLog(LogEvent{
 						Level:    LogLevelError,
@@ -198,6 +204,9 @@ func safeGo(protocol Protocol, name string, fn func()) {
 						Action:   ActionError,
 						Message:  fmt.Sprintf("[%s] 内部错误: %v", name, r),
 					})
+					logger.Error(module, "-", "[%s] Panic 堆栈:\n%s", name, stack)
+				} else {
+					logger.Error(module, "-", "[%s] Goroutine 发生 panic: %v\n%s", name, r, stack)
 				}
 			}
 		}()
@@ -240,14 +249,13 @@ func (m *ServerManager) StartServer(protocol Protocol, config *models.FileServer
 	logger.Verbose("FileServer", "-", "正在创建 %s 服务器实例...", protocol)
 	server, err := m.createServer(protocol)
 	if err != nil {
-		logger.Error("FileServer", "-", "创建 %s 服务器实例失败: %v", protocol, err)
 		return err
 	}
 
-	// 在全局锁外启动服务器
+	// 在全局锁外启动服务器（启停事件由各协议服务器统一通过 emitLog 上报一次）
 	logger.Verbose("FileServer", "-", "正在启动 %s 服务器 (端口: %d, 根目录: %s)...", protocol, config.Port, config.HomeDir)
 	if err := server.Start(config); err != nil {
-		logger.Error("FileServer", "-", "启动 %s 服务器失败: %v", protocol, err)
+		logger.Debug("FileServer", "-", "启动 %s 服务器失败: %v", protocol, err)
 		return err
 	}
 
@@ -255,15 +263,6 @@ func (m *ServerManager) StartServer(protocol Protocol, config *models.FileServer
 	m.servers[protocol] = server
 	m.configs[protocol] = config
 	m.mu.Unlock()
-
-	logger.Info("FileServer", "-", "%s 服务器已成功启动，监听端口 %d", protocol, config.Port)
-
-	m.emitLog(LogEvent{
-		Level:    LogLevelInfo,
-		Protocol: protocol,
-		Action:   ActionConnect,
-		Message:  fmt.Sprintf("%s 服务器已启动，监听端口 %d", protocol, config.Port),
-	})
 
 	return nil
 }
@@ -287,18 +286,9 @@ func (m *ServerManager) StopServer(protocol Protocol) error {
 
 	logger.Verbose("FileServer", "-", "正在停止 %s 服务器...", protocol)
 	if err := server.Stop(); err != nil {
-		logger.Error("FileServer", "-", "停止 %s 服务器失败: %v", protocol, err)
+		logger.Debug("FileServer", "-", "停止 %s 服务器失败: %v", protocol, err)
 		return err
 	}
-
-	logger.Info("FileServer", "-", "%s 服务器已成功停止", protocol)
-
-	m.emitLog(LogEvent{
-		Level:    LogLevelInfo,
-		Protocol: protocol,
-		Action:   ActionDisconnect,
-		Message:  fmt.Sprintf("%s 服务器已停止", protocol),
-	})
 
 	return nil
 }
@@ -310,12 +300,9 @@ func (m *ServerManager) IsRunning(protocol Protocol) bool {
 	m.mu.RUnlock()
 
 	if !exists {
-		logger.Verbose("FileServer", "-", "IsRunning: %s 服务器实例不存在", protocol)
 		return false
 	}
-	running := server.IsRunning()
-	logger.Verbose("FileServer", "-", "IsRunning: %s 服务器运行状态=%v", protocol, running)
-	return running
+	return server.IsRunning()
 }
 
 // DisconnectAll 断开指定协议服务器的所有客户端连接（锁外执行避免阻塞全局读锁）
@@ -355,11 +342,13 @@ func (m *ServerManager) StopAll() error {
 	m.mu.RUnlock()
 
 	logger.Info("FileServer", "-", "正在停止所有文件服务器 (检查 %d 个协议)", len(protoSet))
+	startTime := time.Now()
 
 	var (
-		wg    sync.WaitGroup
-		errMu sync.Mutex
-		errs  []error
+		wg      sync.WaitGroup
+		errMu   sync.Mutex
+		errs    []error
+		stopped atomic.Int32
 	)
 	for protocol := range protoSet {
 		wg.Add(1)
@@ -381,19 +370,14 @@ func (m *ServerManager) StopAll() error {
 				errMu.Lock()
 				errs = append(errs, fmt.Errorf("停止 %s 服务器失败: %w", proto, err))
 				errMu.Unlock()
-				logger.Error("FileServer", "-", "停止 %s 服务器失败: %v", proto, err)
 				return
 			}
-			logger.Info("FileServer", "-", "%s 服务器已停止", proto)
-			m.emitLog(LogEvent{
-				Level:    LogLevelInfo,
-				Protocol: proto,
-				Action:   ActionDisconnect,
-				Message:  fmt.Sprintf("%s 服务器已停止", proto),
-			})
+			stopped.Add(1)
 		}(protocol)
 	}
 	wg.Wait()
+	logger.Info("FileServer", "-", "停止所有文件服务器完成: stopped=%d errors=%d elapsed=%v",
+		stopped.Load(), len(errs), time.Since(startTime).Round(time.Millisecond))
 	return errors.Join(errs...)
 }
 
@@ -420,7 +404,15 @@ func (m *ServerManager) GetConfig(protocol Protocol) *models.FileServerConfig {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	config := m.configs[protocol]
-	logger.Verbose("FileServer", "-", "GetConfig: %s 配置=%+v", protocol, config)
+	if logger.IsVerboseEnabled() {
+		if config == nil {
+			logger.Verbose("FileServer", "-", "GetConfig: protocol=%s config=<nil>", protocol)
+		} else {
+			logger.Verbose("FileServer", "-", "GetConfig: protocol=%s bindHost=%s port=%d homeDir=%s username=%s allowGet=%v allowPut=%v allowDel=%v allowRename=%v hasPassword=%v",
+				protocol, config.BindHost, config.Port, config.HomeDir, config.Username,
+				config.AllowGet, config.AllowPut, config.AllowDel, config.AllowRename, config.Password != "")
+		}
+	}
 	return config
 }
 

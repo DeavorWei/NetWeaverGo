@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { createModuleLogger } from '@/utils/logger';
+
+const log = createModuleLogger('PacketDocPanel');
 import { Library, ListTree, LoaderCircle, Search, X } from '@lucide/vue';
 import { Badge, Button, Dialog, EmptyState, Input, Tabs, Tooltip } from '@/shared/components/ui';
 import {
@@ -193,6 +196,9 @@ async function loadFigures(html: string): Promise<void> {
       if (SAFE_FIGURE_DATA_URL_RE.test(dataUrl) && dataUrl !== PLACEHOLDER) {
         figureCache.set(path, dataUrl);
       } else {
+        if (dataUrl !== '' && dataUrl !== PLACEHOLDER) {
+          log.warn(`协议文档配图未通过安全 URL 校验，已替换为占位图: path=${path}`);
+        }
         figureCache.set(path, PLACEHOLDER);
       }
     } catch {

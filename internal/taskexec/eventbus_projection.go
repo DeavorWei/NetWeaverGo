@@ -3,12 +3,21 @@ package taskexec
 import (
 	"sort"
 	"time"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 func (h *SnapshotHub) AppendEvent(event *TaskEvent) bool {
 	if event == nil || event.RunID == "" {
 		return false
 	}
+
+	var fullSyncLimit int
+	defer func() {
+		if fullSyncLimit > 0 {
+			logger.Warn("TaskExec", event.RunID, "快照增量队列超限 (%d)，已切换为全量同步模式", fullSyncLimit)
+		}
+	}()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -33,7 +42,7 @@ func (h *SnapshotHub) AppendEvent(event *TaskEvent) bool {
 	if len(snapshot.Events) > 0 {
 		snapshot.Events[0].Seq = snapshot.LastRunSeq
 		opEvent := snapshot.Events[0].Clone()
-		h.enqueueDeltaOpLocked(event.RunID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpEventAppend, Event: &opEvent})
+		fullSyncLimit = h.enqueueDeltaOpLocked(event.RunID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpEventAppend, Event: &opEvent})
 	}
 	return true
 }
@@ -76,13 +85,13 @@ func (h *SnapshotHub) resetDeltaQueueLocked(runID string) {
 	delete(h.pendingBaseSeq, runID)
 }
 
-func (h *SnapshotHub) enqueueDeltaOpLocked(runID string, baseSeq uint64, op SnapshotDeltaOp) {
+func (h *SnapshotHub) enqueueDeltaOpLocked(runID string, baseSeq uint64, op SnapshotDeltaOp) int {
 	if runID == "" {
-		return
+		return 0
 	}
 	// L-14 修复：若已进入强制全量同步模式，停止继续累积无用 delta
 	if h.forceFullSync[runID] {
-		return
+		return 0
 	}
 	limit := h.maxPendingOps
 	if limit <= 0 {
@@ -93,12 +102,13 @@ func (h *SnapshotHub) enqueueDeltaOpLocked(runID string, baseSeq uint64, op Snap
 		h.pendingOps[runID] = nil
 		delete(h.pendingBaseSeq, runID)
 		h.forceFullSync[runID] = true
-		return
+		return limit
 	}
 	if len(h.pendingOps[runID]) == 0 {
 		h.pendingBaseSeq[runID] = baseSeq
 	}
 	h.pendingOps[runID] = append(h.pendingOps[runID], cloneSnapshotDeltaOp(op))
+	return 0
 }
 
 func cloneSnapshotDeltaOp(op SnapshotDeltaOp) SnapshotDeltaOp {

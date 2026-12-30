@@ -118,6 +118,10 @@ import { Toaster } from "@/shared/components/ui";
 import { NAV_GROUPS, SYSTEM_NAV_ITEMS } from "@/config/navigation";
 import { useTheme } from "@/composables/useTheme";
 import { useTaskexecStore } from "@/stores/taskexecStore";
+import { SettingsAPI } from "@/services/api";
+import { getLogger } from "@/utils/logger";
+
+const logger = getLogger();
 
 const router = useRouter();
 const route = useRoute();
@@ -141,21 +145,50 @@ watch(
 
 function handleNav(key: string) {
   activeKey.value = key;
-  router.push({ name: key });
+  router.push({ name: key }).catch((err) => {
+    logger.warn(`导航跳转失败: target=${key}`, "App", err);
+  });
+}
+
+let preloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function syncLoggerMinLevel() {
+  try {
+    const settings = await SettingsAPI.loadSettings();
+    if (settings) {
+      const raw = settings as unknown as { debug?: boolean; verbose?: boolean };
+      const minLevel = raw.debug || raw.verbose ? "debug" : "info";
+      logger.configure({ minLevel });
+    }
+  } catch (err) {
+    logger.warn("启动时同步日志级别配置失败，保持默认 info", "App", err);
+  }
 }
 
 onMounted(() => {
+  void syncLoggerMinLevel();
   taskexecStore.initListeners();
 
   // 预加载高频页面，提升用户体验
-  setTimeout(() => {
-    import("@/views/Devices.vue");
-    import("@/views/Tasks.vue");
-    import("@/views/TaskExecution.vue");
+  preloadTimer = setTimeout(() => {
+    preloadTimer = null;
+    import("@/views/Devices.vue").catch((err) =>
+      logger.warn("预加载 Devices 页面失败", "App", err),
+    );
+    import("@/views/Tasks.vue").catch((err) =>
+      logger.warn("预加载 Tasks 页面失败", "App", err),
+    );
+    import("@/views/TaskExecution.vue").catch((err) =>
+      logger.warn("预加载 TaskExecution 页面失败", "App", err),
+    );
   }, 1000);
 });
 
 onUnmounted(() => {
+  if (preloadTimer !== null) {
+    clearTimeout(preloadTimer);
+    preloadTimer = null;
+  }
   taskexecStore.cleanupListeners();
 });
 </script>

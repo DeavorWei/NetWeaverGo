@@ -25,8 +25,9 @@ type Runner struct {
 	confirmPolicy   string
 	validateModel   string
 	eventCallback   func(ExecutionEvent)
-	sessionSeq      uint64
-	totalBizCmds    int
+	sessionSeq       uint64
+	totalBizCmds     int
+	riskOffLogged    bool
 }
 
 // RunnerConfig configures a linear plan Runner.
@@ -134,9 +135,12 @@ func (r *Runner) RunInitCommands(ctx context.Context, preCmds, disablePagerCmds,
 		{cmds: extraCmds, abortOnError: false, label: "extra_init"},
 	}
 
+	logger.Debug("Runner", r.deviceIP(), "开始执行初始化命令: pre=%d disablePager=%d extra=%d defaultTimeout=%v",
+		len(preCmds), len(disablePagerCmds), len(extraCmds), defaultTimeout)
 	for _, g := range groups {
 		for _, planned := range g.cmds {
 			if ctx.Err() != nil {
+				logger.Warn("Runner", r.deviceIP(), "初始化命令执行被取消: group=%s elapsed=%v err=%v", g.label, initDuration, ctx.Err())
 				return initDuration, ctx.Err()
 			}
 			timeout := planned.Timeout
@@ -148,28 +152,34 @@ func (r *Runner) RunInitCommands(ctx context.Context, preCmds, disablePagerCmds,
 			}
 
 			ex, err := r.channel.SendCommand(ctx, planned.Command, SendOptions{
-				Index:         -1,
-				TotalTimeout:  timeout,
-				ConfirmPolicy: r.confirmPolicy,
-				ValidateModel: r.validateModel,
+				Index:          -1,
+				TotalTimeout:   timeout,
+				ConfirmPolicy:  r.confirmPolicy,
+				ValidateModel:  r.validateModel,
 				ConfirmHandler: r.makeConfirmHandler(-1, planned.Command),
 			})
 			if ex != nil && ex.Result != nil {
 				initDuration += ex.Result.Duration
 			}
+			safeCmd := sanitizeCmdForLog(r.vendor(), planned.Command)
 			if err != nil {
+				logger.Error("Runner", r.deviceIP(), "初始化命令执行异常: group=%s cmd=%q err=%v", g.label, safeCmd, err)
 				return initDuration, fmt.Errorf("初始化命令(%s) %q 执行失败: %w", g.label, planned.Command, err)
 			}
 			if ex != nil && ex.Result != nil && !ex.Result.Success {
 				if g.abortOnError {
+					logger.Error("Runner", r.deviceIP(), "前置初始化命令失败中止: group=%s cmd=%q err=%s",
+						g.label, safeCmd, sanitizeCmdForLog(r.vendor(), ex.Result.ErrorMessage))
 					return initDuration, fmt.Errorf("%w: 初始化命令(%s) %q 失败: %s",
 						ErrDeviceCommandFailed, g.label, planned.Command, ex.Result.ErrorMessage)
 				}
 				logger.Warn("Runner", r.deviceIP(), "初始化命令(%s) %q 未成功（已忽略并保留自动翻页兜底）: %s",
-					g.label, planned.Command, ex.Result.ErrorMessage)
+					g.label, safeCmd, sanitizeCmdForLog(r.vendor(), ex.Result.ErrorMessage))
 			}
 		}
 	}
+	logger.Info("Runner", r.deviceIP(), "初始化命令执行完成: pre=%d disablePager=%d extra=%d initDuration=%v",
+		len(preCmds), len(disablePagerCmds), len(extraCmds), initDuration)
 	return initDuration, nil
 }
 
@@ -179,6 +189,7 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 		ctx = context.Background()
 	}
 	r.totalBizCmds = len(plan.Commands)
+	r.riskOffLogged = false
 	results := make([]*CommandResult, 0, len(plan.Commands))
 
 	if len(plan.Commands) == 0 {
@@ -187,6 +198,7 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 
 	for i, planned := range plan.Commands {
 		if ctx.Err() != nil {
+			logger.Warn("Runner", r.deviceIP(), "执行计划被上下文取消: completed=%d/%d err=%v", i, len(plan.Commands), ctx.Err())
 			return results, ctx.Err()
 		}
 		if !r.channel.IsHealthy() {
@@ -194,10 +206,12 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 			if reason == "" {
 				reason = "channel_unhealthy"
 			}
+			logger.Error("Runner", r.deviceIP(), "通道不健康中止执行计划: completed=%d/%d reason=%s", i, len(plan.Commands), reason)
 			return results, fmt.Errorf("%w: %s", ErrSessionTainted, reason)
 		}
 
 		cmdText, inlineTimeout := parseInlineCommand(planned.Command)
+		safeCmd := sanitizeCmdForLog(r.vendor(), cmdText)
 		effectiveContinue := plan.ContinueOnCmdError && !planned.StopOnError
 
 		// 1. Risk Command Gate (bypass / trust / warn / enforce).
@@ -237,11 +251,14 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 		cacheEnabled := r.isCacheEnabled()
 		if cacheEnabled && r.executor != nil && r.executor.commandCache != nil {
 			if !isReadOnly {
+				if r.executor.commandCache.Len() > 0 {
+					logger.Debug("Runner", r.deviceIP(), "写命令触发缓存清空: idx=%d cmd=%q cleared=%d", i, safeCmd, r.executor.commandCache.Len())
+				}
 				r.executor.commandCache.Clear()
 			} else {
 				cacheKey := r.currentCacheKey(cmdText)
 				if cached, found := r.executor.commandCache.Get(cacheKey); found && cached != nil {
-					logger.Info("Runner", r.deviceIP(), ">>> [命中命令缓存]: %s (复用回显跳过物理下发)", cmdText)
+					logger.Debug("Runner", r.deviceIP(), "命中命令缓存: idx=%d cmd=%q (复用回显跳过物理下发)", i, safeCmd)
 					r.writeDetailCommand(cmdText + " (cached)")
 					if len(cached.NormalizedLines) > 0 {
 						r.writeDetailNormalizedLines(cached.NormalizedLines)
@@ -284,6 +301,7 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 					})
 					continue
 				}
+				logger.Debug("Runner", r.deviceIP(), "命令缓存未命中: idx=%d cmd=%q", i, safeCmd)
 				metrics.Default.Inc(r.runID(), "cache.miss", 1)
 			}
 		}
@@ -398,7 +416,7 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 		hasMoreCommands := i+1 < len(plan.Commands)
 		if IsViewEnteringCommand(cmdText) && hasMoreCommands {
 			logger.Warn("Runner", r.deviceIP(), "[ConfigViewGuard] 视图切换命令 %q 执行失败，阻止后续 %d 条命令错发到父视图",
-				cmdText, len(plan.Commands)-(i+1))
+				safeCmd, len(plan.Commands)-(i+1))
 			if r.decisionHandler != nil {
 				act := r.decisionHandler(ctx, DecisionRequest{
 					Kind:        DecisionViewShiftFailed,
@@ -413,9 +431,11 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 					return results, ctx.Err()
 				}
 				if act == ActionContinue {
+					logger.Warn("Runner", r.deviceIP(), "人工确认在视图切换失败后继续执行: idx=%d cmd=%q", i, safeCmd)
 					r.emitBusEvent(report.EventDeviceSkip, "人工确认在视图切换失败后继续执行", i+1, len(plan.Commands))
 					continue
 				}
+				logger.Warn("Runner", r.deviceIP(), "视图切换失败已中止后续命令: idx=%d cmd=%q action=%d", i, safeCmd, act)
 				r.emitBusEvent(report.EventDeviceAbort, "视图切换失败，已中止后续命令", i+1, len(plan.Commands))
 				return results, fmt.Errorf("%w: %s (%s)", ErrViewShiftFailed, cmdText, res.ErrorMessage)
 			}
@@ -423,6 +443,8 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 		}
 
 		if effectiveContinue {
+			logger.Warn("Runner", r.deviceIP(), "命令返回设备错误，按继续策略跳过: idx=%d cmd=%q err=%s",
+				i, safeCmd, sanitizeCmdForLog(r.vendor(), res.ErrorMessage))
 			continue
 		}
 
@@ -442,13 +464,16 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 			}
 			switch act {
 			case ActionContinue:
+				logger.Warn("Runner", r.deviceIP(), "决策放行设备错误并继续执行: idx=%d cmd=%q", i, safeCmd)
 				// Command stays marked Success: false in results!
 				r.emitBusEvent(report.EventDeviceSkip, "放行异常并继续执行", i+1, len(plan.Commands))
 				continue
 			case ActionAbortTimeout:
+				logger.Warn("Runner", r.deviceIP(), "执行异常挂起超时，自动中止: idx=%d cmd=%q", i, safeCmd)
 				r.emitBusEvent(report.EventDeviceAbort, "执行异常挂起超时，自动中止", i+1, len(plan.Commands))
 				return results, fmt.Errorf("%w: %s (挂起超时自动中止)", ErrDeviceCommandFailed, cmdText)
 			default:
+				logger.Warn("Runner", r.deviceIP(), "执行异常被决策中止: idx=%d cmd=%q action=%d", i, safeCmd, act)
 				r.emitBusEvent(report.EventDeviceAbort, "执行异常被中止", i+1, len(plan.Commands))
 				return results, fmt.Errorf("%w: %s (%s)", ErrDeviceCommandFailed, cmdText, res.ErrorMessage)
 			}
@@ -462,21 +487,27 @@ func (r *Runner) RunPlan(ctx context.Context, plan ExecutionPlan) ([]*CommandRes
 
 func (r *Runner) resolveCommandTimeout(planned PlannedCommand, cmdText string, inlineTimeout, planDefault time.Duration) time.Duration {
 	if inlineTimeout > 0 {
+		logger.Debug("Runner", r.deviceIP(), "超时档位解析: tier=inline timeout=%v cmd=%q", inlineTimeout, sanitizeCmdForLog(r.vendor(), cmdText))
 		return inlineTimeout
 	}
 	if planned.Timeout > 0 {
+		logger.Debug("Runner", r.deviceIP(), "超时档位解析: tier=explicit timeout=%v cmd=%q", planned.Timeout, sanitizeCmdForLog(r.vendor(), cmdText))
 		return planned.Timeout
 	}
 	if r.executor != nil && r.executor.deviceProfile != nil {
 		for _, spec := range r.executor.deviceProfile.Commands {
 			if spec.TimeoutSec > 0 && (spec.Command == cmdText || (planned.Key != "" && spec.CommandKey == planned.Key)) {
-				return time.Duration(spec.TimeoutSec) * time.Second
+				t := time.Duration(spec.TimeoutSec) * time.Second
+				logger.Debug("Runner", r.deviceIP(), "超时档位解析: tier=profile timeout=%v cmd=%q", t, sanitizeCmdForLog(r.vendor(), cmdText))
+				return t
 			}
 		}
 	}
 	if planDefault > 0 {
+		logger.Debug("Runner", r.deviceIP(), "超时档位解析: tier=plan_default timeout=%v cmd=%q", planDefault, sanitizeCmdForLog(r.vendor(), cmdText))
 		return planDefault
 	}
+	logger.Debug("Runner", r.deviceIP(), "超时档位解析: tier=fallback_30s timeout=30s cmd=%q", sanitizeCmdForLog(r.vendor(), cmdText))
 	return 30 * time.Second
 }
 
@@ -512,16 +543,21 @@ func (r *Runner) checkRiskGate(ctx context.Context, cmdIndex int, cmdText string
 		riskMode = strings.ToLower(strings.TrimSpace(settings.RiskCommandMode))
 	}
 	if riskMode == "off" {
+		if !r.riskOffLogged {
+			r.riskOffLogged = true
+			logger.Debug("Runner", r.deviceIP(), "高危命令检查模式为 off，本计划跳过风险拦截")
+		}
 		return true, confirmPolicy, nil
 	}
 
 	deviceIP := r.deviceIP()
 	vendor := r.vendor()
+	safeCmd := sanitizeCmdForLog(vendor, cmdText)
 
 	// 0. Temporary emergency bypass token
 	if isBypassed, bypassInfo := GetGlobalRiskValidator().CheckBypass(r.runID(), deviceIP, cmdText); isBypassed {
 		logger.Info("Runner", deviceIP, "[紧急放行生效] 命令 %q 命中放行凭据 (操作人: %s, 理由: %s)",
-			cmdText, bypassInfo.Operator, bypassInfo.Reason)
+			safeCmd, bypassInfo.Operator, bypassInfo.Reason)
 		RecordRiskLog(models.RiskCommandLog{
 			RunID:    r.runID(),
 			DeviceIP: deviceIP,
@@ -536,7 +572,7 @@ func (r *Runner) checkRiskGate(ctx context.Context, cmdIndex int, cmdText string
 
 	// 1. Trust list
 	if isTrusted, trustEntry := GetGlobalRiskValidator().CheckTrust(cmdText); isTrusted {
-		logger.Info("Runner", deviceIP, "[信任清单放行] 命令 %q 命中信任规则 [%s]", cmdText, trustEntry.Pattern)
+		logger.Info("Runner", deviceIP, "[信任清单放行] 命令 %q 命中信任规则 [%s]", safeCmd, trustEntry.Pattern)
 		RecordRiskLog(models.RiskCommandLog{
 			RunID:    r.runID(),
 			DeviceIP: deviceIP,
@@ -574,21 +610,21 @@ func (r *Runner) checkRiskGate(ctx context.Context, cmdIndex int, cmdText string
 
 	if riskMode == "warn" {
 		logger.Warn("Runner", deviceIP, "[高危灰度放行] 命令 %q 命中规则 [%s: %s], 原始策略: %s",
-			cmdText, riskRule.Pattern, riskRule.Reason, riskAction)
+			safeCmd, riskRule.Pattern, riskRule.Reason, riskAction)
 		return true, confirmPolicy, nil
 	}
 
 	if riskMode == "enforce" {
 		switch riskAction {
 		case models.RiskActionBlock:
-			errMsg := fmt.Sprintf("风险命令阻断: 命令 %q 命中高危规则 [%s: %s]", cmdText, riskRule.Pattern, riskRule.Reason)
+			errMsg := fmt.Sprintf("风险命令阻断: 命令 %q 命中高危规则 [%s: %s]", safeCmd, riskRule.Pattern, riskRule.Reason)
 			logger.Error("Runner", deviceIP, "%s", errMsg)
 			return false, confirmPolicy, fmt.Errorf("%w: %s", ErrRiskBlocked, errMsg)
 
 		case models.RiskActionConfirm:
-			logger.Warn("Runner", deviceIP, "风险命令挂起审批: 命令 %q 命中规则 [%s: %s]", cmdText, riskRule.Pattern, riskRule.Reason)
+			logger.Warn("Runner", deviceIP, "风险命令挂起审批: 命令 %q 命中规则 [%s: %s]", safeCmd, riskRule.Pattern, riskRule.Reason)
 			if r.decisionHandler == nil {
-				errMsg := fmt.Sprintf("无审批处理器，高危命令默认阻断: %q", cmdText)
+				errMsg := fmt.Sprintf("无审批处理器，高危命令默认阻断: %q", safeCmd)
 				logger.Warn("Runner", deviceIP, "%s", errMsg)
 				return false, confirmPolicy, fmt.Errorf("%w: %s", ErrRiskRejected, errMsg)
 			}
@@ -605,15 +641,15 @@ func (r *Runner) checkRiskGate(ctx context.Context, cmdIndex int, cmdText string
 				return false, confirmPolicy, ctx.Err()
 			}
 			if userAction != ActionContinue {
-				errMsg := fmt.Sprintf("风险命令被用户拒绝或取消: %q", cmdText)
+				errMsg := fmt.Sprintf("风险命令被用户拒绝或取消: %q", safeCmd)
 				logger.Warn("Runner", deviceIP, "%s", errMsg)
 				return false, confirmPolicy, fmt.Errorf("%w: %s", ErrRiskRejected, errMsg)
 			}
-			logger.Info("Runner", deviceIP, "工程师确认执行高危命令: %q", cmdText)
+			logger.Info("Runner", deviceIP, "工程师确认执行高危命令: %q", safeCmd)
 			return true, confirmPolicy, nil
 
 		case models.RiskActionWarn:
-			logger.Warn("Runner", deviceIP, "[高危警告] 命令 %q 命中风险规则: %s", cmdText, riskRule.Reason)
+			logger.Warn("Runner", deviceIP, "[高危警告] 命令 %q 命中风险规则: %s", safeCmd, riskRule.Reason)
 		}
 	}
 

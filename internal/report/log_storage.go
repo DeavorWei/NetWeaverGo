@@ -132,10 +132,14 @@ func NewExecutionLogStore(taskName string, startTime time.Time) (*ExecutionLogSt
 			}
 			candidate = filepath.Join(baseRoot, fmt.Sprintf("%s-%s_%s_%d", taskNameSafe, timeStr, suffix, idx))
 		}
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("LogStore", "-", "日志目录同名冲突，已追加后缀避让: dir=%s", storageDir)
+		}
 	}
 	if err := os.MkdirAll(storageDir, 0755); err != nil {
 		return nil, fmt.Errorf("创建日志目录失败: %v", err)
 	}
+	logger.Info("LogStore", "-", "创建执行日志存储目录: task=%s dir=%s", taskNameSafe, storageDir)
 
 	return &ExecutionLogStore{
 		storageDir: storageDir,
@@ -248,6 +252,9 @@ func (ls *ExecutionLogStore) EnsureDevice(ip string, enableRaw bool) (*DeviceLog
 
 		delete(ls.closedMeta, ip)
 		ls.sessions[ip] = session
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("LogStore", ip, "以追加模式重开设备日志会话: summaryLines=%d detailLines=%d hasRaw=%t", meta.summaryLines, meta.detailLines, session.Raw != nil)
+		}
 		return session, nil
 	}
 
@@ -317,6 +324,9 @@ func (ls *ExecutionLogStore) CloseDevice(ip string) {
 	}
 	ls.closedMeta[ip] = snapshotSessionMeta(session)
 	delete(ls.sessions, ip)
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("LogStore", ip, "已关闭并释放设备日志写句柄")
+	}
 }
 
 // GetDetailLogCount 获取详细日志总行数。

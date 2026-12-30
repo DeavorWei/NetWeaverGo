@@ -4,6 +4,10 @@ import { PageHeader } from '@/shared/components/ui';
 import { useToast } from '@/shared/composables/useToast';
 import { selectFile } from '@/shared/api/os';
 import { importPcapFile, type PcapFrame, type PcapImportResult } from '@/shared/api/packetDecoder';
+import { createModuleLogger } from '@/utils/logger';
+import { isLoggedError } from '@/shared/api/invoke';
+
+const log = createModuleLogger('PacketDecoder');
 import {
   extractHexFromInput,
   START_PROTOCOL_OPTIONS,
@@ -113,9 +117,18 @@ function decodeNow(): void {
   if (startProtocol.value !== '') options.startProtocol = startProtocol.value;
   if (activeLinkType !== undefined) options.linkType = activeLinkType;
   try {
-    decoded.value = decodePacket(rawHexInput.value, options);
+    const res = decodePacket(rawHexInput.value, options);
+    decoded.value = res;
+    if (res.warnings.length > 0) {
+      for (const w of res.warnings) {
+        if (w.includes('exception') || w.includes('异常') || w.includes('error') || w.includes('Error')) {
+          log.warn(`报文解析告警: ${w}`);
+        }
+      }
+    }
   } catch (error) {
     decoded.value = null;
+    log.error('报文解码失败', error);
     toast.error('解码失败：' + (error instanceof Error ? error.message : String(error)));
   }
 }
@@ -196,7 +209,8 @@ async function onCopyJson(): Promise<void> {
   try {
     await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
     toast.success('解码 JSON 已复制到剪贴板');
-  } catch {
+  } catch (err) {
+    log.warn('复制解码 JSON 失败', err);
     toast.error('复制失败：剪贴板不可用');
   }
 }
@@ -261,12 +275,14 @@ async function onImportPcap(): Promise<void> {
       // invoke() must not raise a second, generic one.
       result = await importPcapFile(path, 500, { notify: false });
     } catch (error) {
+      if (!isLoggedError(error)) log.error('PCAP 导入失败', error);
       toast.error('PCAP 导入失败：' + (error instanceof Error ? error.message : String(error)));
       return;
     }
     pcapResult.value = result;
     activeFrameIndex.value = null;
     activeLinkType = undefined;
+    log.info(`PCAP 导入成功: file=${result.fileName}, format=${result.format}, totalFrames=${result.totalFrames}, truncated=${result.truncated}`);
     toast.success('已导入 ' + result.fileName + '：' + result.totalFrames + ' 帧');
     const firstFrame = result.frames[0];
     if (firstFrame !== undefined) {

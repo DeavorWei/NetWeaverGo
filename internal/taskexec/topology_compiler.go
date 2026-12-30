@@ -70,7 +70,10 @@ func (c *TopologyTaskCompiler) buildCollectStage(config *TopologyTaskConfig) Sta
 	steps := c.buildCollectSteps(config)
 
 	devRepo := repository.NewDeviceRepository()
-	devList, _ := devRepo.FindByIPs(config.DeviceIPs)
+	devList, devErr := devRepo.FindByIPs(config.DeviceIPs)
+	if devErr != nil {
+		logger.Warn("TaskCompiler", "-", "拓扑任务编译查询设备资产失败: count=%d, err=%v", len(config.DeviceIPs), devErr)
+	}
 	devMap := make(map[string]*models.DeviceAsset, len(devList))
 	for idx := range devList {
 		devMap[devList[idx].IP] = &devList[idx]
@@ -184,14 +187,17 @@ func (c *TopologyTaskCompiler) buildTopologyBuildStage(config *TopologyTaskConfi
 
 // buildCollectSteps 构建设备采集步骤
 func (c *TopologyTaskCompiler) buildCollectSteps(config *TopologyTaskConfig) []StepPlan {
-	overridesJSON, _ := json.Marshal(config.FieldOverrides)
+	overridesJSON, mErr := json.Marshal(config.FieldOverrides)
+	if mErr != nil {
+		logger.Warn("TaskCompiler", "-", "序列化拓扑字段覆盖配置失败: err=%v", mErr)
+	}
 	sources := normalizeDiscoverySources(config.DiscoverySources)
 
 	// P0-9：发现源风险提示 —— 仅依赖 ARP/MAC 推断链路存在误连风险
 	riskNotice := ""
 	if len(sources) > 0 && !sources["lldp"] && !sources["cdp"] {
 		riskNotice = "当前发现源未包含 LLDP/CDP，链路将主要由 ARP/MAC 推断，存在误连风险；建议至少启用一种邻居协议发现源"
-		logger.Warn("TopologyCompiler", "-", "%s", riskNotice)
+		logger.Warn("TaskCompiler", "-", "%s", riskNotice)
 	}
 
 	steps := make([]StepPlan, 0, len(config.ResolvedCommands))

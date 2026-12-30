@@ -3,11 +3,14 @@ package parser
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/NetWeaverGo/core/internal/device"
 	"github.com/NetWeaverGo/core/internal/logger"
@@ -77,8 +80,12 @@ func (m *ParserManager) SetUserTemplateSource(src UserTemplateSource) {
 // SetEngineMode 设置灰度引擎模式（方案 §10.3）
 func (m *ParserManager) SetEngineMode(mode EngineMode) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	oldMode := m.engineMode
 	m.engineMode = mode
+	m.mu.Unlock()
+	if oldMode != mode {
+		logger.Info("ParserManager", "-", "解析引擎模式变更: %s -> %s", oldMode, mode)
+	}
 }
 
 // GetEngineMode 获取当前灰度引擎模式
@@ -127,11 +134,15 @@ func (m *ParserManager) ResetMetrics() {
 
 // Bootstrap 启动引导，加载所有厂商及默认内置模板
 func (m *ParserManager) Bootstrap() error {
-	for _, vendor := range []string{"huawei", "h3c", "cisco", "default"} {
+	start := time.Now()
+	vendors := []string{"huawei", "h3c", "cisco", "default"}
+	for _, vendor := range vendors {
 		if err := m.ReloadVendor(vendor); err != nil {
+			logger.Error("ParserManager", "-", "Bootstrap 加载厂商模板失败: vendor=%s err=%v", vendor, err)
 			return fmt.Errorf("加载厂商 %s 模板失败: %w", vendor, err)
 		}
 	}
+	logger.Info("ParserManager", "-", "Bootstrap 完成: vendors=%d elapsedMs=%d", len(vendors), time.Since(start).Milliseconds())
 	return nil
 }
 
@@ -141,13 +152,19 @@ func (m *ParserManager) GetParser(vendor string) (CliParser, error) {
 	v := strings.ToLower(strings.TrimSpace(vendor))
 	m.mu.RLock()
 	parser := m.snapshots[v]
+	usedFallback := false
 	if parser == nil {
 		parser = m.snapshots["default"]
+		usedFallback = true
 	}
 	m.mu.RUnlock()
 
 	if parser == nil {
+		logger.Error("ParserManager", "-", "未加载厂商解析器且 default 快照不可用: vendor=%s", vendor)
 		return nil, fmt.Errorf("未加载厂商解析器: %s: %w", vendor, ErrVendorNotLoaded)
+	}
+	if usedFallback {
+		logger.Warn("ParserManager", "-", "厂商解析器未命中，回退至 default 解析器: vendor=%s", vendor)
 	}
 	return parser, nil
 }
@@ -200,7 +217,16 @@ func (m *ParserManager) GetParserForDevice(vendor, model, version string) (CliPa
 
 	composite, ok := baseParser.(*CompositeParser)
 	if !ok {
+		logger.Warn("ParserManager", "-", "设备级覆盖跳过：基础解析器非 *CompositeParser: vendor=%s model=%s version=%s overrides=%d", vendor, model, version, len(matchedOverrides))
 		return baseParser, nil
+	}
+
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		keys := make([]string, 0, len(matchedOverrides))
+		for k := range matchedOverrides {
+			keys = append(keys, k)
+		}
+		logger.Debug("ParserManager", "-", "命中设备级模板覆盖: vendor=%s model=%s version=%s overrides=%d keys=%v", v, model, version, len(matchedOverrides), keys)
 	}
 
 	// 合并生成设备专用快照（只读安全）
@@ -326,6 +352,7 @@ func matchesAppliesTo(applies *models.TemplateAppliesTo, model, version string) 
 // ReloadVendor 重载指定厂商的解析器快照（实现 ParserReloader 接口）
 // 执行流程：加载内置模板 -> 合并数据库用户模板（同 commandKey 覆盖） -> 编译 -> 原子发布快照
 func (m *ParserManager) ReloadVendor(vendor string) error {
+	start := time.Now()
 	vendor = strings.ToLower(strings.TrimSpace(vendor))
 
 	// 1. 加载内置模板
@@ -341,6 +368,8 @@ func (m *ParserManager) ReloadVendor(vendor string) error {
 
 	// 2. 合并用户持久化模板（断头路 #2 修复，支持 AppliesTo 细分选配）
 	var newScoped []scopedCompiledTemplate
+	userApplied := 0
+	userSkipped := 0
 	m.mu.RLock()
 	src := m.userSource
 	m.mu.RUnlock()
@@ -348,7 +377,7 @@ func (m *ParserManager) ReloadVendor(vendor string) error {
 	if src != nil {
 		userList, err := src.ListEnabled(vendor)
 		if err != nil {
-			logger.Warn("ParserManager", "", "加载厂商 %s 用户模板失败，降级跳过: %v", vendor, err)
+			logger.Warn("ParserManager", "-", "加载厂商 %s 用户模板失败，降级跳过: %v", vendor, err)
 		} else {
 			for _, ut := range userList {
 				if !ut.Enabled {
@@ -365,21 +394,27 @@ func (m *ParserManager) ReloadVendor(vendor string) error {
 
 				if ut.FieldMapping != "" {
 					var fm map[string]string
-					if err := json.Unmarshal([]byte(ut.FieldMapping), &fm); err == nil {
+					if err := json.Unmarshal([]byte(ut.FieldMapping), &fm); err != nil {
+						logger.Warn("ParserManager", "-", "用户模板 FieldMapping JSON 解析失败(已忽略该字段): vendor=%s commandKey=%s err=%v", vendor, ut.CommandKey, err)
+					} else {
 						t.FieldMapping = fm
 					}
 				}
 
 				if ut.Aggregation != "" && t.Engine == EngineAggregate {
 					var agg AggregationConfig
-					if err := json.Unmarshal([]byte(ut.Aggregation), &agg); err == nil {
+					if err := json.Unmarshal([]byte(ut.Aggregation), &agg); err != nil {
+						logger.Warn("ParserManager", "-", "用户模板 Aggregation JSON 解析失败(已忽略该字段): vendor=%s commandKey=%s err=%v", vendor, ut.CommandKey, err)
+					} else {
 						t.Aggregation = &agg
 					}
 				}
 
 				if ut.ParseRules != "" && t.Engine == EngineTree {
 					var treeConfig TreeTemplate
-					if err := json.Unmarshal([]byte(ut.ParseRules), &treeConfig); err == nil {
+					if err := json.Unmarshal([]byte(ut.ParseRules), &treeConfig); err != nil {
+						logger.Warn("ParserManager", "-", "用户模板 ParseRules JSON 解析失败(已忽略该字段): vendor=%s commandKey=%s err=%v", vendor, ut.CommandKey, err)
+					} else {
 						t.TreeConfig = &treeConfig
 					}
 				}
@@ -388,24 +423,32 @@ func (m *ParserManager) ReloadVendor(vendor string) error {
 				var applies models.TemplateAppliesTo
 				hasAppliesTo := false
 				if ut.AppliesTo != "" {
-					if err := json.Unmarshal([]byte(ut.AppliesTo), &applies); err == nil {
-						if len(applies.Models) > 0 || len(applies.Versions) > 0 {
-							hasAppliesTo = true
-						}
+					if err := json.Unmarshal([]byte(ut.AppliesTo), &applies); err != nil {
+						logger.Warn("ParserManager", "-", "用户模板 AppliesTo JSON 解析失败，跳过该模板防止全局泄露: vendor=%s commandKey=%s err=%v", vendor, ut.CommandKey, err)
+						userSkipped++
+						continue
+					}
+					if len(applies.Models) > 0 || len(applies.Versions) > 0 {
+						hasAppliesTo = true
 					}
 				}
 
 				if hasAppliesTo {
 					compiled, err := m.compileTemplate(&t)
-					if err == nil {
-						newScoped = append(newScoped, scopedCompiledTemplate{
-							commandKey: ut.CommandKey,
-							compiled:   compiled,
-							appliesTo:  applies,
-						})
+					if err != nil {
+						logger.Warn("ParserManager", "-", "用户作用域模板编译失败(已跳过): vendor=%s commandKey=%s engine=%s err=%v", vendor, ut.CommandKey, t.Engine, err)
+						userSkipped++
+						continue
 					}
+					newScoped = append(newScoped, scopedCompiledTemplate{
+						commandKey: ut.CommandKey,
+						compiled:   compiled,
+						appliesTo:  applies,
+					})
+					userApplied++
 				} else {
 					mergedTemplates[ut.CommandKey] = t
+					userApplied++
 				}
 			}
 		}
@@ -416,6 +459,7 @@ func (m *ParserManager) ReloadVendor(vendor string) error {
 	for commandKey, tpl := range mergedTemplates {
 		compiled, err := m.compileTemplate(&tpl)
 		if err != nil {
+			logger.Error("ParserManager", "-", "编译模板失败: vendor=%s commandKey=%s engine=%s err=%v", vendor, commandKey, tpl.Engine, err)
 			return fmt.Errorf("编译模板 %s 失败: %w", commandKey, err)
 		}
 		compiledTemplates[commandKey] = compiled
@@ -432,6 +476,9 @@ func (m *ParserManager) ReloadVendor(vendor string) error {
 	m.scopedTemplates[vendor] = newScoped
 	m.mu.Unlock()
 
+	logger.Info("ParserManager", "-", "重载厂商模板完成: vendor=%s builtin=%d compiled=%d scoped=%d userApplied=%d userSkipped=%d elapsedMs=%d",
+		vendor, len(builtinTemplates.Templates), len(compiledTemplates), len(newScoped), userApplied, userSkipped, time.Since(start).Milliseconds())
+
 	return nil
 }
 
@@ -440,6 +487,11 @@ func (m *ParserManager) loadBuiltinTemplates(vendor string) (*VendorTemplates, e
 	path := fmt.Sprintf("templates/builtin/%s.json", vendor)
 	data, err := builtinTemplateFS.ReadFile(path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			logger.Debug("ParserManager", "-", "未找到内置模板文件(按空模板集处理): vendor=%s path=%s", vendor, path)
+		} else {
+			logger.Warn("ParserManager", "-", "读取内置模板文件失败(按空模板集处理): vendor=%s path=%s err=%v", vendor, path, err)
+		}
 		// 未知厂商/第三方厂商无内置文件时，优雅返回空模板集合，支持纯用户模板
 		return &VendorTemplates{
 			Vendor:    vendor,
@@ -449,6 +501,7 @@ func (m *ParserManager) loadBuiltinTemplates(vendor string) (*VendorTemplates, e
 
 	var vendorTemplates VendorTemplates
 	if err := json.Unmarshal(data, &vendorTemplates); err != nil {
+		logger.Error("ParserManager", "-", "解析内置模板 JSON 失败: vendor=%s path=%s err=%v", vendor, path, err)
 		return nil, fmt.Errorf("解析内置模板 JSON %s 失败: %w", path, err)
 	}
 
@@ -528,7 +581,9 @@ func (m *ParserManager) compileTemplate(tpl *RegexTemplate) (*CompiledTemplate, 
 				pattern = "(?m)" + pattern
 			}
 			re, err := regexp.Compile(pattern)
-			if err == nil {
+			if err != nil {
+				logger.Warn("ParserManager", "-", "Tree 模板备选正则编译失败(已忽略 fallback): vendor=%s commandKey=%s err=%v", tpl.Vendor, tpl.CommandKey, err)
+			} else {
 				compiled.CompiledPattern = re
 			}
 		}

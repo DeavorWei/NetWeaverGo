@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -365,7 +366,9 @@ func (s *WebServer) renderDirectoryListing(w http.ResponseWriter, urlPath string
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(htmlContent))
+	if _, err := w.Write([]byte(htmlContent)); err != nil {
+		logger.Debug("FileServer:HTTP", "-", "写入目录列表 HTML 响应失败: urlPath=%s err=%v", urlPath, err)
+	}
 }
 
 // escapeHTML 转义 HTML 特殊字符，防止 XSS 攻击

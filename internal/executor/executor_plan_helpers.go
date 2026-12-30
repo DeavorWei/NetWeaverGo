@@ -304,7 +304,7 @@ func isTimeoutError(err error) bool {
 	// 兜底：字符串匹配（保留但降低优先级）
 	errStrLower := strings.ToLower(err.Error())
 	if strings.Contains(errStrLower, "timeout") || strings.Contains(err.Error(), "超时") {
-		logger.Verbose("Executor", "-", "通过字符串匹配检测到超时错误（建议使用标准错误类型）")
+		logger.Verbose("Executor", "-", "通过字符串匹配检测到超时错误（建议使用标准错误类型）: err=%v", err)
 		return true
 	}
 

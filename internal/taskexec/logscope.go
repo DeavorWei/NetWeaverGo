@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/logger"
@@ -174,6 +175,7 @@ type DefaultRuntimeLogger struct {
 	sessions     map[string]*report.DeviceLogSession
 	scopeUnitKey map[string]string // sessionKey -> unitKey
 	activeByKey  map[string]int    // unitKey -> 当前活跃引用该设备日志的 Unit 数量（L-25 防并发误关）
+	writeErrWarn atomic.Bool
 }
 
 // NewDefaultRuntimeLogger 创建默认Runtime日志
@@ -225,11 +227,23 @@ func (l *DefaultRuntimeLogger) Session(scope LogScope) *report.DeviceLogSession 
 	return l.getOrCreateSession(scope)
 }
 
+func (l *DefaultRuntimeLogger) warnWriteErrorOnce(scope LogScope, kind string, err error) {
+	if err == nil {
+		return
+	}
+	if l.writeErrWarn.CompareAndSwap(false, true) {
+		logger.Warn("TaskExecLog", normalizeScopeUnitKey(scope), "写入 %s 日志失败 (本会话仅告警一次): run=%s, stage=%s, unit=%s, err=%v",
+			kind, scope.RunID, scope.StageID, scope.UnitID, err)
+	}
+}
+
 // WriteJournal 写结构化事件日志
 func (l *DefaultRuntimeLogger) WriteJournal(scope LogScope, record interface{}) {
 	session := l.getOrCreateSession(scope)
 	if session != nil {
-		_ = session.WriteJournalRecord(record)
+		if err := session.WriteJournalRecord(record); err != nil {
+			l.warnWriteErrorOnce(scope, "journal", err)
+		}
 	}
 }
 
@@ -237,7 +251,9 @@ func (l *DefaultRuntimeLogger) WriteJournal(scope LogScope, record interface{}) 
 func (l *DefaultRuntimeLogger) WriteSummary(scope LogScope, message string) {
 	session := l.getOrCreateSession(scope)
 	if session != nil {
-		_ = session.WriteSummary(message)
+		if err := session.WriteSummary(message); err != nil {
+			l.warnWriteErrorOnce(scope, "summary", err)
+		}
 	}
 }
 
@@ -245,7 +261,9 @@ func (l *DefaultRuntimeLogger) WriteSummary(scope LogScope, message string) {
 func (l *DefaultRuntimeLogger) WriteDetail(scope LogScope, message string) {
 	session := l.getOrCreateSession(scope)
 	if session != nil {
-		_ = session.WriteDetailChunk(message)
+		if err := session.WriteDetailChunk(message); err != nil {
+			l.warnWriteErrorOnce(scope, "detail", err)
+		}
 	}
 }
 
@@ -253,7 +271,9 @@ func (l *DefaultRuntimeLogger) WriteDetail(scope LogScope, message string) {
 func (l *DefaultRuntimeLogger) WriteRaw(scope LogScope, data []byte) {
 	session := l.getOrCreateSession(scope)
 	if session != nil && session.Raw != nil {
-		_, _ = session.Raw.Write(data)
+		if _, err := session.Raw.Write(data); err != nil {
+			l.warnWriteErrorOnce(scope, "raw", err)
+		}
 	}
 }
 

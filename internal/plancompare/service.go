@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/config"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/normalize"
 	"github.com/NetWeaverGo/core/internal/taskexec"
@@ -42,6 +43,7 @@ func (s *Service) ListPlanFiles(limit int) ([]models.PlanUploadView, error) {
 	}
 	var plans []models.PlanFile
 	if err := s.db.Order("imported_at DESC").Limit(limit).Find(&plans).Error; err != nil {
+		logger.Error("PlanCompare", "-", "查询规划文件列表失败: limit=%d err=%v", limit, err)
 		return nil, err
 	}
 
@@ -64,7 +66,7 @@ func (s *Service) DeletePlanFiles(ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("id IN ?", ids).Delete(&models.PlanFile{}).Error; err != nil {
 			return err
 		}
@@ -72,7 +74,12 @@ func (s *Service) DeletePlanFiles(ids []string) error {
 			return err
 		}
 		return nil
-	})
+	}); err != nil {
+		logger.Error("PlanCompare", "-", "批量删除规划文件事务失败: count=%d err=%v", len(ids), err)
+		return err
+	}
+	logger.Info("PlanCompare", "-", "批量删除规划文件完成: count=%d", len(ids))
+	return nil
 }
 
 // GetPlanFilePreview 获取规划文件的链路预览。
@@ -82,6 +89,7 @@ func (s *Service) GetPlanFilePreview(planID string, limit int) ([]models.Planned
 	}
 	var links []models.PlannedLink
 	if err := s.db.Where("plan_file_id = ?", planID).Limit(limit).Find(&links).Error; err != nil {
+		logger.Error("PlanCompare", "-", "查询规划文件预览链路失败: planID=%s limit=%d err=%v", planID, limit, err)
 		return nil, err
 	}
 	return links, nil
@@ -89,16 +97,20 @@ func (s *Service) GetPlanFilePreview(planID string, limit int) ([]models.Planned
 
 // ImportPlanCSV 导入固定模板 CSV 规划链路。
 func (s *Service) ImportPlanCSV(filePath string) (*models.PlanImportResult, error) {
+	start := time.Now()
 	filePath = strings.TrimSpace(filePath)
 	if filePath == "" {
+		logger.Warn("PlanCompare", "-", "导入规划 CSV 失败: filePath 为空")
 		return nil, fmt.Errorf("filePath 不能为空")
 	}
 	if _, err := os.Stat(filePath); err != nil {
+		logger.Error("PlanCompare", "-", "规划文件不存在或无法访问: path=%s err=%v", filePath, err)
 		return nil, fmt.Errorf("规划文件不存在: %w", err)
 	}
 
 	f, err := os.Open(filePath)
 	if err != nil {
+		logger.Error("PlanCompare", "-", "打开规划 CSV 文件失败: path=%s err=%v", filePath, err)
 		return nil, fmt.Errorf("打开CSV失败: %w", err)
 	}
 	defer func() { _ = f.Close() }()
@@ -108,14 +120,17 @@ func (s *Service) ImportPlanCSV(filePath string) (*models.PlanImportResult, erro
 	reader.TrimLeadingSpace = true
 	rows, err := reader.ReadAll()
 	if err != nil {
+		logger.Error("PlanCompare", "-", "解析规划 CSV 行失败: path=%s err=%v", filePath, err)
 		return nil, fmt.Errorf("读取CSV行失败: %w", err)
 	}
 
 	links, warnings, err := parsePlanRows(rows)
 	if err != nil {
+		logger.Error("PlanCompare", "-", "解析规划行数据失败: path=%s rows=%d err=%v", filePath, len(rows), err)
 		return nil, err
 	}
 	if len(links) == 0 {
+		logger.Warn("PlanCompare", "-", "规划 CSV 未解析到有效链路: path=%s rows=%d warnings=%d", filePath, len(rows), len(warnings))
 		return nil, fmt.Errorf("未解析到有效规划链路")
 	}
 
@@ -140,9 +155,11 @@ func (s *Service) ImportPlanCSV(filePath string) (*models.PlanImportResult, erro
 		}
 		return nil
 	}); err != nil {
+		logger.Error("PlanCompare", "-", "保存规划文件事务失败: file=%s links=%d err=%v", plan.FileName, len(links), err)
 		return nil, fmt.Errorf("保存规划文件失败: %w", err)
 	}
 
+	logger.Info("PlanCompare", "-", "导入规划 CSV 完成: planID=%d file=%s links=%d warnings=%d elapsed=%s", plan.ID, plan.FileName, len(links), len(warnings), time.Since(start))
 	return &models.PlanImportResult{
 		PlanFileID: strconv.FormatUint(uint64(plan.ID), 10),
 		TotalLinks: len(links),
@@ -157,6 +174,7 @@ func (s *Service) Compare(taskID string, planID string) (*models.CompareResult, 
 
 // CompareByRunID 执行规划与实际拓扑的无向比对（使用统一运行时的 runID）。
 func (s *Service) CompareByRunID(runID string, planID string) (*models.CompareResult, error) {
+	start := time.Now()
 	planID = normalizePlanID(planID)
 	if strings.TrimSpace(runID) == "" || planID == "" {
 		return nil, fmt.Errorf("runID/planID 不能为空")
@@ -164,27 +182,39 @@ func (s *Service) CompareByRunID(runID string, planID string) (*models.CompareRe
 
 	var plans []models.PlannedLink
 	if err := s.db.Where("plan_file_id = ?", planID).Find(&plans).Error; err != nil {
+		logger.Error("PlanCompare", "-", "加载规划链路失败: runID=%s planID=%s err=%v", runID, planID, err)
 		return nil, fmt.Errorf("加载规划链路失败: %w", err)
 	}
 	if len(plans) == 0 {
+		logger.Warn("PlanCompare", "-", "规划文件不存在或无链路: runID=%s planID=%s", runID, planID)
 		return nil, fmt.Errorf("规划文件 %s 不存在或无链路", planID)
 	}
 
 	var edges []taskexec.TaskTopologyEdge
 	if err := s.db.Where("task_run_id = ?", runID).Find(&edges).Error; err != nil {
+		logger.Error("PlanCompare", "-", "加载实际拓扑失败: runID=%s planID=%s err=%v", runID, planID, err)
 		return nil, fmt.Errorf("加载实际拓扑失败: %w", err)
 	}
 
 	var devices []taskexec.TaskRunDevice
 	if err := s.db.Where("task_run_id = ?", runID).Find(&devices).Error; err != nil {
+		logger.Error("PlanCompare", "-", "加载发现设备失败: runID=%s planID=%s err=%v", runID, planID, err)
 		return nil, fmt.Errorf("加载发现设备失败: %w", err)
 	}
 	resolver := newDeviceResolver(devices)
 
 	plannedRefs := make([]planRef, 0, len(plans))
 	plannedByPair := make(map[string][]planRef)
+	unresolvedCount := 0
+	ambiguousCount := 0
 	for _, p := range plans {
 		ref := buildPlanRef(p, resolver)
+		if ref.Unresolved {
+			unresolvedCount++
+		}
+		if ref.Ambiguous {
+			ambiguousCount++
+		}
 		plannedRefs = append(plannedRefs, ref)
 		plannedByPair[ref.PairKey] = append(plannedByPair[ref.PairKey], ref)
 	}
@@ -192,15 +222,20 @@ func (s *Service) CompareByRunID(runID string, planID string) (*models.CompareRe
 	actualRefs := make([]edgeRef, 0, len(edges))
 	actualByKeyIdx := make(map[string][]int)
 	actualByPairIdx := make(map[string][]int)
+	skippedEdges := 0
 	for _, e := range edges {
 		ref, ok := buildEdgeRef(e)
 		if !ok {
+			skippedEdges++
 			continue
 		}
 		idx := len(actualRefs)
 		actualRefs = append(actualRefs, ref)
 		actualByKeyIdx[ref.EdgeKey] = append(actualByKeyIdx[ref.EdgeKey], idx)
 		actualByPairIdx[ref.PairKey] = append(actualByPairIdx[ref.PairKey], idx)
+	}
+	if skippedEdges > 0 || unresolvedCount > 0 || ambiguousCount > 0 {
+		logger.Warn("PlanCompare", "-", "规划比对存在跳过边或设备映射异常: runID=%s planID=%s skippedEdges=%d unresolvedDevices=%d ambiguousDevices=%d", runID, planID, skippedEdges, unresolvedCount, ambiguousCount)
 	}
 
 	reportID := "diff_" + uuid.NewString()
@@ -365,8 +400,12 @@ func (s *Service) CompareByRunID(runID string, planID string) (*models.CompareRe
 		}
 		return nil
 	}); err != nil {
+		logger.Error("PlanCompare", "-", "保存规划比对结果事务失败: runID=%s planID=%s reportID=%s err=%v", runID, planID, reportID, err)
 		return nil, fmt.Errorf("保存比对结果失败: %w", err)
 	}
+
+	logger.Info("PlanCompare", "-", "规划比对完成: runID=%s planID=%s reportID=%s planned=%d actual=%d matched=%d missing=%d unexpected=%d inconsistent=%d elapsed=%s",
+		runID, planID, reportID, len(plannedRefs), len(actualRefs), matched, len(missing), len(unexpected), len(inconsistent), time.Since(start))
 
 	return &models.CompareResult{
 		ReportID:          reportID,
@@ -383,6 +422,7 @@ func (s *Service) CompareByRunID(runID string, planID string) (*models.CompareRe
 func (s *Service) GetDiffReport(reportID string) (*models.DiffReportView, error) {
 	var report models.DiffReport
 	if err := s.db.Where("id = ?", reportID).First(&report).Error; err != nil {
+		logger.Error("PlanCompare", "-", "查询差异报告摘要失败: reportID=%s err=%v", reportID, err)
 		return nil, err
 	}
 
@@ -403,6 +443,8 @@ func (s *Service) GetDiffReport(reportID string) (*models.DiffReportView, error)
 		var plan models.PlanFile
 		if err := s.db.Where("id = ?", uint(planID)).First(&plan).Error; err == nil {
 			view.PlanFileName = plan.FileName
+		} else if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("PlanCompare", "-", "差异报告关联的规划文件未找到: reportID=%s planID=%d err=%v", reportID, planID, err)
 		}
 	}
 	return view, nil
@@ -412,10 +454,12 @@ func (s *Service) GetDiffReport(reportID string) (*models.DiffReportView, error)
 func (s *Service) GetCompareResult(reportID string) (*models.CompareResult, error) {
 	var report models.DiffReport
 	if err := s.db.Where("id = ?", reportID).First(&report).Error; err != nil {
+		logger.Error("PlanCompare", "-", "查询差异报告失败: reportID=%s err=%v", reportID, err)
 		return nil, err
 	}
 	var items []models.DiffItem
 	if err := s.db.Where("report_id = ?", reportID).Find(&items).Error; err != nil {
+		logger.Error("PlanCompare", "-", "查询差异报告明细失败: reportID=%s err=%v", reportID, err)
 		return nil, err
 	}
 
@@ -453,6 +497,7 @@ func (s *Service) ExportDiffReport(reportID string, format string, targetPath st
 		targetPath = filepath.Join(os.TempDir(), fmt.Sprintf("diff_report_%s%s", reportID, ext))
 	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+		logger.Error("PlanCompare", "-", "创建差异报告导出目录失败: reportID=%s path=%s err=%v", reportID, targetPath, err)
 		return "", err
 	}
 
@@ -461,11 +506,14 @@ func (s *Service) ExportDiffReport(reportID string, format string, targetPath st
 		outputPath := targetPath
 		data, err := json.MarshalIndent(result, "", "  ")
 		if err != nil {
+			logger.Error("PlanCompare", "-", "序列化差异报告 JSON 失败: reportID=%s err=%v", reportID, err)
 			return "", err
 		}
 		if err := os.WriteFile(outputPath, data, 0644); err != nil {
+			logger.Error("PlanCompare", "-", "写入差异报告 JSON 文件失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
 			return "", err
 		}
+		logger.Info("PlanCompare", "-", "导出差异报告完成: reportID=%s format=json path=%s bytes=%d", reportID, outputPath, len(data))
 		return outputPath, nil
 	case "csv":
 		if targetPath == "" {
@@ -474,26 +522,46 @@ func (s *Service) ExportDiffReport(reportID string, format string, targetPath st
 		outputPath := targetPath
 		file, err := os.Create(outputPath)
 		if err != nil {
+			logger.Error("PlanCompare", "-", "创建差异报告 CSV 文件失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
 			return "", err
 		}
 		defer func() { _ = file.Close() }()
 
 		// 写入 UTF-8 BOM，防止 Excel 等软件打开时中文乱码
-		_, _ = file.Write([]byte{0xEF, 0xBB, 0xBF})
-
-		w := csv.NewWriter(file)
-		_ = w.Write([]string{"差异类型", "源设备IP", "源接口", "目的设备IP", "目的接口", "预期接口", "实际接口", "原因说明"})
-		writeItemsCSV(w, result.MissingLinks)
-		writeItemsCSV(w, result.UnexpectedLinks)
-		writeItemsCSV(w, result.InconsistentItems)
-		w.Flush()
-		if err := w.Error(); err != nil {
+		if _, err := file.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+			logger.Error("PlanCompare", "-", "写入差异报告 CSV BOM 失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
 			return "", err
 		}
+
+		w := csv.NewWriter(file)
+		if err := w.Write([]string{"差异类型", "源设备IP", "源接口", "目的设备IP", "目的接口", "预期接口", "实际接口", "原因说明"}); err != nil {
+			logger.Error("PlanCompare", "-", "写入差异报告 CSV 表头失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
+			return "", err
+		}
+		if err := writeItemsCSV(w, result.MissingLinks); err != nil {
+			logger.Error("PlanCompare", "-", "写入差异报告 CSV 缺失链路行失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
+			return "", err
+		}
+		if err := writeItemsCSV(w, result.UnexpectedLinks); err != nil {
+			logger.Error("PlanCompare", "-", "写入差异报告 CSV 额外链路行失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
+			return "", err
+		}
+		if err := writeItemsCSV(w, result.InconsistentItems); err != nil {
+			logger.Error("PlanCompare", "-", "写入差异报告 CSV 不一致链路行失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
+			return "", err
+		}
+		w.Flush()
+		if err := w.Error(); err != nil {
+			logger.Error("PlanCompare", "-", "刷新差异报告 CSV 缓冲区失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
+			return "", err
+		}
+		totalRows := len(result.MissingLinks) + len(result.UnexpectedLinks) + len(result.InconsistentItems)
+		logger.Info("PlanCompare", "-", "导出差异报告完成: reportID=%s format=csv path=%s rows=%d", reportID, outputPath, totalRows)
 		return outputPath, nil
 	case "html", "htm":
 		return s.exportDiffReportHTML(reportID, result, targetPath)
 	default:
+		logger.Warn("PlanCompare", "-", "不支持的差异报告导出格式: reportID=%s format=%q", reportID, format)
 		return "", fmt.Errorf("不支持的导出格式: %s", format)
 	}
 }
@@ -542,9 +610,9 @@ func sanitizeCSVCell(v string) string {
 	}
 }
 
-func writeItemsCSV(w *csv.Writer, items []models.DiffItem) {
+func writeItemsCSV(w *csv.Writer, items []models.DiffItem) error {
 	for _, item := range items {
-		_ = w.Write([]string{
+		if err := w.Write([]string{
 			sanitizeCSVCell(item.DiffType),
 			sanitizeCSVCell(formatIPForExport(item.AMgmtIP, item.ADeviceName)),
 			sanitizeCSVCell(item.AIf),
@@ -553,8 +621,11 @@ func writeItemsCSV(w *csv.Writer, items []models.DiffItem) {
 			sanitizeCSVCell(item.ExpectedIf),
 			sanitizeCSVCell(item.ActualIf),
 			sanitizeCSVCell(item.Reason),
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func collectDiffItems(result *models.CompareResult) []models.DiffItem {
@@ -599,8 +670,10 @@ func (s *Service) exportDiffReportHTML(reportID string, result *models.CompareRe
 	b.WriteString("</tbody></table></body></html>")
 
 	if err := os.WriteFile(outputPath, []byte(b.String()), 0644); err != nil {
+		logger.Error("PlanCompare", "-", "写入差异报告 HTML 文件失败: reportID=%s path=%s err=%v", reportID, outputPath, err)
 		return "", err
 	}
+	logger.Info("PlanCompare", "-", "导出差异报告完成: reportID=%s format=html path=%s rows=%d bytes=%d", reportID, outputPath, len(items), b.Len())
 	return outputPath, nil
 }
 
@@ -641,6 +714,7 @@ func parsePlanRows(rows [][]string) ([]models.PlannedLink, []string, error) {
 	if hasHeader {
 		startRow = 1
 	} else {
+		logger.Warn("PlanCompare", "-", "规划 CSV 未识别到有效表头，已回退默认列映射 0..7")
 		indices = planColumnIndex{
 			aName: 0, aIP: 1, aIf: 2,
 			bName: 3, bIP: 4, bIf: 5,

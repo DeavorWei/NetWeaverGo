@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/packetdoc"
 )
 
@@ -29,18 +30,31 @@ func NewPacketDecoderServiceWithStore(store *packetdoc.Store) *PacketDecoderServ
 
 // GetDocIndex 返回协议文档索引（导航树 + 统计）。
 func (s *PacketDecoderService) GetDocIndex() (*packetdoc.DocIndex, error) {
-	return s.store.GetIndex()
+	idx, err := s.store.GetIndex()
+	if err != nil {
+		logger.Error("PacketDecoderService", "-", "加载协议文档索引失败: %v", err)
+		return nil, err
+	}
+	return idx, nil
 }
 
 // GetProtocolDoc 按 key 返回单篇协议文档（key 大小写不敏感）。
 func (s *PacketDecoderService) GetProtocolDoc(key string) (*packetdoc.ProtocolDoc, error) {
-	return s.store.GetDoc(key)
+	doc, err := s.store.GetDoc(key)
+	if err != nil {
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("PacketDecoderService", "-", "读取协议文档未命中或失败: key=%s, err=%v", key, err)
+		}
+		return nil, err
+	}
+	return doc, nil
 }
 
 // SearchProtocolDocs 全文检索协议文档。
 func (s *PacketDecoderService) SearchProtocolDocs(query string, limit int) ([]packetdoc.DocSearchResult, error) {
 	results, err := s.store.Search(query, limit)
 	if err != nil {
+		logger.Error("PacketDecoderService", "-", "检索协议文档失败: limit=%d, err=%v", limit, err)
 		return nil, err
 	}
 	if results == nil {
@@ -51,37 +65,50 @@ func (s *PacketDecoderService) SearchProtocolDocs(query string, limit int) ([]pa
 
 // GetDocFigure 返回内嵌配图的 data URI（relPath 形如 figure/xxx.png）。
 func (s *PacketDecoderService) GetDocFigure(relPath string) (string, error) {
-	return s.store.GetFigureDataURI(relPath)
+	uri, err := s.store.GetFigureDataURI(relPath)
+	if err != nil {
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("PacketDecoderService", "-", "加载协议文档配图失败: relPath=%s, err=%v", relPath, err)
+		}
+		return "", err
+	}
+	return uri, nil
 }
 
 // ImportPcapFile 校验并导入本地抓包文件（PCAP/PCAPNG，有界解析）。
 func (s *PacketDecoderService) ImportPcapFile(path string, maxFrames int) (*packetdoc.PcapImportResult, error) {
 	abs, validatedInfo, err := validatePcapImportPath(path)
 	if err != nil {
+		logger.Warn("PacketDecoderService", "-", "导入抓包文件路径校验被拒绝: err=%v", err)
 		return nil, err
 	}
 	// 打开后在同一文件句柄上用 os.SameFile 复核校验结果，缩小 stat/校验与读取之间的 TOCTOU 窗口。
 	f, err := openValidatedPcapFile(abs, validatedInfo)
 	if err != nil {
+		logger.Warn("PacketDecoderService", "-", "打开抓包文件安全复核被拒绝: file=%s, err=%v", filepath.Base(abs), err)
 		return nil, err
 	}
 	defer f.Close()
 	// 有界读取：即使文件在打开后继续增长，也最多读取 MaxPcapFileBytes+1 字节；超限报错。
 	data, err := io.ReadAll(io.LimitReader(f, packetdoc.MaxPcapFileBytes+1))
 	if err != nil {
+		logger.Error("PacketDecoderService", "-", "读取抓包文件失败: file=%s, err=%v", filepath.Base(abs), err)
 		return nil, fmt.Errorf("读取抓包文件失败: %w", err)
 	}
 	if len(data) > packetdoc.MaxPcapFileBytes {
+		logger.Warn("PacketDecoderService", "-", "导入抓包文件超过大小上限被拒绝: file=%s, maxBytes=%d", filepath.Base(abs), packetdoc.MaxPcapFileBytes)
 		return nil, fmt.Errorf("抓包文件超过 %d 字节上限", packetdoc.MaxPcapFileBytes)
 	}
 	result, err := packetdoc.ParsePcap(data, maxFrames)
 	if err != nil {
+		logger.Error("PacketDecoderService", "-", "解析抓包文件失败: file=%s, bytes=%d, maxFrames=%d, err=%v", filepath.Base(abs), len(data), maxFrames, err)
 		return nil, err
 	}
 	result.FileName = filepath.Base(abs)
 	if result.Frames == nil {
 		result.Frames = []packetdoc.PcapFrame{}
 	}
+	logger.Info("PacketDecoderService", "-", "导入抓包文件成功: file=%s, bytes=%d, frames=%d, truncated=%v", result.FileName, len(data), len(result.Frames), result.Truncated)
 	return result, nil
 }
 

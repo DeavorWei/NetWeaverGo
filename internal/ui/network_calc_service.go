@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 const (
@@ -229,9 +231,11 @@ func (s *ForgeService) CalculateIPv4(req IPv4CalcRequest) *IPv4CalcResult {
 func (s *ForgeService) ExportIPv4SubnetsCSV(req IPv4CalcRequest) (*IPv4SubnetCSVResult, error) {
 	calc := s.CalculateIPv4(req)
 	if calc.SubnetError != "" {
+		logger.Warn("ForgeService", "-", "导出 IPv4 子网 CSV 校验失败: %s", calc.SubnetError)
 		return nil, errors.New(calc.SubnetError)
 	}
 	if len(calc.Subnets) == 0 {
+		logger.Warn("ForgeService", "-", "导出 IPv4 子网 CSV 跳过：无可用子网数据")
 		return nil, errors.New("暂无可导出的子网数据")
 	}
 
@@ -249,6 +253,7 @@ func (s *ForgeService) ExportIPv4SubnetsCSV(req IPv4CalcRequest) (*IPv4SubnetCSV
 		"子网掩码",
 	}
 	if err := cw.Write(headers); err != nil {
+		logger.Error("ForgeService", "-", "导出 IPv4 子网 CSV 写入表头失败: %v", err)
 		return nil, fmt.Errorf("写入 CSV 表头失败: %w", err)
 	}
 
@@ -263,12 +268,14 @@ func (s *ForgeService) ExportIPv4SubnetsCSV(req IPv4CalcRequest) (*IPv4SubnetCSV
 			item.Mask,
 		}
 		if err := cw.Write(row); err != nil {
+			logger.Error("ForgeService", "-", "导出 IPv4 子网 CSV 写入数据行失败: %v", err)
 			return nil, fmt.Errorf("写入 CSV 行失败: %w", err)
 		}
 	}
 
 	cw.Flush()
 	if err := cw.Error(); err != nil {
+		logger.Error("ForgeService", "-", "导出 IPv4 子网 CSV 刷新缓冲区失败: %v", err)
 		return nil, fmt.Errorf("生成 CSV 失败: %w", err)
 	}
 
@@ -278,6 +285,7 @@ func (s *ForgeService) ExportIPv4SubnetsCSV(req IPv4CalcRequest) (*IPv4SubnetCSV
 	}
 	fileName := strings.ReplaceAll(baseNet, ".", "_") + "_子网划分明细.csv"
 
+	logger.Info("ForgeService", "-", "导出 IPv4 子网 CSV 完成: file=%s, rows=%d", fileName, len(calc.Subnets))
 	return &IPv4SubnetCSVResult{
 		FileName: fileName,
 		Content:  sb.String(),

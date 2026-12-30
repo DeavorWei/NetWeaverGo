@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 var (
@@ -254,9 +256,14 @@ func identifyHuawei(verText, patchText, devText string) (*Identity, error) {
 				id.Model = handleFinalModel(rawFound)
 				id.Handler = "HuaweiElseFallback"
 				id.Evidence = append(id.Evidence, fmt.Sprintf("命中 handle_else: %s", rawFound))
+				logger.Debug("Device", "-", "华为设备识别命中 handle_else 兜底: raw=%q model=%s", rawFound, id.Model)
 				break
 			}
 		}
+	}
+
+	if id.Model == "" && strings.TrimSpace(verText) != "" {
+		logger.Warn("Device", "-", "华为设备识别未能从版本回显提取型号 (verLen=%d)", len(verText))
 	}
 
 	// 4. 版本号提取 (DEV_VERSION)

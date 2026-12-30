@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 //go:embed data/ifname_alias.json
@@ -19,9 +21,19 @@ var (
 func getAliasMap() map[string]string {
 	aliasMapOnce.Do(func() {
 		aliasMap = make(map[string]string)
-		if len(embeddedIfNameAliasJSON) > 0 {
-			_ = json.Unmarshal(embeddedIfNameAliasJSON, &aliasMap)
+		if len(embeddedIfNameAliasJSON) == 0 {
+			logger.Warn("Normalize", "-", "内嵌接口别名映射表为空 (ifname_alias.json)")
+			return
 		}
+		if err := json.Unmarshal(embeddedIfNameAliasJSON, &aliasMap); err != nil {
+			logger.Error("Normalize", "-", "解析内嵌接口别名映射表失败: %v", err)
+			return
+		}
+		if len(aliasMap) == 0 {
+			logger.Warn("Normalize", "-", "接口别名映射表解析完成但无有效条目")
+			return
+		}
+		logger.Debug("Normalize", "-", "接口别名映射表加载完成: entries=%d", len(aliasMap))
 	})
 	return aliasMap
 }
@@ -138,12 +150,18 @@ func NameToIFType(ifName string) (int, bool) {
 			return item.code, true
 		}
 	}
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("Normalize", "-", "接口名未匹配到 ifType 编码: ifName=%q norm=%q", ifName, norm)
+	}
 	return 0, false
 }
 
 // IFTypeToName 数字编码转换为标准规范名称
 func IFTypeToName(ifType int) (string, bool) {
 	name, ok := codeToName[ifType]
+	if !ok && logger.IsVerboseEnabled() {
+		logger.Verbose("Normalize", "-", "ifType 编码未匹配到规范名称: ifType=%d", ifType)
+	}
 	return name, ok
 }
 

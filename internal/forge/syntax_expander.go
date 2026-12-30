@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 var (
@@ -57,16 +59,23 @@ func ExpandSyntaxSugar(input string) ([]string, error) {
 
 	start, err := strconv.Atoi(startStr)
 	if err != nil {
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("Forge", "-", "语法糖起始值整数解析失败，保留原值: startLen=%d err=%v", len(startStr), err)
+		}
 		return []string{input}, nil
 	}
 
 	end, err := strconv.Atoi(endStr)
 	if err != nil {
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("Forge", "-", "语法糖结束值整数解析失败，保留原值: endLen=%d err=%v", len(endStr), err)
+		}
 		return []string{input}, nil
 	}
 
 	// 防呆：范围太大会卡死，最大支持 1000 级展开
-	if abs(end-start) > 1000 {
+	if span := abs(end - start); span > 1000 {
+		logger.Warn("Forge", "-", "语法糖展开跨度超出上限(1000)，中止展开保留原值: span=%d", span)
 		return []string{input}, nil
 	}
 
@@ -202,6 +211,7 @@ func InferArithmeticSequence(values []string, targetLen int) ([]string, error) {
 
 	// 限制最大推断长度为 1000，防止性能问题
 	if targetLen > 1000 {
+		logger.Warn("Forge", "-", "等差数列推断目标长度超出上限(1000)，已钳位: requested=%d applied=1000", targetLen)
 		targetLen = 1000
 	}
 
@@ -249,6 +259,7 @@ func ParseVariableValues(valueString string) ([]string, error) {
 		// 尝试展开语法糖
 		expanded, err := ExpandSyntaxSugar(part)
 		if err != nil {
+			logger.Warn("Forge", "-", "变量片段语法糖展开失败，保留原值: partBytes=%d err=%v", len(part), err)
 			// 展开失败，保留原值
 			result = append(result, part)
 		} else {
@@ -314,10 +325,16 @@ func ParseVariables(variables []Variable) ([]Variable, error) {
 	// 对每个变量尝试等差数列补全
 	for i, v := range result {
 		if len(v.Values) >= 2 && len(v.Values) < maxLen {
+			origLen := len(v.Values)
 			// 尝试推断等差数列并补全
 			completed, err := InferArithmeticSequence(v.Values, maxLen)
-			if err == nil {
+			if err != nil {
+				logger.Warn("Forge", "-", "变量等差数列推断失败: name=%q origLen=%d targetLen=%d err=%v", v.Name, origLen, maxLen, err)
+			} else if len(completed) > origLen {
 				result[i].Values = completed
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("Forge", "-", "变量自动等差补全完成: name=%q origLen=%d newLen=%d", v.Name, origLen, len(completed))
+				}
 			}
 		}
 	}

@@ -37,16 +37,19 @@ func OpenSNMPDB(dbPath string) (*gorm.DB, error) {
 		PrepareStmt:            true,
 	})
 	if err != nil {
+		logger.Error("SNMP-DB", "-", "打开 SNMP 数据库失败: path=%s, err=%v", dbPath, err)
 		return nil, fmt.Errorf("SNMP 数据库连接失败: %w", err)
 	}
 
 	sqlDB, err := db.DB()
 	if err != nil {
+		logger.Error("SNMP-DB", "-", "获取 SNMP 数据库底层连接失败: path=%s, err=%v", dbPath, err)
 		return nil, fmt.Errorf("获取 SNMP 数据库底层连接失败: %w", err)
 	}
 	sqlDB.SetMaxOpenConns(10)
 	sqlDB.SetMaxIdleConns(5)
 
+	logger.Debug("SNMP-DB", "-", "SNMP 数据库已打开: path=%s, maxOpen=10, maxIdle=5", dbPath)
 	return db, nil
 }
 
@@ -74,9 +77,14 @@ func CloseSNMPDB() error {
 	if SNMPDB != nil {
 		sqlDB, err := SNMPDB.DB()
 		if err != nil {
+			logger.Error("SNMP-DB", "-", "获取 SNMP 底层连接失败，无法关闭: %v", err)
 			return err
 		}
-		return sqlDB.Close()
+		if err := sqlDB.Close(); err != nil {
+			logger.Error("SNMP-DB", "-", "关闭 SNMP 数据库连接失败: %v", err)
+			return err
+		}
+		logger.Debug("SNMP-DB", "-", "SNMP 数据库连接已关闭")
 	}
 	return nil
 }

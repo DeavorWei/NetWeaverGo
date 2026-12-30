@@ -1,6 +1,7 @@
 package optical
 
 import (
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
@@ -48,22 +49,28 @@ func DefaultOpticalRules() []models.OpticalCheckRule {
 // EnsureOpticalCheckSeeds 确保内置弱光检测规则已落库（按规则名逐项幂等补齐）
 func EnsureOpticalCheckSeeds(db *gorm.DB) error {
 	if db == nil {
+		logger.Warn("Optical", "-", "跳过初始化光模块检测规则种子: db 为 nil")
 		return nil
 	}
 	seeds := DefaultOpticalRules()
+	inserted := 0
 	for i := range seeds {
 		var count int64
 		if err := db.Model(&models.OpticalCheckRule{}).
 			Where("rule_name = ?", seeds[i].RuleName).
 			Count(&count).Error; err != nil {
+			logger.Error("Optical", "-", "查询光模块检测规则种子失败: rule=%q err=%v", seeds[i].RuleName, err)
 			return err
 		}
 		if count > 0 {
 			continue
 		}
 		if err := db.Create(&seeds[i]).Error; err != nil {
+			logger.Error("Optical", "-", "写入光模块检测规则种子失败: rule=%q err=%v", seeds[i].RuleName, err)
 			return err
 		}
+		inserted++
 	}
+	logger.Info("Optical", "-", "光模块检测规则种子初始化完成: inserted=%d total=%d", inserted, len(seeds))
 	return nil
 }

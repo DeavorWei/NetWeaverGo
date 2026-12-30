@@ -102,8 +102,8 @@ export function useTheme() {
         // 后端有主题设置，解析并返回
         return resolveThemeValue(settings.theme)
       }
-    } catch {
-      logger.warn('Failed to load theme from backend', 'useTheme')
+    } catch (err) {
+      logger.warn('Failed to load theme from backend', 'useTheme', err)
     } finally {
       isLoadingFromBackend.value = false
     }
@@ -129,8 +129,8 @@ export function useTheme() {
         settings.theme = theme
         await SettingsAPI.saveSettings(settings)
       }
-    } catch {
-      logger.warn('Failed to save theme to backend', 'useTheme')
+    } catch (err) {
+      logger.warn('Failed to save theme to backend', 'useTheme', err)
     }
   }
 

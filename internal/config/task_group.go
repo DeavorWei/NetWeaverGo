@@ -37,10 +37,14 @@ func ListTaskGroups() ([]models.TaskGroup, error) {
 // GetTaskGroup 根据 ID 获取单个任务组
 func GetTaskGroup(id uint) (*models.TaskGroup, error) {
 	if DB == nil {
+		logger.Error("Config", "-", "GetTaskGroup 失败: 数据库未初始化")
 		return nil, fmt.Errorf("数据库未初始化")
 	}
 	var group models.TaskGroup
 	if err := DB.First(&group, id).Error; err != nil {
+		if err != gorm.ErrRecordNotFound {
+			logger.Error("Config", "-", "查询任务组失败: id=%d, err=%v", id, err)
+		}
 		return nil, fmt.Errorf("未找到任务组 %d: %w", id, err)
 	}
 	return &group, nil
@@ -58,7 +62,7 @@ func CreateTaskGroup(group models.TaskGroup) (*models.TaskGroup, error) {
 	logger.Verbose("Config", "-", "任务组归一化完成: name=%s, mode=%s, taskType=%s, commandGroup=%s, items=%d, tags=%d, enableRawLog=%t", group.Name, group.Mode, group.TaskType, group.CommandGroup, len(group.Items), len(group.Tags), group.EnableRawLog)
 
 	if err := validateTaskGroup(&group); err != nil {
-		logger.Error("Config", "-", "任务组校验失败: name=%s, err=%v", group.Name, err)
+		logger.Warn("Config", "-", "任务组校验失败: name=%s, err=%v", group.Name, err)
 		return nil, err
 	}
 
@@ -77,11 +81,15 @@ func CreateTaskGroup(group models.TaskGroup) (*models.TaskGroup, error) {
 // 从根源上消除 UI 保存与调度器运行态写回之间的双向竞态覆盖。
 func UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error) {
 	if DB == nil {
+		logger.Error("Config", "-", "UpdateTaskGroup 失败: 数据库未初始化")
 		return nil, fmt.Errorf("数据库未初始化")
 	}
 
 	var existing models.TaskGroup
 	if err := DB.First(&existing, id).Error; err != nil {
+		if err != gorm.ErrRecordNotFound {
+			logger.Error("Config", "-", "更新任务组时查询失败: id=%d, err=%v", id, err)
+		}
 		return nil, fmt.Errorf("任务组不存在 %d: %w", id, err)
 	}
 
@@ -89,6 +97,7 @@ func UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error)
 	group.CreatedAt = existing.CreatedAt
 	normalizeTaskGroup(&group)
 	if err := validateTaskGroup(&group); err != nil {
+		logger.Warn("Config", "-", "更新任务组校验失败: id=%d, name=%s, err=%v", id, group.Name, err)
 		return nil, err
 	}
 
@@ -117,11 +126,13 @@ func UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error)
 	}
 	group.UpdatedAt = time.Now()
 	if err := DB.Model(&models.TaskGroup{}).Where("id = ?", id).Select(businessColumns).Updates(&group).Error; err != nil {
+		logger.Error("Config", "-", "更新任务组落库失败: id=%d, name=%s, err=%v", id, group.Name, err)
 		return nil, err
 	}
 
 	var latest models.TaskGroup
 	if err := DB.First(&latest, id).Error; err != nil {
+		logger.Warn("Config", "-", "更新任务组后回查最新记录失败，返回传入对象: id=%d, err=%v", id, err)
 		return &group, nil
 	}
 	normalizeTaskGroup(&latest)
@@ -132,6 +143,7 @@ func UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error)
 // UpdateTaskGroupScheduleConfig 仅更新任务组的调度配置域字段（L-09 列级更新，不触碰业务配置与运行态）。
 func UpdateTaskGroupScheduleConfig(id uint, enabled bool, scheduleType, cronExpr string, onceAt *time.Time) error {
 	if DB == nil {
+		logger.Error("Config", "-", "UpdateTaskGroupScheduleConfig 失败: 数据库未初始化")
 		return fmt.Errorf("数据库未初始化")
 	}
 	updates := map[string]interface{}{
@@ -144,17 +156,21 @@ func UpdateTaskGroupScheduleConfig(id uint, enabled bool, scheduleType, cronExpr
 	}
 	res := DB.Model(&models.TaskGroup{}).Where("id = ?", id).Updates(updates)
 	if res.Error != nil {
+		logger.Error("Config", "-", "更新任务组调度配置失败: id=%d, err=%v", id, res.Error)
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
+		logger.Warn("Config", "-", "更新任务组调度配置未命中记录: id=%d", id)
 		return fmt.Errorf("更新任务组调度配置失败，任务组不存在 %d: %w", id, gorm.ErrRecordNotFound)
 	}
+	logger.Info("Config", "-", "任务组调度配置已更新: id=%d, enabled=%t, type=%s, cron=%s", id, enabled, scheduleType, cronExpr)
 	return nil
 }
 
 // UpdateTaskGroupScheduleRuntime 仅更新任务组的调度运行态字段（next_run_at / last_scheduled_* / schedule_error）。
 func UpdateTaskGroupScheduleRuntime(id uint, updates map[string]interface{}) error {
 	if DB == nil {
+		logger.Error("Config", "-", "UpdateTaskGroupScheduleRuntime 失败: 数据库未初始化")
 		return fmt.Errorf("数据库未初始化")
 	}
 	if len(updates) == 0 {
@@ -167,11 +183,14 @@ func UpdateTaskGroupScheduleRuntime(id uint, updates map[string]interface{}) err
 	patch["updated_at"] = time.Now()
 	res := DB.Model(&models.TaskGroup{}).Where("id = ?", id).Updates(patch)
 	if res.Error != nil {
+		logger.Error("Config", "-", "更新任务组调度运行态失败: id=%d, err=%v", id, res.Error)
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
+		logger.Warn("Config", "-", "更新任务组调度运行态未命中记录: id=%d", id)
 		return fmt.Errorf("更新任务组调度状态失败，任务组不存在 %d: %w", id, gorm.ErrRecordNotFound)
 	}
+	logger.Debug("Config", "-", "任务组调度运行态已更新: id=%d, fields=%d", id, len(updates))
 	return nil
 }
 
@@ -186,21 +205,30 @@ func DisableTaskGroupOnceSchedule(id uint, scheduleErr *string) error {
 	if scheduleErr != nil {
 		updates["schedule_error"] = *scheduleErr
 	}
-	return UpdateTaskGroupScheduleRuntime(id, updates)
+	if err := UpdateTaskGroupScheduleRuntime(id, updates); err != nil {
+		return err
+	}
+	logger.Info("Config", "-", "任务组一次性调度已禁用: id=%d, hasErr=%t", id, scheduleErr != nil && *scheduleErr != "")
+	return nil
 }
 
 // DeleteTaskGroup 删除任务组
 func DeleteTaskGroup(id uint) error {
 	if DB == nil {
+		logger.Error("Config", "-", "DeleteTaskGroup 失败: 数据库未初始化")
 		return fmt.Errorf("数据库未初始化")
 	}
 
 	var existing models.TaskGroup
 	if err := DB.First(&existing, id).Error; err != nil {
+		if err != gorm.ErrRecordNotFound {
+			logger.Error("Config", "-", "删除任务组时查询失败: id=%d, err=%v", id, err)
+		}
 		return fmt.Errorf("任务组不存在: %d", id)
 	}
 
 	if err := DB.Delete(&models.TaskGroup{}, id).Error; err != nil {
+		logger.Error("Config", "-", "删除任务组失败: id=%d, name=%s, err=%v", id, existing.Name, err)
 		return err
 	}
 	logger.Info("Config", "-", "删除任务组: %s (%d)", existing.Name, id)

@@ -103,7 +103,9 @@ var (
 func GetGlobalDSLInterpreter() *DSLInterpreter {
 	dslOnce.Do(func() {
 		globalDSLInterpreter = NewDSLInterpreter()
-		_ = globalDSLInterpreter.LoadBuiltin()
+		if err := globalDSLInterpreter.LoadBuiltin(); err != nil {
+			logger.Error("DSL", "-", "加载内置 DSL 规则库失败: %v", err)
+		}
 	})
 	return globalDSLInterpreter
 }
@@ -124,28 +126,45 @@ func (di *DSLInterpreter) LoadBuiltin() error {
 
 	entries, err := builtinRulesFS.ReadDir("rules/builtin")
 	if err != nil {
+		logger.Error("DSL", "-", "读取内置 DSL 规则目录失败: %v", err)
 		return err
 	}
 
+	filesLoaded := 0
+	rulesLoaded := 0
+	var firstErr error
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".json") {
-			data, err := builtinRulesFS.ReadFile("rules/builtin/" + entry.Name())
-			if err != nil {
-				continue
+		if !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := builtinRulesFS.ReadFile("rules/builtin/" + entry.Name())
+		if err != nil {
+			logger.Error("DSL", "-", "读取内置 DSL 规则文件失败: file=%s err=%v", entry.Name(), err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("读取内置规则文件 %s 失败: %w", entry.Name(), err)
 			}
-			var ruleList []DSLRule
-			if err := json.Unmarshal(data, &ruleList); err == nil {
-				for i := range ruleList {
-					r := ruleList[i]
-					di.rules = append(di.rules, &r)
-					if r.CheckNo != "" {
-						di.builtins[r.CheckNo] = true
-					}
-				}
+			continue
+		}
+		var ruleList []DSLRule
+		if err := json.Unmarshal(data, &ruleList); err != nil {
+			logger.Error("DSL", "-", "解析内置 DSL 规则文件失败: file=%s err=%v", entry.Name(), err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("解析内置规则文件 %s 失败: %w", entry.Name(), err)
+			}
+			continue
+		}
+		filesLoaded++
+		for i := range ruleList {
+			r := ruleList[i]
+			di.rules = append(di.rules, &r)
+			rulesLoaded++
+			if r.CheckNo != "" {
+				di.builtins[r.CheckNo] = true
 			}
 		}
 	}
-	return nil
+	logger.Info("DSL", "-", "内置 DSL 规则库加载完成: files=%d rules=%d", filesLoaded, rulesLoaded)
+	return firstErr
 }
 
 // AllRules 返回所有已加载的规则
@@ -190,6 +209,7 @@ func (di *DSLInterpreter) ExportRulesJSON() (string, error) {
 func (di *DSLInterpreter) ImportRulesJSON(data []byte) (int, error) {
 	var imported []DSLRule
 	if err := json.Unmarshal(data, &imported); err != nil {
+		logger.Warn("DSL", "-", "导入 DSL 规则 JSON 反序列化失败: %v", err)
 		return 0, fmt.Errorf("解析 DSL 规则 JSON 失败: %w", err)
 	}
 
@@ -198,12 +218,14 @@ func (di *DSLInterpreter) ImportRulesJSON(data []byte) (int, error) {
 		rule := &imported[i]
 		if rule.Extract.BlockRegex != "" {
 			if _, err := regexp.Compile("(?im)" + rule.Extract.BlockRegex); err != nil {
+				logger.Warn("DSL", "-", "导入规则校验失败: checkNo=%s reason=分块正则非法 err=%v", rule.CheckNo, err)
 				return 0, fmt.Errorf("规则 [%s] 分块正则非法: %w", rule.CheckNo, err)
 			}
 		}
 		for _, f := range rule.Extract.Fields {
 			if f.Pattern != "" {
 				if _, err := regexp.Compile("(?im)" + f.Pattern); err != nil {
+					logger.Warn("DSL", "-", "导入规则校验失败: checkNo=%s field=%s reason=字段正则非法 err=%v", rule.CheckNo, f.Name, err)
 					return 0, fmt.Errorf("规则 [%s] 字段 [%s] 正则非法: %w", rule.CheckNo, f.Name, err)
 				}
 			}
@@ -211,15 +233,18 @@ func (di *DSLInterpreter) ImportRulesJSON(data []byte) (int, error) {
 		if rule.Assert.Type == "regex" && rule.Assert.Expr != nil {
 			if exprStr, ok := rule.Assert.Expr.(string); ok && exprStr != "" {
 				if _, err := regexp.Compile(exprStr); err != nil {
+					logger.Warn("DSL", "-", "导入规则校验失败: checkNo=%s reason=断言正则非法 err=%v", rule.CheckNo, err)
 					return 0, fmt.Errorf("规则 [%s] 断言正则非法: %w", rule.CheckNo, err)
 				}
 			}
 		}
 		// P2-8：字段完整性校验（断言类型合法，且至少声明命令或断言）
 		if rule.Assert.Type != "" && !validAssertTypes[strings.ToLower(rule.Assert.Type)] {
+			logger.Warn("DSL", "-", "导入规则校验失败: checkNo=%s assertType=%q reason=断言类型不受支持", rule.CheckNo, rule.Assert.Type)
 			return 0, fmt.Errorf("规则 [%s] 断言类型不受支持: %s", rule.CheckNo, rule.Assert.Type)
 		}
 		if len(rule.Commands) == 0 && rule.Assert.Type == "" {
+			logger.Warn("DSL", "-", "导入规则校验失败: checkNo=%s reason=缺少 commands 与 assert", rule.CheckNo)
 			return 0, fmt.Errorf("规则 [%s] 缺少 commands 与 assert，无法执行", rule.CheckNo)
 		}
 	}
@@ -253,6 +278,7 @@ func (di *DSLInterpreter) ImportRulesJSON(data []byte) (int, error) {
 		di.imported[rule.CheckNo] = true
 		count++
 	}
+	logger.Info("DSL", "-", "导入 DSL 规则完成: imported=%d totalRules=%d", count, len(di.rules))
 	return count, nil
 }
 
@@ -327,6 +353,7 @@ func (di *DSLInterpreter) ExecutePreCollect(item *PreCollectItem, rawEcho string
 	for _, f := range item.Extract.Fields {
 		re, err := regexp.Compile("(?im)" + f.Pattern)
 		if err != nil {
+			logger.Warn("DSL", "-", "前置采集字段正则非法: preCollect=%s field=%s pattern=%q err=%v", item.Name, f.Name, f.Pattern, err)
 			continue
 		}
 		matches := re.FindStringSubmatch(rawEcho)
@@ -370,7 +397,12 @@ func (r *DSLRule) MatchesScope(vendor, model, version string) bool {
 				matched = true
 				break
 			}
-			if re, err := regexp.Compile("(?i)" + pat); err == nil && re.MatchString(m) {
+			re, err := regexp.Compile("(?i)" + pat)
+			if err != nil {
+				logger.Warn("DSL", "-", "规则适用款型正则非法: checkNo=%s pattern=%q err=%v", r.CheckNo, pat, err)
+				continue
+			}
+			if re.MatchString(m) {
 				matched = true
 				break
 			}
@@ -388,7 +420,12 @@ func (r *DSLRule) MatchesScope(vendor, model, version string) bool {
 				matched = true
 				break
 			}
-			if re, err := regexp.Compile("(?i)" + pat); err == nil && re.MatchString(ver) {
+			re, err := regexp.Compile("(?i)" + pat)
+			if err != nil {
+				logger.Warn("DSL", "-", "规则适用版本正则非法: checkNo=%s pattern=%q err=%v", r.CheckNo, pat, err)
+				continue
+			}
+			if re.MatchString(ver) {
 				matched = true
 				break
 			}
@@ -404,13 +441,14 @@ func (r *DSLRule) MatchesScope(vendor, model, version string) bool {
 // Evaluate 根据 DSL 规则评估回显数据
 func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.InspectionResult {
 	if rule == nil || input == nil {
+		logger.Warn("DSL", "-", "DSL 评估收到空规则或空输入")
 		return models.InspectionResult{
 			Status:  string(ResultExcept),
 			Problem: "规则或输入为空",
 		}
 	}
 
-	_, mappedSev := MapSeverityToResult(rule.RiskLevel, true)
+	_, mappedSev := mapSeverityToResult(input.DeviceIP, rule.RiskLevel, true)
 	result := models.InspectionResult{
 		RunID:       input.RunID,
 		DeviceIP:    input.DeviceIP,
@@ -437,6 +475,8 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 			if len(effectiveRule.Scope.Vendors) == 0 {
 				effectiveRule.Scope = parent.Scope
 			}
+		} else {
+			logger.Warn("DSL", input.DeviceIP, "DSL 规则引用的父规则不存在: runID=%s checkNo=%s parentCheckNo=%s", input.RunID, rule.CheckNo, effectiveRule.ParentCheckNo)
 		}
 	}
 	rule = &effectiveRule
@@ -445,6 +485,7 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 	if strings.TrimSpace(rawEcho) == "" && len(input.ParsedRows) == 0 && len(input.ContextVars) == 0 {
 		result.Status = string(ResultExcept)
 		result.Problem = fmt.Sprintf("未获取到检查项 [%s] 依赖的命令回显", rule.CheckNo)
+		logger.Debug("DSL", input.DeviceIP, "DSL 规则缺少评估输入数据: runID=%s checkNo=%s", input.RunID, rule.CheckNo)
 		return result
 	}
 
@@ -454,6 +495,7 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 	for _, f := range rule.Extract.Fields {
 		re, err := regexp.Compile("(?im)" + f.Pattern)
 		if err != nil {
+			logger.Warn("DSL", input.DeviceIP, "DSL 规则提取正则非法: runID=%s checkNo=%s field=%s pattern=%q err=%v", input.RunID, rule.CheckNo, f.Name, f.Pattern, err)
 			continue
 		}
 		allMatches := re.FindAllStringSubmatch(rawEcho, -1)
@@ -543,6 +585,7 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 		pat := fmt.Sprintf("%v", rule.Assert.Expr)
 		re, err := regexp.Compile("(?im)" + pat)
 		if err != nil {
+			logger.Warn("DSL", input.DeviceIP, "DSL 断言正则语法非法: runID=%s checkNo=%s pattern=%q err=%v", input.RunID, rule.CheckNo, pat, err)
 			result.Status = string(ResultExcept)
 			result.Problem = fmt.Sprintf("断言正则语法非法: %v", err)
 		} else if targetField != "" && len(targetValues) > 0 {
@@ -579,6 +622,7 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 			if op == "between" {
 				low, high, bErr := parseBetweenBounds(rule.Assert.Expr)
 				if bErr != nil {
+					logger.Warn("DSL", input.DeviceIP, "DSL 规则区间门限非法: runID=%s checkNo=%s expr=%v err=%v", input.RunID, rule.CheckNo, rule.Assert.Expr, bErr)
 					result.Status = string(ResultExcept)
 					result.Problem = fmt.Sprintf("无法解析区间门限: %v (%v)", rule.Assert.Expr, bErr)
 					break
@@ -593,6 +637,7 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 			}
 			limit, lErr := strconv.ParseFloat(strings.TrimSpace(fmt.Sprintf("%v", rule.Assert.Expr)), 64)
 			if lErr != nil {
+				logger.Warn("DSL", input.DeviceIP, "DSL 规则阈值门限非法: runID=%s checkNo=%s expr=%v err=%v", input.RunID, rule.CheckNo, rule.Assert.Expr, lErr)
 				result.Status = string(ResultExcept)
 				result.Problem = fmt.Sprintf("无法解析阈值门限: %v", rule.Assert.Expr)
 				break
@@ -612,6 +657,7 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 			case "!=":
 				exceeded = (numVal == limit)
 			default:
+				logger.Warn("DSL", input.DeviceIP, "DSL 规则阈值比较操作符不受支持: runID=%s checkNo=%s operator=%q", input.RunID, rule.CheckNo, op)
 				result.Status = string(ResultExcept)
 				result.Problem = fmt.Sprintf("不支持的阈值比较操作符: %q", op)
 			}
@@ -640,6 +686,7 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 			}
 		}
 	default:
+		logger.Warn("DSL", input.DeviceIP, "DSL 规则断言类型不受支持: runID=%s checkNo=%s assertType=%q", input.RunID, rule.CheckNo, rule.Assert.Type)
 		result.Status = string(ResultExcept)
 		result.Problem = fmt.Sprintf("不支持的 DSL 断言类型: %q", rule.Assert.Type)
 	}
@@ -648,9 +695,16 @@ func (di *DSLInterpreter) Evaluate(rule *DSLRule, input *EvaluateInput) models.I
 		evidenceLines = targetValues
 	}
 	if len(evidenceLines) > 0 {
-		if data, err := json.Marshal(evidenceLines); err == nil {
+		if data, err := json.Marshal(evidenceLines); err != nil {
+			logger.Warn("DSL", input.DeviceIP, "序列化 DSL 评估举证失败: runID=%s checkNo=%s err=%v", input.RunID, rule.CheckNo, err)
+		} else {
 			result.EvidenceJSON = string(data)
 		}
+	}
+
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("DSL", input.DeviceIP, "DSL 规则评估完成: runID=%s checkNo=%s assertType=%s status=%s severity=%s values=%d",
+			input.RunID, rule.CheckNo, assertType, result.Status, result.Severity, len(targetValues))
 	}
 
 	return result

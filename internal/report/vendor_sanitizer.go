@@ -203,6 +203,7 @@ func LogSanitizerHealth() {
 // NewVendorSanitizerFromBytes 从 JSON 字节流初始化脱敏引擎
 func NewVendorSanitizerFromBytes(data []byte) (*VendorSanitizer, error) {
 	if len(data) == 0 {
+		logger.Warn("VendorSanitizer", "-", "初始化分厂商脱敏引擎收到空规则数据，返回空规则集")
 		return &VendorSanitizer{
 			rulesByCat: make(map[string][]VendorSanitizeRule),
 		}, nil

@@ -39,12 +39,21 @@ var defaultRules = []SanitizeRule{
 	{Name: "password_simple", Pattern: regexp.MustCompile(`(?i)(password\s+(?:\S+\s+)?simple\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
 	{Name: "password_plain", Pattern: regexp.MustCompile(`(?i)(password\s+(?:\S+\s+)?plain\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
 
+	// 网络设备 CLI 与协议凭证规则（在通用 cipher_value / secret_value 之前）
+	{Name: "enable_password", Pattern: regexp.MustCompile(`(?i)(enable\s+(?:secret|password)\s+(?:\d+\s+)?)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "irreversible_cipher", Pattern: regexp.MustCompile(`(?i)(irreversible-cipher\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "shared_key", Pattern: regexp.MustCompile(`(?i)((?:pre-)?shared-key(?:-cipher)?\s+(?:(?:cipher|simple)\s+)?)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "snmp_community", Pattern: regexp.MustCompile(`(?i)(snmp-(?:agent|server)\s+community\s+(?:(?:read|write)\s+)?(?:(?:cipher|simple)\s+)?)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "username_password_num", Pattern: regexp.MustCompile(`(?i)(username\s+\S+\s+password\s+[057]\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "auth_header", Pattern: regexp.MustCompile(`(?i)((?:authorization\s*[:=]\s*)?(?:bearer|basic)\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "pem_private_key", Pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`), Replacement: "-----BEGIN PRIVATE KEY-----[REDACTED]-----END PRIVATE KEY-----", Enabled: true},
+
 	// 密钥和凭证
-	{Name: "cipher_value", Pattern: regexp.MustCompile(`(?i)(cipher\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
-	{Name: "key_config", Pattern: regexp.MustCompile(`(?i)(key\s+\S+\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
-	{Name: "secret_value", Pattern: regexp.MustCompile(`(?i)(secret\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
-	{Name: "credential_value", Pattern: regexp.MustCompile(`(?i)(credential\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
-	{Name: "token_value", Pattern: regexp.MustCompile(`(?i)(token\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "cipher_value", Pattern: regexp.MustCompile(`(?i)(\bcipher\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "key_config", Pattern: regexp.MustCompile(`(?i)(\bkey[ \t]+\S+[ \t]+)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "secret_value", Pattern: regexp.MustCompile(`(?i)(\bsecret\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "credential_value", Pattern: regexp.MustCompile(`(?i)(\bcredential\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
+	{Name: "token_value", Pattern: regexp.MustCompile(`(?i)(\btoken\s+)(\S+)`), Replacement: "${1}****", Enabled: true},
 
 	// JSON 字段脱敏
 	{Name: "json_password", Pattern: regexp.MustCompile(`"password"\s*:\s*"[^"]*"`), Replacement: `"password":"****"`, Enabled: true},
@@ -56,9 +65,13 @@ var defaultRules = []SanitizeRule{
 	{Name: "json_private_key", Pattern: regexp.MustCompile(`"private_key"\s*:\s*"[^"]*"`), Replacement: `"private_key":"****"`, Enabled: true},
 	{Name: "json_access_key", Pattern: regexp.MustCompile(`"access_key"\s*:\s*"[^"]*"`), Replacement: `"access_key":"****"`, Enabled: true},
 	{Name: "json_secret_key", Pattern: regexp.MustCompile(`"secret_key"\s*:\s*"[^"]*"`), Replacement: `"secret_key":"****"`, Enabled: true},
+	{Name: "json_extra_sensitive", Pattern: regexp.MustCompile(`(?i)"(authPassword|privPassword|auth_password|priv_password|passphrase|community|enablePassword|apiKey|accessKey|secretKey|privateKey|sessionId)"\s*:\s*"[^"]*"`), Replacement: `"${1}":"****"`, Enabled: true},
 
 	// URL 中的密码（如 ssh://user:pass@host）- 匹配到第一个 @ 符号
 	{Name: "url_password", Pattern: regexp.MustCompile(`(?i)(://[^:@]+:)([^@]+)(@)`), Replacement: "${1}****${3}", Enabled: true},
+
+	// KV / Go 结构体格式敏感字段脱敏（放在 URL 规则之后）
+	{Name: "kv_sensitive", Pattern: regexp.MustCompile(`(?i)(\b(?:password|passwd|pwd|passphrase|auth_?pass(?:word)?|priv_?pass(?:word)?|enable_?pass(?:word)?|community|secret|token|api_?key|access_?key|secret_?key|private_?key|credential)\s*[:=]\s*)([^\s,}"'\]]+)`), Replacement: "${1}****", Enabled: true},
 }
 
 // 全局脱敏器实例
@@ -81,12 +94,16 @@ func GetGlobalSanitizer() *Sanitizer {
 
 // Sanitize 对消息进行脱敏处理
 func (s *Sanitizer) Sanitize(msg string) string {
-	if !s.enabled || msg == "" {
+	if msg == "" {
 		return msg
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+
+	if !s.enabled {
+		return msg
+	}
 
 	result := msg
 	for _, rule := range s.rules {

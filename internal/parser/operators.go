@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // OperatorContext 算子执行上下文
@@ -190,6 +192,10 @@ func (o *FilterOperator) Execute(ctx *OperatorContext) error {
 		if !found {
 			drop = true
 		}
+	default:
+		if ft != "" {
+			logger.Warn("ParserOperators", "-", "Filter 算子遇到未知 FilterType: field=%s filterType=%q", o.FieldName, o.FilterType)
+		}
 	}
 
 	if drop {
@@ -303,6 +309,8 @@ func (o *AssignOperator) Execute(ctx *OperatorContext) error {
 			pass = (strings.TrimSpace(val) == "")
 		case "NOT_NULL":
 			pass = (strings.TrimSpace(val) != "")
+		default:
+			logger.Warn("ParserOperators", "-", "Assign 算子遇到未知 FilterType: field=%s filterType=%q", o.FilterFieldName, o.FilterType)
 		}
 		if !pass {
 			return nil
@@ -383,7 +391,9 @@ func (p *OperatorPipeline) ExecuteRow(row map[string]string) (map[string]string,
 	}
 
 	for _, op := range p.operators {
-		_ = op.Execute(ctx)
+		if err := op.Execute(ctx); err != nil {
+			logger.Warn("ParserOperators", "-", "算子执行失败(继续管线): op=%s err=%v", op.Name(), err)
+		}
 		if ctx.Dropped {
 			return nil, false
 		}
@@ -397,8 +407,12 @@ func ParseOperatorOrder(ordStr string, defaultOrder int) int {
 	if ordStr == "" {
 		return defaultOrder
 	}
-	if v, err := strconv.Atoi(strings.TrimSpace(ordStr)); err == nil {
-		return v
+	v, err := strconv.Atoi(strings.TrimSpace(ordStr))
+	if err != nil {
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("ParserOperators", "-", "解析算子 order 失败，使用默认值: raw=%q default=%d err=%v", ordStr, defaultOrder, err)
+		}
+		return defaultOrder
 	}
-	return defaultOrder
+	return v
 }

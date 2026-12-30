@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	"time"
+
 	"github.com/NetWeaverGo/core/internal/alarm"
 	"github.com/NetWeaverGo/core/internal/ceas"
 	"github.com/NetWeaverGo/core/internal/config"
@@ -26,9 +28,20 @@ func SeedAll(db *gorm.DB) {
 		{"告警规则种子", alarm.EnsureAlarmSeeds},
 		{"弱光检测规则种子", optical.EnsureOpticalCheckSeeds},
 	}
+	totalStart := time.Now()
+	failed := 0
 	for _, step := range steps {
+		stepStart := time.Now()
 		if err := step.run(db); err != nil {
-			logger.Warn("Bootstrap", "-", "初始化%s失败: %v", step.name, err)
+			failed++
+			logger.Warn("Bootstrap", "-", "初始化%s失败: duration=%s, err=%v", step.name, time.Since(stepStart), err)
+			continue
 		}
+		logger.Debug("Bootstrap", "-", "业务种子步骤完成: step=%s, duration=%s", step.name, time.Since(stepStart))
+	}
+	if failed > 0 {
+		logger.Warn("Bootstrap", "-", "业务种子加载完成(含失败项): total=%d, failed=%d, duration=%s", len(steps), failed, time.Since(totalStart))
+	} else {
+		logger.Info("Bootstrap", "-", "业务种子加载完成: total=%d, failed=%d, duration=%s", len(steps), failed, time.Since(totalStart))
 	}
 }

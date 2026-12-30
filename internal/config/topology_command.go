@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
@@ -12,6 +13,7 @@ import (
 // GetTopologyVendorFieldCommands 返回指定厂商的字段命令映射。
 func GetTopologyVendorFieldCommands(vendor string) ([]models.TopologyVendorFieldCommand, error) {
 	if DB == nil {
+		logger.Error("Config", "-", "GetTopologyVendorFieldCommands 失败: 数据库未初始化")
 		return nil, fmt.Errorf("数据库未初始化")
 	}
 
@@ -22,6 +24,7 @@ func GetTopologyVendorFieldCommands(vendor string) ([]models.TopologyVendorField
 
 	var records []models.TopologyVendorFieldCommand
 	if err := DB.Where("vendor = ?", normalizedVendor).Order("field_key ASC").Find(&records).Error; err != nil {
+		logger.Error("Config", "-", "查询厂商拓扑字段命令失败: vendor=%s, err=%v", normalizedVendor, err)
 		return nil, err
 	}
 	return records, nil
@@ -30,11 +33,13 @@ func GetTopologyVendorFieldCommands(vendor string) ([]models.TopologyVendorField
 // ListTopologyVendorFieldCommands 返回全部厂商字段命令映射。
 func ListTopologyVendorFieldCommands() ([]models.TopologyVendorFieldCommand, error) {
 	if DB == nil {
+		logger.Error("Config", "-", "ListTopologyVendorFieldCommands 失败: 数据库未初始化")
 		return nil, fmt.Errorf("数据库未初始化")
 	}
 
 	var records []models.TopologyVendorFieldCommand
 	if err := DB.Order("vendor ASC, field_key ASC").Find(&records).Error; err != nil {
+		logger.Error("Config", "-", "查询全部厂商拓扑字段命令失败: %v", err)
 		return nil, err
 	}
 	return records, nil
@@ -43,6 +48,7 @@ func ListTopologyVendorFieldCommands() ([]models.TopologyVendorFieldCommand, err
 // SaveTopologyVendorFieldCommands 覆盖保存指定厂商的字段命令映射。
 func SaveTopologyVendorFieldCommands(vendor string, commands []models.TopologyVendorFieldCommand) error {
 	if DB == nil {
+		logger.Error("Config", "-", "SaveTopologyVendorFieldCommands 失败: 数据库未初始化")
 		return fmt.Errorf("数据库未初始化")
 	}
 
@@ -52,7 +58,7 @@ func SaveTopologyVendorFieldCommands(vendor string, commands []models.TopologyVe
 	}
 
 	normalized := normalizeTopologyVendorFieldCommands(normalizedVendor, commands)
-	return DB.Transaction(func(tx *gorm.DB) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("vendor = ?", normalizedVendor).Delete(&models.TopologyVendorFieldCommand{}).Error; err != nil {
 			return err
 		}
@@ -61,18 +67,26 @@ func SaveTopologyVendorFieldCommands(vendor string, commands []models.TopologyVe
 		}
 		return tx.Create(&normalized).Error
 	})
+	if err != nil {
+		logger.Error("Config", "-", "保存厂商拓扑字段命令失败: vendor=%s, count=%d, err=%v", normalizedVendor, len(normalized), err)
+		return err
+	}
+	logger.Info("Config", "-", "保存厂商拓扑字段命令完成: vendor=%s, count=%d", normalizedVendor, len(normalized))
+	return nil
 }
 
 // EnsureTopologyVendorCommandSeeds 将内置画像命令作为配置域种子写入数据库缺失项。
 func EnsureTopologyVendorCommandSeeds(seed map[string][]models.TopologyVendorFieldCommand) error {
 	if DB == nil {
+		logger.Error("Config", "-", "EnsureTopologyVendorCommandSeeds 失败: 数据库未初始化")
 		return fmt.Errorf("数据库未初始化")
 	}
 	if len(seed) == 0 {
 		return nil
 	}
 
-	return DB.Transaction(func(tx *gorm.DB) error {
+	inserted := 0
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		for vendor, items := range seed {
 			normalizedVendor := strings.ToLower(strings.TrimSpace(vendor))
 			if normalizedVendor == "" {
@@ -97,10 +111,21 @@ func EnsureTopologyVendorCommandSeeds(seed map[string][]models.TopologyVendorFie
 				if err := tx.Create(&copyItem).Error; err != nil {
 					return err
 				}
+				inserted++
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		logger.Error("Config", "-", "初始化拓扑厂商命令种子失败: %v", err)
+		return err
+	}
+	if inserted > 0 {
+		logger.Info("Config", "-", "已写入拓扑厂商命令种子: inserted=%d", inserted)
+	} else {
+		logger.Debug("Config", "-", "拓扑厂商命令种子无需新增: inserted=0")
+	}
+	return nil
 }
 
 func normalizeTopologyVendorFieldCommands(vendor string, commands []models.TopologyVendorFieldCommand) []models.TopologyVendorFieldCommand {

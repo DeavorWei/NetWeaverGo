@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 //go:embed rules/*.json
@@ -27,7 +29,9 @@ var (
 func GetGlobalEngine() *Engine {
 	engineOnce.Do(func() {
 		globalEngine = NewEngine()
-		_ = globalEngine.LoadBuiltin()
+		if err := globalEngine.LoadBuiltin(); err != nil {
+			logger.Error("SmartPing", "-", "加载内置规则库失败: %v", err)
+		}
 	})
 	return globalEngine
 }
@@ -46,30 +50,38 @@ func (e *Engine) LoadBuiltin() error {
 
 	entries, err := rulesFS.ReadDir("rules")
 	if err != nil {
+		logger.Error("SmartPing", "-", "读取内置规则目录失败: %v", err)
 		return err
 	}
 
+	loaded := 0
 	for _, entry := range entries {
 		if strings.HasSuffix(entry.Name(), ".json") {
 			data, err := rulesFS.ReadFile("rules/" + entry.Name())
 			if err != nil {
+				logger.Error("SmartPing", "-", "读取规则文件失败: file=%s err=%v", entry.Name(), err)
 				continue
 			}
 			var list []SmartPingRule
-			if err := json.Unmarshal(data, &list); err == nil {
-				for i := range list {
-					r := list[i]
-					e.rules = append(e.rules, &r)
-				}
+			if err := json.Unmarshal(data, &list); err != nil {
+				logger.Error("SmartPing", "-", "解析规则文件失败: file=%s err=%v", entry.Name(), err)
+				continue
+			}
+			for i := range list {
+				r := list[i]
+				e.rules = append(e.rules, &r)
+				loaded++
 			}
 		}
 	}
+	logger.Info("SmartPing", "-", "内置规则库加载完成: count=%d", loaded)
 	return nil
 }
 
 // RegisterRule 注册或覆盖自定义规则
 func (e *Engine) RegisterRule(rule *SmartPingRule) {
 	if rule == nil || rule.RuleID == "" {
+		logger.Warn("SmartPing", "-", "忽略无效规则注册: rule 为空或缺少 RuleID")
 		return
 	}
 	e.mu.Lock()
@@ -113,11 +125,15 @@ func (e *Engine) matchRule(scene string) *SmartPingRule {
 	// 2. 匹配 default
 	for _, r := range e.rules {
 		if strings.EqualFold(r.Scene, "default") {
+			if s != "default" {
+				logger.Debug("SmartPing", "-", "场景 %q 未找到精确规则，回退使用 default 规则", s)
+			}
 			return r
 		}
 	}
 
 	// 3. 兜底默认规则
+	logger.Warn("SmartPing", "-", "场景 %q 与 default 规则均缺失，使用内置 FALLBACK-001", s)
 	return &SmartPingRule{
 		RuleID:            "FALLBACK-001",
 		Scene:             "default",
@@ -254,6 +270,8 @@ func (e *Engine) Analyze(res *PingHostMetric, scene string) *AnalysisReport {
 		} else {
 			report.Status = "degraded"
 		}
+		logger.Debug("SmartPing", res.IP, "检测到网络质量异常: status=%s score=%d anomalies=%d loss=%.1f%% rtt=%.2fms jitter=%.2fms",
+			report.Status, finalScore, len(report.Anomalies), res.LossRate, res.AvgRtt, report.Jitter)
 
 		// 智能根因推断
 		if res.LossRate > 5.0 && report.Jitter > rule.MaxJitter {
@@ -277,8 +295,25 @@ func (e *Engine) Analyze(res *PingHostMetric, scene string) *AnalysisReport {
 // AnalyzeBatch 批量分析探测结果
 func (e *Engine) AnalyzeBatch(results []*PingHostMetric, scene string) []*AnalysisReport {
 	reports := make([]*AnalysisReport, len(results))
+	healthy, degraded, critical, unreachable := 0, 0, 0, 0
 	for i, r := range results {
-		reports[i] = e.Analyze(r, scene)
+		rep := e.Analyze(r, scene)
+		reports[i] = rep
+		if rep == nil {
+			continue
+		}
+		switch rep.Status {
+		case "healthy":
+			healthy++
+		case "degraded":
+			degraded++
+		case "critical":
+			critical++
+		case "unreachable":
+			unreachable++
+		}
 	}
+	logger.Info("SmartPing", "-", "批量分析完成: total=%d healthy=%d degraded=%d critical=%d unreachable=%d scene=%s",
+		len(results), healthy, degraded, critical, unreachable, scene)
 	return reports
 }

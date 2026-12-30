@@ -39,7 +39,8 @@ func (e *DeviceCommandExecutor) Kind() string {
 
 // Run executes the stage
 func (e *DeviceCommandExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
-	logger.Info("TaskExec", ctx.RunID(), "Start device command stage: %s, units: %d", stage.Name, len(stage.Units))
+	stageStart := time.Now()
+	logger.Info("TaskExec", ctx.RunID(), "Start device command stage: stage=%s, name=%s, units=%d", stage.ID, stage.Name, len(stage.Units))
 
 	concurrency := stage.Concurrency
 	if concurrency <= 0 {
@@ -154,7 +155,8 @@ loop:
 	}
 
 	wg.Wait()
-	logger.Info("TaskExec", ctx.RunID(), "Stage completed: success=%d, partial=%d, failed=%d, cancelled=%d, skipped=%d", completedCount, partialCount, failedCount, cancelledCount, skippedCount)
+	logger.Info("TaskExec", ctx.RunID(), "Stage completed: stage=%s, success=%d, partial=%d, failed=%d, cancelled=%d, skipped=%d, elapsed=%s",
+		stage.ID, completedCount, partialCount, failedCount, cancelledCount, skippedCount, time.Since(stageStart).Round(time.Millisecond))
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
@@ -169,6 +171,7 @@ loop:
 }
 
 func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, unit *UnitPlan, reportProgress func(doneSteps, totalSteps int)) (string, error) {
+	unitStart := time.Now()
 	handler := NewErrorHandler(ctx.RunID())
 	if unit.InitialStatus == string(UnitStatusUnsupported) {
 		logger.Info("TaskExec", ctx.RunID(), "设备 %s 不支持当前任务能力，跳过执行: %s", unit.Target.Key, unit.ErrorMessage)
@@ -390,11 +393,16 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 	// 根据状态选择日志级别
 	eventLevel := EventLevelInfo
 	lifecycleRecord := recordExecutionSucceeded
+	elapsed := time.Since(unitStart).Round(time.Millisecond)
 	if unitStatus == string(UnitStatusFailed) {
 		eventLevel = EventLevelError
 		lifecycleRecord = recordExecutionFailed
+		logger.Error("TaskExec", ctx.RunID(), "设备命令单元执行失败: stage=%s, unit=%s, device=%s, success=%d, failed=%d, err=%s, elapsed=%s",
+			stageID, unit.ID, deviceIP, successCount, failureCount, unitErrMsg, elapsed)
 	} else if unitStatus == string(UnitStatusPartial) {
 		eventLevel = EventLevelWarn
+		logger.Warn("TaskExec", ctx.RunID(), "设备命令单元部分成功: stage=%s, unit=%s, device=%s, success=%d, failed=%d, err=%s, elapsed=%s",
+			stageID, unit.ID, deviceIP, successCount, failureCount, unitErrMsg, elapsed)
 	}
 
 	if err := completeUnitExecutionWithMessage(handler, ctx, unit.ID, unitStatus, doneSteps, unitErrMsg, "写入命令执行状态", deviceIP); err != nil {

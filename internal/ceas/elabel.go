@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // 块头识别 Handler
@@ -82,6 +84,9 @@ func SplitBlocks(rawText string) []RawBlock {
 	if currentBlock != nil {
 		blocks = append(blocks, *currentBlock)
 	}
+	if err := scanner.Err(); err != nil {
+		logger.Warn("CEAS", "-", "切分 elabel 文本块时扫描异常: err=%v", err)
+	}
 	return blocks
 }
 
@@ -113,9 +118,14 @@ func ParseELabel(rawElabel string) *HardwareTree {
 		return rootFrame
 	}
 
+	unmatchedBlocks := 0
 	for _, block := range blocks {
 		nodeType, nodeName, level, matchedSlot := matchBlockHeader(block.Header)
 		if nodeType == "" {
+			unmatchedBlocks++
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("CEAS", "-", "elabel 跳过未匹配的块头: header=%q", block.Header)
+			}
 			continue
 		}
 
@@ -178,6 +188,11 @@ func ParseELabel(rawElabel string) *HardwareTree {
 
 	// 最终构建树
 	chassisESN := extractChassisESNFromNodes(allNodes)
+	if strings.TrimSpace(rawElabel) != "" && len(allNodes) == 0 {
+		logger.Warn("CEAS", "-", "非空 elabel 解析产出 0 个节点: rawBytes=%d blocks=%d unmatched=%d", len(rawElabel), len(blocks), unmatchedBlocks)
+	} else if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("CEAS", "-", "elabel 解析完成: blocks=%d nodes=%d unmatched=%d chassisESN=%s", len(blocks), len(allNodes), unmatchedBlocks, chassisESN)
+	}
 	return BuildHardwareTree("", chassisESN, allNodes)
 }
 

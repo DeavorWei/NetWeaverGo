@@ -3,7 +3,9 @@ package taskexec
 import (
 	"context"
 	"encoding/json"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/logger"
@@ -71,10 +73,12 @@ func persistEventItems(repo Repository, items []projectedEventItem) {
 		}
 		if len(records) > 0 {
 			if err := gormRepo.db.WithContext(ctx).CreateInBatches(records, defaultEventProjectorBatchSize).Error; err != nil {
+				logger.Warn("TaskExec", records[0].TaskRunID, "批量持久化任务事件失败，降级逐条写入: count=%d, err=%v", len(records), err)
 				// 批量失败时逐条降级，避免单条脏数据或冲突导致整批丢失
 				for _, rec := range records {
 					if singleErr := repo.CreateEvent(ctx, rec); singleErr != nil {
-						logger.Warn("TaskExec", rec.TaskRunID, "持久化任务事件失败: type=%s, err=%v", rec.EventType, singleErr)
+						logger.Warn("TaskExec", rec.TaskRunID, "持久化任务事件失败: type=%s, stage=%s, unit=%s, err=%v",
+							rec.EventType, rec.StageID, rec.UnitID, singleErr)
 					}
 				}
 			}
@@ -126,9 +130,10 @@ type AsyncTaskEventProjector struct {
 	flushCh chan chan struct{}
 	stopCh  chan struct{}
 	doneCh  chan struct{} // loop 完成排空落盘并退出后关闭，杜绝 Flush/Close 并发竞态挂起与提前返回
-	wg      sync.WaitGroup
-	mu      sync.RWMutex
-	closed  bool
+	wg            sync.WaitGroup
+	mu            sync.RWMutex
+	closed        bool
+	backpressure  atomic.Uint64
 }
 
 // NewAsyncTaskEventProjector 创建并启动异步事件批写投影器。
@@ -165,6 +170,9 @@ func (p *AsyncTaskEventProjector) Handler() EventHandler {
 			p.mu.RUnlock()
 			// 队列满时记录反压指标并降级直接落库，避免静默丢事件
 			metrics.Default.Inc(event.RunID, "eventbus.projector_backpressure", 1)
+			if total := p.backpressure.Add(1); total == 1 || total%100 == 0 {
+				logger.Warn("TaskExec", event.RunID, "异步事件投影器队列满，降级同步写入: type=%s, totalBackpressure=%d", event.Type, total)
+			}
 			persistEventItems(p.repo, []projectedEventItem{item})
 		}
 	}
@@ -218,6 +226,11 @@ func (p *AsyncTaskEventProjector) Close() {
 func (p *AsyncTaskEventProjector) loop() {
 	defer p.wg.Done()
 	defer close(p.doneCh)
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("TaskExec", "-", "异步事件投影器发生 panic: %v\n%s", r, debug.Stack())
+		}
+	}()
 	ticker := time.NewTicker(defaultEventProjectorFlushWait)
 	defer ticker.Stop()
 

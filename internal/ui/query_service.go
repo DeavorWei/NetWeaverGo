@@ -35,7 +35,7 @@ func NewQueryServiceWithRepo(repo repository.DeviceRepository) *QueryService {
 // ServiceStartup Wails 服务启动生命周期钩子
 func (s *QueryService) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
 	s.wailsApp = application.Get()
-	logger.Info("Query", "-", "查询服务已就绪")
+	logger.Info("QueryService", "-", "查询服务已就绪")
 	return nil
 }
 
@@ -59,7 +59,8 @@ func (s *QueryService) queryDevicesFromRepo(opts QueryOptions) *QueryResult {
 
 	result, err := s.repo.Query(repoOpts)
 	if err != nil {
-		logger.Error("Query", "-", "查询设备失败: %v", err)
+		logger.Error("QueryService", "-", "查询设备失败: filterField=%s, page=%d, pageSize=%d, sortBy=%s, err=%v",
+			opts.FilterField, opts.Page, opts.PageSize, opts.SortBy, err)
 		return emptyDeviceQueryResult(opts)
 	}
 
@@ -141,7 +142,8 @@ func (s *QueryService) ListTaskGroups(opts QueryOptions) *QueryResult {
 	// 加载所有任务组
 	allGroups, err := config.ListTaskGroups()
 	if err != nil {
-		logger.Error("Query", "-", "加载任务组列表失败: %v", err)
+		logger.Error("QueryService", "-", "加载任务组列表失败: filterField=%s, page=%d, pageSize=%d, err=%v",
+			opts.FilterField, opts.Page, opts.PageSize, err)
 		return &QueryResult{
 			Data:       []models.TaskGroup{},
 			Total:      0,
@@ -247,7 +249,8 @@ func (s *QueryService) ListCommandGroups(opts QueryOptions) *QueryResult {
 	// 加载所有命令组
 	allGroups, err := config.ListCommandGroups()
 	if err != nil {
-		logger.Error("Query", "-", "加载命令组列表失败: %v", err)
+		logger.Error("QueryService", "-", "加载命令组列表失败: filterField=%s, page=%d, pageSize=%d, err=%v",
+			opts.FilterField, opts.Page, opts.PageSize, err)
 		return &QueryResult{
 			Data:       []models.CommandGroup{},
 			Total:      0,
@@ -325,7 +328,7 @@ func (s *QueryService) filterCommandGroups(groups []models.CommandGroup, opts Qu
 func (s *QueryService) GetDeviceGroups() []string {
 	groups, err := s.repo.GetDistinctGroups()
 	if err != nil {
-		logger.Error("Query", "-", "加载设备分组失败: %v", err)
+		logger.Error("QueryService", "-", "加载设备分组失败: %v", err)
 		return []string{}
 	}
 	return groups
@@ -335,7 +338,7 @@ func (s *QueryService) GetDeviceGroups() []string {
 func (s *QueryService) GetDeviceTags() []string {
 	tags, err := s.repo.GetDistinctTags()
 	if err != nil {
-		logger.Error("Query", "-", "加载设备标签失败: %v", err)
+		logger.Error("QueryService", "-", "加载设备标签失败: %v", err)
 		return []string{}
 	}
 	return tags

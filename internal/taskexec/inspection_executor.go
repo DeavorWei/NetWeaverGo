@@ -188,7 +188,9 @@ func (e *InspectionCheckExecutor) executeCheckOnly(
 	family := "COMMON"
 	devVendor, devModel := "", ""
 	if e.repo != nil {
-		if dev, devErr := e.repo.FindByIP(deviceIP); devErr == nil && dev != nil {
+		if dev, devErr := e.repo.FindByIP(deviceIP); devErr != nil {
+			logger.Warn("InspectionCheckExecutor", taskID, "查询设备资产失败，回退默认告警族: stage=%s, unit=%s, device=%s, err=%v", stageID, unit.ID, deviceIP, devErr)
+		} else if dev != nil {
 			devVendor = dev.Vendor
 			devModel = dev.Model
 			family = resolveAlarmFamily(dev.Model)
@@ -561,10 +563,13 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 		// 保存原始回显文件产物（P0-1：落盘前先执行分厂商脱敏，避免明文口令写入磁盘）
 		sanitizedEcho := report.SanitizeContent(device.Vendor, device.Model, cmd, echo)
 		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, inspectionRawFileName(cmd))
-		if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err == nil {
-			_ = os.WriteFile(rawPath, []byte(sanitizedEcho), 0644)
+		if mkErr := os.MkdirAll(filepath.Dir(rawPath), 0755); mkErr != nil {
+			logger.Warn("InspectionCheckExecutor", taskID, "创建巡检回显目录失败: stage=%s, unit=%s, device=%s, cmd=%s, err=%v", stageID, unit.ID, deviceIP, cmd, mkErr)
+		} else if wrErr := os.WriteFile(rawPath, []byte(sanitizedEcho), 0644); wrErr != nil {
+			logger.Warn("InspectionCheckExecutor", taskID, "写入巡检回显文件失败: stage=%s, unit=%s, device=%s, cmd=%s, err=%v", stageID, unit.ID, deviceIP, cmd, wrErr)
+		} else {
+			_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeRawOutput), fmt.Sprintf("%s:%s", deviceIP, cmd), rawPath)
 		}
-		_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeRawOutput), fmt.Sprintf("%s:%s", deviceIP, cmd), rawPath)
 
 		// 尝试进行结构化解析
 		if e.parserProvider != nil && echo != "" {
@@ -573,8 +578,12 @@ func (e *InspectionCheckExecutor) executeInspectionUnit(ctx RuntimeContext, stag
 				vendor = "huawei"
 			}
 			cliParser, pErr := e.parserProvider.GetParserForDevice(vendor, device.Model, device.Version)
-			if pErr == nil && cliParser != nil {
-				if rows, parseErr := parseWithMetrics(taskID, cliParser, cmd, echo); parseErr == nil && len(rows) > 0 {
+			if pErr != nil {
+				logger.Warn("InspectionCheckExecutor", taskID, "获取设备解析器失败: stage=%s, unit=%s, device=%s, vendor=%s, err=%v", stageID, unit.ID, deviceIP, vendor, pErr)
+			} else if cliParser != nil {
+				if rows, parseErr := parseWithMetrics(taskID, cliParser, cmd, echo); parseErr != nil {
+					logger.Warn("InspectionCheckExecutor", taskID, "结构化解析巡检回显失败: stage=%s, unit=%s, device=%s, cmd=%s, err=%v", stageID, unit.ID, deviceIP, cmd, parseErr)
+				} else if len(rows) > 0 {
 					parsedRows := make([]map[string]interface{}, len(rows))
 					for idx, r := range rows {
 						m := make(map[string]interface{}, len(r))

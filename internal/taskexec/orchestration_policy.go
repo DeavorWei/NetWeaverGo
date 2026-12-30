@@ -78,6 +78,7 @@ func applyCompensationCancellation(repo Repository, runID string, finishedAt tim
 
 	stages, err := repo.GetStagesByRun(context.Background(), runID)
 	if err != nil {
+		logger.Error("TaskExec", runID, "补偿取消读取 Stage 列表失败: %v", err)
 		return nil
 	}
 

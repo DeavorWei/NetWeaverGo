@@ -185,6 +185,10 @@
 
 <script setup lang="ts">
 import { ref, watch, onMounted } from "vue";
+import { createModuleLogger } from "@/utils/logger";
+import { isLoggedError } from "@/shared/api/invoke";
+
+const log = createModuleLogger("DecisionTracePanel");
 import { TaskExecutionAPI } from "@/services/api";
 import type { TopologyDecisionTraceView } from "@/bindings/github.com/NetWeaverGo/core/internal/models/models";
 
@@ -229,7 +233,8 @@ function formatDecisionBasis(basis: string): string {
   try {
     const parsed = JSON.parse(basis);
     return JSON.stringify(parsed, null, 2);
-  } catch {
+  } catch (err) {
+    log.warn("格式化决策依据 JSON 失败，回退原文", err);
     return basis;
   }
 }
@@ -239,7 +244,8 @@ function formatCandidates(candidates: string): string {
   try {
     const parsed = JSON.parse(candidates);
     return JSON.stringify(parsed, null, 2);
-  } catch {
+  } catch (err) {
+    log.warn("格式化候选列表 JSON 失败，回退原文", err);
     return candidates;
   }
 }
@@ -267,6 +273,7 @@ async function loadTrace() {
       trace.value = explain?.decisionTrace || null;
     }
   } catch (err) {
+    if (!isLoggedError(err)) log.error(`加载决策轨迹失败: runId=${props.runId}`, err);
     error.value = err instanceof Error ? err.message : "加载决策轨迹失败";
     trace.value = null;
   } finally {

@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -87,7 +90,9 @@ func (t *StreamTransport) Start() {
 	t.mu.Unlock()
 
 	// Ensure any stale deadline set during dial/init does not poison the stream.
-	_ = t.conn.SetReadDeadline(time.Time{})
+	if err := t.conn.SetReadDeadline(time.Time{}); err != nil {
+		logger.Warn("StreamTransport", t.remoteHostIP(), "清除读取超时失败: %v", err)
+	}
 
 	// Launch single connection-scoped stderr drainer if supported (SSH).
 	if sp, ok := t.conn.(stderrProvider); ok {
@@ -109,7 +114,7 @@ func (t *StreamTransport) runReadPump() {
 	defer close(t.readCh)
 	defer func() {
 		if r := recover(); r != nil {
-			logger.Warn("StreamTransport", t.remoteAddr(), "readPump panic recovered: %v", r)
+			logger.Error("StreamTransport", t.remoteHostIP(), "readPump panic recovered: %v\n%s", r, string(debug.Stack()))
 		}
 	}()
 
@@ -135,6 +140,11 @@ func (t *StreamTransport) runReadPump() {
 		}
 
 		if err != nil {
+			if err == io.EOF || t.closed.Load() {
+				logger.Debug("StreamTransport", t.remoteHostIP(), "readPump 正常退出: closed=%v err=%v", t.closed.Load(), err)
+			} else {
+				logger.Warn("StreamTransport", t.remoteHostIP(), "readPump 异常退出: %v", err)
+			}
 			return
 		}
 	}
@@ -144,7 +154,7 @@ func (t *StreamTransport) runStderrDrainer(stderr io.Reader) {
 	defer t.wg.Done()
 	defer func() {
 		if r := recover(); r != nil {
-			logger.Warn("StreamTransport", t.remoteAddr(), "stderr drainer panic recovered: %v", r)
+			logger.Error("StreamTransport", t.remoteHostIP(), "stderr drainer panic recovered: %v\n%s", r, string(debug.Stack()))
 		}
 	}()
 
@@ -159,8 +169,12 @@ func (t *StreamTransport) runStderrDrainer(stderr io.Reader) {
 		if err != nil {
 			return
 		}
-		if n > 0 {
-			logger.Verbose("StreamTransport", t.remoteAddr(), "stderr: %d bytes discarded", n)
+		if n > 0 && logger.IsVerboseEnabled() {
+			preview := buf[:n]
+			if len(preview) > 200 {
+				preview = preview[:200]
+			}
+			logger.Verbose("StreamTransport", t.remoteHostIP(), "stderr 丢弃 %d bytes: %q", n, string(preview))
 		}
 	}
 }
@@ -213,6 +227,7 @@ func (t *StreamTransport) ReadChunk(ctx context.Context) (StreamChunk, error) {
 // WriteCommand sends a command line terminated by protocol EOL.
 func (t *StreamTransport) WriteCommand(cmd string) error {
 	if t == nil || t.conn == nil || t.closed.Load() {
+		logger.Warn("StreamTransport", t.remoteHostIP(), "WriteCommand 失败: transport 已关闭")
 		return fmt.Errorf("transport closed")
 	}
 	_, err := t.conn.SendCommand(cmd)
@@ -222,6 +237,7 @@ func (t *StreamTransport) WriteCommand(cmd string) error {
 // WriteRaw sends raw bytes (e.g. pager space, confirm Y/N) without adding EOL.
 func (t *StreamTransport) WriteRaw(data []byte) error {
 	if t == nil || t.conn == nil || t.closed.Load() {
+		logger.Warn("StreamTransport", t.remoteHostIP(), "WriteRaw 失败: transport 已关闭")
 		return fmt.Errorf("transport closed")
 	}
 	return t.conn.SendRawBytes(data)
@@ -250,6 +266,9 @@ func (t *StreamTransport) Close() error {
 		}
 		if t.conn != nil {
 			closeErr = t.conn.Close()
+			if closeErr != nil {
+				logger.Warn("StreamTransport", t.remoteHostIP(), "关闭底层连接失败: %v", closeErr)
+			}
 		}
 	})
 	return closeErr
@@ -264,9 +283,13 @@ func (t *StreamTransport) Wait() {
 	t.wg.Wait()
 }
 
-func (t *StreamTransport) remoteAddr() string {
+func (t *StreamTransport) remoteHostIP() string {
 	if t == nil || t.conn == nil {
 		return "-"
 	}
-	return t.conn.RemoteAddr()
+	addr := strings.TrimSpace(t.conn.RemoteAddr())
+	if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
+		return host
+	}
+	return strings.Trim(addr, "[]")
 }

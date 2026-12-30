@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"runtime/debug"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/metrics"
 )
 
@@ -93,6 +95,7 @@ type EventBus struct {
 	wg       sync.WaitGroup // 等待 goroutine 退出
 	started  bool
 	closed   bool
+	dropped  atomic.Uint64
 }
 
 // NewEventBus 创建事件总线
@@ -148,6 +151,9 @@ func (b *EventBus) Emit(event *TaskEvent) {
 		case dropped := <-b.buffer:
 			if dropped != nil {
 				metrics.Default.Inc(dropped.RunID, "eventbus.dropped", 1)
+				if total := b.dropped.Add(1); total == 1 || total%100 == 0 {
+					logger.Warn("EventBus", dropped.RunID, "事件总线缓冲区满，丢弃事件: type=%s, totalDropped=%d", dropped.Type, total)
+				}
 			}
 			select {
 			case <-b.ctx.Done():
@@ -155,9 +161,15 @@ func (b *EventBus) Emit(event *TaskEvent) {
 			case b.buffer <- event:
 			default:
 				metrics.Default.Inc(event.RunID, "eventbus.dropped", 1)
+				if total := b.dropped.Add(1); total == 1 || total%100 == 0 {
+					logger.Warn("EventBus", event.RunID, "事件总线缓冲区满，丢弃事件: type=%s, totalDropped=%d", event.Type, total)
+				}
 			}
 		default:
 			metrics.Default.Inc(event.RunID, "eventbus.dropped", 1)
+			if total := b.dropped.Add(1); total == 1 || total%100 == 0 {
+				logger.Warn("EventBus", event.RunID, "事件总线缓冲区满，丢弃事件: type=%s, totalDropped=%d", event.Type, total)
+			}
 		}
 	}
 }
@@ -199,8 +211,7 @@ func (b *EventBus) EmitSync(event *TaskEvent) error {
 	case <-timer.C:
 		b.wg.Done()
 		metrics.Default.Inc(event.RunID, "eventbus.sync_timeout", 1)
-		log.Printf("[EventBus] EmitSync timeout waiting for previous event after %v, runID=%s, type=%s",
-			DefaultEmitSyncTimeout, event.RunID, event.Type)
+		logger.Warn("EventBus", event.RunID, "EmitSync 等待上一事件超时 (%v): type=%s", DefaultEmitSyncTimeout, event.Type)
 		return fmt.Errorf("%w waiting for syncSem: runID=%s type=%s", ErrEmitSyncTimeout, event.RunID, event.Type)
 	case <-b.ctx.Done():
 		b.wg.Done()
@@ -224,12 +235,12 @@ func (b *EventBus) EmitSync(event *TaskEvent) error {
 	case <-done:
 		if elapsed := time.Since(start); elapsed > DefaultEmitSyncTimeout/2 {
 			metrics.Default.Inc(event.RunID, "eventbus.slow_handler", 1)
-			log.Printf("[EventBus] EmitSync slow handler elapsed=%v, runID=%s, type=%s", elapsed, event.RunID, event.Type)
+			logger.Warn("EventBus", event.RunID, "EmitSync 处理器执行较慢: elapsed=%v, type=%s", elapsed, event.Type)
 		}
 		return nil
 	case <-timer.C:
 		metrics.Default.Inc(event.RunID, "eventbus.sync_timeout", 1)
-		log.Printf("[EventBus] EmitSync timeout after %v, runID=%s, type=%s", DefaultEmitSyncTimeout, event.RunID, event.Type)
+		logger.Warn("EventBus", event.RunID, "EmitSync 超时 (%v): type=%s", DefaultEmitSyncTimeout, event.Type)
 		return fmt.Errorf("%w: runID=%s type=%s", ErrEmitSyncTimeout, event.RunID, event.Type)
 	case <-b.ctx.Done():
 		return ErrEventBusClosed
@@ -239,14 +250,16 @@ func (b *EventBus) EmitSync(event *TaskEvent) error {
 // Start 启动事件分发
 func (b *EventBus) Start() {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.started || b.closed {
+		b.mu.Unlock()
 		return
 	}
 	b.started = true
 	b.loopDone = make(chan struct{})
 	b.wg.Add(1)
+	b.mu.Unlock()
 	go b.dispatchLoop()
+	logger.Info("EventBus", "-", "事件总线已启动: bufferSize=%d", cap(b.buffer))
 }
 
 // Flush 阻塞等待当前已入队到异步 buffer 的所有事件被 dispatchLoop 分发完毕（L-13 顺序屏障）。
@@ -306,9 +319,9 @@ func (b *EventBus) Stop() {
 
 	select {
 	case <-done:
-		// 正常退出
+		logger.Info("EventBus", "-", "事件总线已停止")
 	case <-time.After(5 * time.Second):
-		log.Printf("[EventBus] Stop timeout, some handlers may still be running")
+		logger.Warn("EventBus", "-", "事件总线停止超时，部分处理器可能仍在运行")
 	}
 }
 
@@ -398,7 +411,8 @@ func (b *EventBus) snapshotHandlersLocked() []EventHandler {
 func (b *EventBus) safeInvokeHandler(handler EventHandler, event *TaskEvent) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("[EventBus] handler panic recovered: %v", r)
+			logger.Error("EventBus", event.RunID, "事件处理器发生 panic: type=%s, stage=%s, unit=%s, panic=%v\n%s",
+				event.Type, event.StageID, event.UnitID, r, debug.Stack())
 		}
 	}()
 	handler(event)

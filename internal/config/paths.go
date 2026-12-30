@@ -47,7 +47,8 @@ type PathManager struct {
 	// SNMP 相关路径
 	SNMPDBPath string // SNMP 独立数据库路径（仅存储查询凭据）
 
-	bootstrapPath string
+	bootstrapPath   string
+	pendingWarnings []string
 }
 
 // 全局路径管理器
@@ -86,19 +87,24 @@ func ValidateStorageRootWritable(candidate string) error {
 	}
 	path := fp.Name()
 	_ = fp.Close()
-	_ = os.Remove(path)
+	if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+		logger.Warn("Config", "-", "清理目录可写性探测临时文件失败: path=%s, err=%v", path, rmErr)
+	}
 	return nil
 }
 
 // newPathManager 创建路径管理器
 func newPathManager() *PathManager {
 	var cwd string
+	var initWarnings []string
 	exePath, err := os.Executable()
 	if err == nil {
 		cwd = filepath.Dir(exePath)
 	} else {
+		initWarnings = append(initWarnings, fmt.Sprintf("获取可执行文件路径失败，回退当前工作目录: %v", err))
 		cwd, err = os.Getwd()
 		if err != nil {
+			initWarnings = append(initWarnings, fmt.Sprintf("获取当前工作目录失败，回退相对目录 '.': %v", err))
 			cwd = "."
 		}
 	}
@@ -109,16 +115,32 @@ func newPathManager() *PathManager {
 		DefaultStorageRoot: defaultRoot,
 		StorageRoot:        defaultRoot,
 		bootstrapPath:      filepath.Join(defaultRoot, storageBootstrapFile),
+		pendingWarnings:    initWarnings,
 	}
 
 	if storageRoot, loadErr := pm.loadBootstrapStorageRoot(); loadErr == nil && strings.TrimSpace(storageRoot) != "" {
 		pm.StorageRoot = normalizeStorageRootCandidate(cwd, storageRoot)
 	} else if loadErr != nil && !os.IsNotExist(loadErr) {
-		logger.Warn("Config", "-", "读取 storage root bootstrap 失败，回退默认目录: %v", loadErr)
+		pm.pendingWarnings = append(pm.pendingWarnings, fmt.Sprintf("读取 storage root bootstrap 失败，回退默认目录: %v", loadErr))
 	}
 
 	pm.rebuildDerivedPathsLocked()
 	return pm
+}
+
+// FlushBootstrapWarnings 将日志系统初始化前缓存的路径启动警告补写入全局日志。
+func (pm *PathManager) FlushBootstrapWarnings() {
+	if pm == nil {
+		return
+	}
+	pm.mu.Lock()
+	warnings := pm.pendingWarnings
+	pm.pendingWarnings = nil
+	pm.mu.Unlock()
+
+	for _, msg := range warnings {
+		logger.Warn("Config", "-", "%s", msg)
+	}
 }
 
 func normalizeStorageRootCandidate(workDir, candidate string) string {
@@ -165,6 +187,7 @@ func (pm *PathManager) ensureDirectoriesLocked() error {
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0755); err != nil {
+			logger.Error("Config", "-", "创建存储目录失败: path=%s, err=%v", dir, err)
 			return err
 		}
 	}
@@ -211,9 +234,11 @@ func (pm *PathManager) UpdateStorageRoot(candidate string) error {
 	pm.rebuildDerivedPathsLocked()
 
 	if err := pm.ensureDirectoriesLocked(); err != nil {
+		logger.Error("Config", "-", "更新存储根目录创建目录失败: root=%s, err=%v", pm.StorageRoot, err)
 		return err
 	}
 	if err := pm.persistBootstrapLocked(); err != nil {
+		logger.Error("Config", "-", "持久化 storage root bootstrap 失败: path=%s, err=%v", pm.bootstrapPath, err)
 		return err
 	}
 	return nil

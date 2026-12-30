@@ -831,6 +831,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { createModuleLogger } from '@/utils/logger';
+import { isLoggedError } from '@/shared/api/invoke';
+
+const log = createModuleLogger('HardwareInventory');
 import {
   Play,
   History,
@@ -1142,6 +1146,7 @@ async function loadDevices() {
   try {
     devices.value = await HardwareInventoryAPI.listCEASDevices();
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error('加载 CEAS 设备列表失败', err);
     toast.error(`加载设备列表失败: ${getErrorMessage(err)}`);
   } finally {
     loading.value = false;
@@ -1153,6 +1158,7 @@ async function loadWatchlist() {
   try {
     watchlist.value = await HardwareInventoryAPI.listBOMWatchlist();
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error('加载 BOM 观察清单失败', err);
     toast.error(`加载 BOM 观察清单失败: ${getErrorMessage(err)}`);
   } finally {
     loadingWatchlist.value = false;
@@ -1164,6 +1170,7 @@ async function loadAlerts() {
   try {
     alerts.value = await HardwareInventoryAPI.listBOMAlerts('', '');
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error('加载 BOM 预警失败', err);
     toast.error(`加载 BOM 预警失败: ${getErrorMessage(err)}`);
   } finally {
     loadingAlerts.value = false;
@@ -1194,6 +1201,7 @@ async function loadCurrentTree(ip: string) {
       selectedNode.value = currentTree.value.roots.find((n): n is NodeVO => n !== null) || null;
     }
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error(`加载设备硬件树失败: ip=${ip}`, err);
     toast.error(`加载设备硬件树失败: ${getErrorMessage(err)}`);
   }
 }
@@ -1276,7 +1284,8 @@ async function copyText(text?: string) {
   try {
     await navigator.clipboard.writeText(text);
     toast.success('已复制到剪贴板');
-  } catch {
+  } catch (err) {
+    log.warn('复制到剪贴板失败', err);
     toast.error('复制失败，请手动复制');
   }
 }
@@ -1311,7 +1320,9 @@ async function exportCurrentDeviceCSV() {
   try {
     const csvContent = await HardwareInventoryAPI.exportHardwareInventoryCSV(selectedDeviceIP.value);
     downloadCSV(csvContent, `硬件清单_${selectedDeviceIP.value}.csv`);
+    log.info(`导出设备硬件清单 CSV: ip=${selectedDeviceIP.value}`);
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error(`导出设备硬件清单 CSV 失败: ip=${selectedDeviceIP.value}`, err);
     toast.error(`导出失败: ${getErrorMessage(err)}`);
   }
 }
@@ -1320,7 +1331,9 @@ async function exportAlertsCSV() {
   try {
     const csvContent = await HardwareInventoryAPI.exportBOMAlertsCSV('', alertSeverityFilter.value);
     downloadCSV(csvContent, `BOM批次预警矩阵_${new Date().toISOString().slice(0, 10)}.csv`);
+    log.info(`导出 BOM 预警矩阵 CSV: severity=${alertSeverityFilter.value || 'all'}`);
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error('导出 BOM 预警矩阵 CSV 失败', err);
     toast.error(`导出失败: ${getErrorMessage(err)}`);
   }
 }
@@ -1379,10 +1392,12 @@ async function submitCollectTask() {
   submittingCollect.value = true;
   try {
     const runID = await HardwareInventoryAPI.triggerCEASCollect(selectedCollectIPs.value);
+    log.info(`提交 CEAS 硬件采集任务: runId=${runID}, devices=${selectedCollectIPs.value.length}`);
     collectModalVisible.value = false;
     lastCollectRunID.value = runID;
     collectSuccessDialogOpen.value = true;
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error('提交 CEAS 硬件采集任务失败', err);
     toast.error(`任务提交失败: ${getErrorMessage(err)}`);
   } finally {
     submittingCollect.value = false;
@@ -1439,6 +1454,7 @@ async function submitSaveWatchlist() {
     await loadAlerts();
     await loadDevices();
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error('保存 BOM 预警物料失败', err);
     toast.error(`保存失败: ${getErrorMessage(err)}`);
   } finally {
     savingWatchlist.value = false;
@@ -1455,6 +1471,7 @@ async function handleToggleWatchlist(row: BOMWatchlistItem, nextEnabled: boolean
     await loadDevices();
   } catch (err: unknown) {
     row.enabled = prevEnabled;
+    if (!isLoggedError(err)) log.error(`切换 BOM 观察清单状态失败: id=${row.id}, enabled=${nextEnabled}`, err);
     toast.error(`操作失败: ${getErrorMessage(err)}`);
   }
 }
@@ -1477,6 +1494,7 @@ async function confirmDeleteWatchlist() {
     await loadAlerts();
     await loadDevices();
   } catch (err: unknown) {
+    if (!isLoggedError(err)) log.error(`删除 BOM 观察清单失败: id=${target.id}`, err);
     toast.error(`删除失败: ${getErrorMessage(err)}`);
   } finally {
     deletingWatchlist.value = false;

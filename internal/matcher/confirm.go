@@ -3,6 +3,8 @@ package matcher
 import (
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // DefaultConfirmPatterns 常见的命令行确认提示符正则模式
@@ -15,6 +17,9 @@ var DefaultConfirmPatterns = []string{
 	`[Aa]re you sure.*[:\?]\s*$`,
 }
 
+// defaultCompiledConfirmPatterns 预编译的默认确认提示符正则
+var defaultCompiledConfirmPatterns = CompileConfirmPatterns(DefaultConfirmPatterns)
+
 // CompileConfirmPatterns 编译确认提示符正则列表
 func CompileConfirmPatterns(patterns []string) []*regexp.Regexp {
 	if len(patterns) == 0 {
@@ -26,9 +31,12 @@ func CompileConfirmPatterns(patterns []string) []*regexp.Regexp {
 		if p == "" {
 			continue
 		}
-		if re, err := regexp.Compile(p); err == nil {
-			compiled = append(compiled, re)
+		re, err := regexp.Compile(p)
+		if err != nil {
+			logger.Warn("MatcherConfirm", "-", "确认提示符正则编译失败(已跳过): pattern=%q err=%v", p, err)
+			continue
 		}
+		compiled = append(compiled, re)
 	}
 	return compiled
 }
@@ -58,12 +66,15 @@ func CheckConfirmPrompt(text string, patterns []*regexp.Regexp) (bool, string) {
 	lastLine = strings.TrimRight(lastLine, " \t")
 
 	if len(patterns) == 0 {
-		patterns = CompileConfirmPatterns(DefaultConfirmPatterns)
+		patterns = defaultCompiledConfirmPatterns
 	}
 
 	for _, re := range patterns {
 		if loc := re.FindStringIndex(lastLine); loc != nil {
 			matched := lastLine[loc[0]:loc[1]]
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("MatcherConfirm", "-", "命中交互确认提示符: matched=%q line=%q", matched, truncateString(lastLine, 120))
+			}
 			return true, matched
 		}
 	}

@@ -143,7 +143,7 @@ async function runQuery() {
     });
     queryResults.value = resp.results ?? [];
     queryAddressDone.value = resp.address;
-    queryLatency.value = resp.latencyMs;
+    queryLatency.value = resp.latencyMs; logger.info(`SNMP 单次查询完成: address=${address}, op=${queryOperation.value}, results=${queryResults.value.length}, latencyMs=${resp.latencyMs}`, "SNMP-Query");
     toast.success(`查询完成，返回 ${queryResults.value.length} 条结果`);
   } catch (err) {
     logger.error("查询失败", "SNMP-Query", err);
@@ -172,7 +172,7 @@ async function runBatchQuery() {
       ...cred,
     });
     batchResults.value = resp.results ?? [];
-    batchLatency.value = resp.latencyMs;
+    batchLatency.value = resp.latencyMs; logger.info(`SNMP 批量检测完成: total=${resp.total}, reachable=${resp.reachable}, latencyMs=${resp.latencyMs}`, "SNMP-Query");
     toast.success(`检测完成：${resp.reachable}/${resp.total} 台可达`);
   } catch (err) {
     logger.error("批量检测失败", "SNMP-Query", err);
@@ -219,10 +219,10 @@ async function saveCredential() {
   credentialSaving.value = true;
   try {
     if (credentialEditing.value) {
-      await SNMPQueryAPI.updateCredential(credentialForm.value);
+      await SNMPQueryAPI.updateCredential(credentialForm.value); logger.info(`更新 SNMP 凭据: name=${credentialForm.value.name}`, "SNMP-Query");
       toast.success("凭据已更新");
     } else {
-      await SNMPQueryAPI.createCredential(credentialForm.value);
+      await SNMPQueryAPI.createCredential(credentialForm.value); logger.info(`创建 SNMP 凭据: name=${credentialForm.value.name}`, "SNMP-Query");
       toast.success("凭据已创建");
     }
     credentialDialogVisible.value = false;
@@ -247,7 +247,7 @@ async function confirmRemoveCredential() {
   credentialToDelete.value = null;
 
   try {
-    await SNMPQueryAPI.deleteCredential(cred.id);
+    await SNMPQueryAPI.deleteCredential(cred.id); logger.info(`删除 SNMP 凭据: id=${cred.id}, name=${cred.name}`, "SNMP-Query");
     if (queryCredentialId.value === cred.id) {
       queryCredentialId.value = null;
     }

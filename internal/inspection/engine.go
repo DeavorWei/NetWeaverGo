@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -29,6 +30,7 @@ func EvaluateItem(input *EvaluateInput) models.InspectionResult {
 			runID = input.RunID
 			deviceIP = input.DeviceIP
 		}
+		logger.Warn("Inspection", deviceIP, "巡检评估输入或检查项定义为空: runID=%s", runID)
 		return models.InspectionResult{
 			RunID:    runID,
 			DeviceIP: deviceIP,
@@ -64,7 +66,9 @@ func EvaluateItem(input *EvaluateInput) models.InspectionResult {
 	// 1. 反序列化外置阈值定义
 	var thresholds []models.Threshold
 	if strings.TrimSpace(item.ThresholdsJSON) != "" {
-		_ = json.Unmarshal([]byte(item.ThresholdsJSON), &thresholds)
+		if err := json.Unmarshal([]byte(item.ThresholdsJSON), &thresholds); err != nil {
+			logger.Error("Inspection", input.DeviceIP, "反序列化巡检项阈值失败: runID=%s item=%s err=%v", input.RunID, item.Code, err)
+		}
 	}
 
 	// 2. 如果既无解析行，也无原始回显，返回异常
@@ -72,6 +76,9 @@ func EvaluateItem(input *EvaluateInput) models.InspectionResult {
 		result.Status = string(ResultExcept)
 		result.Problem = fmt.Sprintf("未获取到命令 [%s] 的回显数据", item.CommandKey)
 		result.Advice = "请检查设备连接或账号特权视图"
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("Inspection", input.DeviceIP, "巡检项评估跳过(无回显且无解析行): runID=%s item=%s cmd=%s", input.RunID, item.Code, item.CommandKey)
+		}
 		return result
 	}
 
@@ -90,6 +97,9 @@ func EvaluateItem(input *EvaluateInput) models.InspectionResult {
 	case "equals":
 		evaluateEquals(item, thresholds, input, &result)
 	default:
+		if checkType != "" {
+			logger.Warn("Inspection", input.DeviceIP, "未知的巡检校验类型，已按默认规则回退: runID=%s item=%s checkType=%q", input.RunID, item.Code, item.CheckType)
+		}
 		// 默认数值阈值或包含判定
 		if len(thresholds) > 0 && (thresholds[0].MinValue != "" || thresholds[0].MaxValue != "") {
 			evaluateThreshold(item, thresholds, input, &result)
@@ -100,8 +110,16 @@ func EvaluateItem(input *EvaluateInput) models.InspectionResult {
 
 	// 序列化举证证据
 	if len(evidenceLines) > 0 {
-		evidenceJSON, _ := json.Marshal(evidenceLines)
-		result.EvidenceJSON = string(evidenceJSON)
+		evidenceJSON, err := json.Marshal(evidenceLines)
+		if err != nil {
+			logger.Warn("Inspection", input.DeviceIP, "序列化巡检举证失败: runID=%s item=%s err=%v", input.RunID, item.Code, err)
+		} else {
+			result.EvidenceJSON = string(evidenceJSON)
+		}
+	}
+
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("Inspection", input.DeviceIP, "巡检项评估完成: runID=%s item=%s checkType=%s status=%s sev=%s thresholdHit=%q", input.RunID, item.Code, checkType, result.Status, result.Severity, result.ThresholdHit)
 	}
 
 	return result
@@ -116,6 +134,7 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 		}
 	}
 	if !hasValidThreshold {
+		logger.Warn("Inspection", input.DeviceIP, "阈值规则未配置有效区间: runID=%s item=%s", input.RunID, item.Code)
 		result.Status = string(ResultExcept)
 		result.Severity = string(SeverityMinor)
 		result.Problem = fmt.Sprintf("[%s] 阈值规则未配置有效区间", item.Name)
@@ -131,6 +150,9 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 			cleanVal := sanitizeNumeric(valStr)
 			valFloat, err := strconv.ParseFloat(cleanVal, 64)
 			if err != nil {
+				if logger.IsVerboseEnabled() {
+					logger.Verbose("Inspection", input.DeviceIP, "阈值评估跳过非数值行: item=%s field=%s row=%d val=%q", item.Code, item.Field, rowIdx+1, truncateStr(valStr, 32))
+				}
 				continue
 			}
 			parsedCount++
@@ -177,6 +199,7 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 						hitRule = fmt.Sprintf("不等于基准值 %.2f", defF)
 					}
 				default:
+					logger.Warn("Inspection", input.DeviceIP, "不支持的阈值范围类型: runID=%s item=%s rangeType=%q", input.RunID, item.Code, th.RangeType)
 					result.ActualValue = fmt.Sprintf("第 %d 行: %s", rowIdx+1, valStr)
 					result.Status = string(ResultExcept)
 					result.Severity = string(SeverityMinor)
@@ -187,7 +210,7 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 				if !passed {
 					result.ActualValue = fmt.Sprintf("第 %d 行: %s", rowIdx+1, valStr)
 					result.ThresholdHit = hitRule
-					code, sev := MapSeverityToResult(item.Severity, false)
+					code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 					result.Status = string(code)
 					result.Severity = string(sev)
 					result.Problem = item.Problem
@@ -201,6 +224,9 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 		}
 
 		if parsedCount == 0 {
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("Inspection", input.DeviceIP, "多行表格均无法解析为数值: runID=%s item=%s field=%s rows=%d", input.RunID, item.Code, item.Field, len(allVals))
+			}
 			result.ActualValue = truncateStr(strings.Join(allVals, ", "), 64)
 			result.Status = string(ResultExcept)
 			result.Problem = fmt.Sprintf("无法解析目标字段 [%s] 的有效数值: %s", item.Field, result.ActualValue)
@@ -209,7 +235,7 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 		}
 
 		result.ActualValue = truncateStr(strings.Join(allVals, ", "), 64)
-		code, sev := MapSeverityToResult(item.Severity, true)
+		code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, true)
 		result.Status = string(code)
 		result.Severity = string(sev)
 		result.Problem = ""
@@ -220,6 +246,9 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 	// 回退机制：从原始 CLI 回显中抓取数值
 	captured, ok := captureNumericFromEcho(item.Field, input.RawEcho)
 	if !ok {
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("Inspection", input.DeviceIP, "回显数值提取未命中: runID=%s item=%s field=%s echoBytes=%d", input.RunID, item.Code, item.Field, len(input.RawEcho))
+		}
 		result.Status = string(ResultExcept)
 		result.Problem = fmt.Sprintf("无法解析目标字段 [%s] 的数值", item.Field)
 		result.Advice = "请检查解析模板字段映射是否匹配或设备回显是否包含该指标"
@@ -274,7 +303,7 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 
 		result.ThresholdHit = hitRule
 		if !passed {
-			code, sev := MapSeverityToResult(item.Severity, false)
+			code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 			result.Status = string(code)
 			result.Severity = string(sev)
 			result.Problem = item.Problem
@@ -286,7 +315,7 @@ func evaluateThreshold(item *models.InspectionItem, thresholds []models.Threshol
 		}
 	}
 
-	code, sev := MapSeverityToResult(item.Severity, true)
+	code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, true)
 	result.Status = string(code)
 	result.Severity = string(sev)
 	result.Problem = ""
@@ -309,7 +338,7 @@ func evaluateMustContain(item *models.InspectionItem, thresholds []models.Thresh
 		for idx, v := range allVals {
 			if target != "" && !strings.Contains(strings.ToLower(v), strings.ToLower(target)) {
 				result.ActualValue = fmt.Sprintf("第 %d 行: %s", idx+1, v)
-				code, sev := MapSeverityToResult(item.Severity, false)
+				code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 				result.Status = string(code)
 				result.Severity = string(sev)
 				result.Problem = item.Problem
@@ -325,7 +354,7 @@ func evaluateMustContain(item *models.InspectionItem, thresholds []models.Thresh
 		valStr := input.RawEcho
 		result.ActualValue = truncateStr(valStr, 64)
 		if target != "" && !strings.Contains(strings.ToLower(valStr), strings.ToLower(target)) {
-			code, sev := MapSeverityToResult(item.Severity, false)
+			code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 			result.Status = string(code)
 			result.Severity = string(sev)
 			result.Problem = item.Problem
@@ -337,7 +366,7 @@ func evaluateMustContain(item *models.InspectionItem, thresholds []models.Thresh
 		}
 	}
 
-	code, sev := MapSeverityToResult(item.Severity, true)
+	code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, true)
 	result.Status = string(code)
 	result.Severity = string(sev)
 }
@@ -355,7 +384,7 @@ func evaluateMustNotContain(item *models.InspectionItem, thresholds []models.Thr
 		for idx, v := range allVals {
 			if target != "" && strings.Contains(strings.ToLower(v), strings.ToLower(target)) {
 				result.ActualValue = fmt.Sprintf("第 %d 行: %s", idx+1, v)
-				code, sev := MapSeverityToResult(item.Severity, false)
+				code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 				result.Status = string(code)
 				result.Severity = string(sev)
 				result.Problem = item.Problem
@@ -371,7 +400,7 @@ func evaluateMustNotContain(item *models.InspectionItem, thresholds []models.Thr
 		valStr := input.RawEcho
 		result.ActualValue = truncateStr(valStr, 64)
 		if target != "" && strings.Contains(strings.ToLower(valStr), strings.ToLower(target)) {
-			code, sev := MapSeverityToResult(item.Severity, false)
+			code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 			result.Status = string(code)
 			result.Severity = string(sev)
 			result.Problem = item.Problem
@@ -383,7 +412,7 @@ func evaluateMustNotContain(item *models.InspectionItem, thresholds []models.Thr
 		}
 	}
 
-	code, sev := MapSeverityToResult(item.Severity, true)
+	code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, true)
 	result.Status = string(code)
 	result.Severity = string(sev)
 }
@@ -397,6 +426,7 @@ func evaluateRegex(item *models.InspectionItem, thresholds []models.Threshold, i
 
 	re, err := regexp.Compile(pattern)
 	if err != nil {
+		logger.Warn("Inspection", input.DeviceIP, "无效的巡检正则表达式: runID=%s item=%s pattern=%q err=%v", input.RunID, item.Code, pattern, err)
 		result.Status = string(ResultExcept)
 		result.Problem = fmt.Sprintf("无效的正则表达式: %v", err)
 		return
@@ -407,7 +437,7 @@ func evaluateRegex(item *models.InspectionItem, thresholds []models.Threshold, i
 		for idx, v := range allVals {
 			if !re.MatchString(v) {
 				result.ActualValue = fmt.Sprintf("第 %d 行: %s", idx+1, v)
-				code, sev := MapSeverityToResult(item.Severity, false)
+				code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 				result.Status = string(code)
 				result.Severity = string(sev)
 				result.Problem = item.Problem
@@ -423,7 +453,7 @@ func evaluateRegex(item *models.InspectionItem, thresholds []models.Threshold, i
 		valStr := input.RawEcho
 		result.ActualValue = truncateStr(valStr, 64)
 		if !re.MatchString(valStr) {
-			code, sev := MapSeverityToResult(item.Severity, false)
+			code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 			result.Status = string(code)
 			result.Severity = string(sev)
 			result.Problem = item.Problem
@@ -435,7 +465,7 @@ func evaluateRegex(item *models.InspectionItem, thresholds []models.Threshold, i
 		}
 	}
 
-	code, sev := MapSeverityToResult(item.Severity, true)
+	code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, true)
 	result.Status = string(code)
 	result.Severity = string(sev)
 }
@@ -452,7 +482,7 @@ func evaluateEquals(item *models.InspectionItem, thresholds []models.Threshold, 
 		for idx, v := range allVals {
 			if !strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(expected)) {
 				result.ActualValue = fmt.Sprintf("第 %d 行: %s", idx+1, v)
-				code, sev := MapSeverityToResult(item.Severity, false)
+				code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 				result.Status = string(code)
 				result.Severity = string(sev)
 				result.Problem = item.Problem
@@ -468,7 +498,7 @@ func evaluateEquals(item *models.InspectionItem, thresholds []models.Threshold, 
 		valStr := extractFieldValue(item.Field, input)
 		result.ActualValue = valStr
 		if !strings.EqualFold(strings.TrimSpace(valStr), strings.TrimSpace(expected)) {
-			code, sev := MapSeverityToResult(item.Severity, false)
+			code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, false)
 			result.Status = string(code)
 			result.Severity = string(sev)
 			result.Problem = item.Problem
@@ -480,7 +510,7 @@ func evaluateEquals(item *models.InspectionItem, thresholds []models.Threshold, 
 		}
 	}
 
-	code, sev := MapSeverityToResult(item.Severity, true)
+	code, sev := mapSeverityToResult(input.DeviceIP, item.Severity, true)
 	result.Status = string(code)
 	result.Severity = string(sev)
 }

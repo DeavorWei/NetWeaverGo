@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 var (
@@ -56,16 +58,20 @@ func ValidateInterfaceName(name string) bool {
 func ValidateSafeCommand(cmd string) error {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
+		logger.Warn("Security", "-", "安全校验拦截危险命令: reason=empty, cmdLen=%d", len(cmd))
 		return fmt.Errorf("命令不能为空")
 	}
 	if len(trimmed) > 1024 {
+		logger.Warn("Security", "-", "安全校验拦截危险命令: reason=too_long, cmdLen=%d", len(trimmed))
 		return fmt.Errorf("命令长度超限 (最大 1024 字节)")
 	}
 	// 拦截包含控制字符、换行或非法 Shell 管道符号
 	if strings.ContainsAny(trimmed, "\r\n;&|`$><") {
+		logger.Warn("Security", "-", "安全校验拦截危险命令: reason=forbidden_chars, cmdLen=%d", len(trimmed))
 		return fmt.Errorf("命令包含非法或危险字符: %q", trimmed)
 	}
 	if !commandSafeRegex.MatchString(trimmed) {
+		logger.Warn("Security", "-", "安全校验拦截危险命令: reason=invalid_charset, cmdLen=%d", len(trimmed))
 		return fmt.Errorf("命令格式不合规")
 	}
 	return nil
@@ -74,6 +80,7 @@ func ValidateSafeCommand(cmd string) error {
 // SanitizeFilePath 防御路径穿越漏洞 (Directory Traversal)
 func SanitizeFilePath(path string) bool {
 	if strings.Contains(path, "..") || strings.Contains(path, "\\..") || strings.Contains(path, "/..") {
+		logger.Warn("Security", "-", "安全校验拦截路径穿越: path=%q", path)
 		return false
 	}
 	return true

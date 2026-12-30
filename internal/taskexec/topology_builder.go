@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/config"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"gorm.io/gorm"
 )
 
@@ -43,6 +44,8 @@ func (b *TopologyBuilder) Build(ctx context.Context, runID string, onProgress Bu
 		Errors: []string{},
 	}
 	const totalSteps = 10
+	logger.Info("TopologyBuilder", runID, "开始构建拓扑: maxInferenceCandidates=%d, saveCandidates=%t, saveDecisionTraces=%t",
+		b.config.MaxInferenceCandidates, b.config.SaveCandidates, b.config.SaveDecisionTraces)
 
 	// Step 1: 收集构建输入
 	if onProgress != nil {
@@ -50,9 +53,12 @@ func (b *TopologyBuilder) Build(ctx context.Context, runID string, onProgress Bu
 	}
 	input, err := b.collectBuildInputs(runID)
 	if err != nil {
+		logger.Error("TopologyBuilder", runID, "收集拓扑构建输入失败: %v", err)
 		return nil, fmt.Errorf("收集构建输入失败: %w", err)
 	}
 	input.BuildConfig = b.config
+	logger.Info("TopologyBuilder", runID, "已收集拓扑构建事实: devices=%d, if=%d, lldp=%d, fdb=%d, arp=%d, aggGroups=%d",
+		len(input.Devices), len(input.Interfaces), len(input.LLDPNeighbors), len(input.FDBEntries), len(input.ARPEntries), len(input.AggGroups))
 
 	// 检查取消
 	select {
@@ -156,6 +162,14 @@ func (b *TopologyBuilder) Build(ctx context.Context, runID string, onProgress Bu
 
 	// 生成错误信息
 	output.Errors = b.generateErrors(normalized, output.Statistics)
+	for _, errMsg := range output.Errors {
+		logger.Warn("TopologyBuilder", runID, "拓扑构建告警: %s", errMsg)
+	}
+	logger.Info("TopologyBuilder", runID, "拓扑构建完成: totalEdges=%d (confirmed=%d, semi=%d, inferred=%d, conflict=%d), candidates=%d, traces=%d, elapsed=%s",
+		output.Statistics.TotalEdges, output.Statistics.ConfirmedEdges, output.Statistics.SemiConfirmedEdges,
+		output.Statistics.InferredEdges, output.Statistics.ConflictEdges,
+		output.Statistics.TotalCandidates, output.Statistics.DecisionTraceCount,
+		output.Statistics.BuildDuration.Round(time.Millisecond))
 
 	return output, nil
 }

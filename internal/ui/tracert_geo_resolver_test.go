@@ -178,11 +178,11 @@ func TestTruncateBody(t *testing.T) {
 
 func TestTracertGeoResolver_SuccessResolve(t *testing.T) {
 	// 开启 Debug 和 Verbose 日志
-	logger.EnableDebug = true
-	logger.EnableVerbose = true
+	logger.SetDebugEnabled(true)
+	logger.SetVerboseEnabled(true)
 	defer func() {
-		logger.EnableDebug = false
-		logger.EnableVerbose = false
+		logger.SetDebugEnabled(false)
+		logger.SetVerboseEnabled(false)
 	}()
 
 	// 创建模拟服务器返回有效 JSON
@@ -228,9 +228,9 @@ func TestTracertGeoResolver_SuccessResolve(t *testing.T) {
 
 func TestTracertGeoResolver_RateLimit429(t *testing.T) {
 	// 开启 Debug 日志
-	logger.EnableDebug = true
+	logger.SetDebugEnabled(true)
 	defer func() {
-		logger.EnableDebug = false
+		logger.SetDebugEnabled(false)
 	}()
 
 	// 创建模拟服务器返回 429
@@ -268,9 +268,9 @@ func TestTracertGeoResolver_RateLimit429(t *testing.T) {
 
 func TestTracertGeoResolver_NetworkError(t *testing.T) {
 	// 开启 Debug 日志
-	logger.EnableDebug = true
+	logger.SetDebugEnabled(true)
 	defer func() {
-		logger.EnableDebug = false
+		logger.SetDebugEnabled(false)
 	}()
 
 	// 创建一个立即关闭连接的服务器模拟网络错误
@@ -314,9 +314,9 @@ func TestTracertGeoResolver_NetworkError(t *testing.T) {
 
 func TestTracertGeoResolver_NonJSONResponse(t *testing.T) {
 	// 开启 Verbose 日志
-	logger.EnableVerbose = true
+	logger.SetVerboseEnabled(true)
 	defer func() {
-		logger.EnableVerbose = false
+		logger.SetVerboseEnabled(false)
 	}()
 
 	// 创建模拟服务器返回 HTML
@@ -357,9 +357,9 @@ func TestTracertGeoResolver_NonJSONResponse(t *testing.T) {
 
 func TestTracertGeoResolver_CacheHitSkip(t *testing.T) {
 	// 开启 Verbose 日志
-	logger.EnableVerbose = true
+	logger.SetVerboseEnabled(true)
 	defer func() {
-		logger.EnableVerbose = false
+		logger.SetVerboseEnabled(false)
 	}()
 
 	// 创建模拟服务器，记录请求次数
@@ -407,9 +407,9 @@ func TestTracertGeoResolver_CacheHitSkip(t *testing.T) {
 
 func TestTracertGeoResolver_PendingSkip(t *testing.T) {
 	// 开启 Verbose 日志
-	logger.EnableVerbose = true
+	logger.SetVerboseEnabled(true)
 	defer func() {
-		logger.EnableVerbose = false
+		logger.SetVerboseEnabled(false)
 	}()
 
 	// 创建一个延迟响应的服务器
@@ -457,9 +457,9 @@ func TestTracertGeoResolver_PendingSkip(t *testing.T) {
 
 func TestTracertGeoResolver_ReservedIPSkip(t *testing.T) {
 	// 开启 Debug 日志
-	logger.EnableDebug = true
+	logger.SetDebugEnabled(true)
 	defer func() {
-		logger.EnableDebug = false
+		logger.SetDebugEnabled(false)
 	}()
 
 	// 创建模拟服务器，记录请求次数
@@ -512,9 +512,9 @@ func TestTracertGeoResolver_ReservedIPSkip(t *testing.T) {
 
 func TestTracertGeoResolver_EmptyAndWildcardSkip(t *testing.T) {
 	// 开启 Verbose 日志
-	logger.EnableVerbose = true
+	logger.SetVerboseEnabled(true)
 	defer func() {
-		logger.EnableVerbose = false
+		logger.SetVerboseEnabled(false)
 	}()
 
 	requestCount := 0
@@ -547,9 +547,9 @@ func TestTracertGeoResolver_EmptyAndWildcardSkip(t *testing.T) {
 
 func TestTracertGeoResolver_FailCacheNotExpiredSkip(t *testing.T) {
 	// 开启 Verbose 日志
-	logger.EnableVerbose = true
+	logger.SetVerboseEnabled(true)
 	defer func() {
-		logger.EnableVerbose = false
+		logger.SetVerboseEnabled(false)
 	}()
 
 	requestCount := 0
@@ -590,9 +590,9 @@ func TestTracertGeoResolver_FailCacheNotExpiredSkip(t *testing.T) {
 
 func TestTracertGeoResolver_ExpiredFailCacheRetry(t *testing.T) {
 	// 开启 Verbose 日志
-	logger.EnableVerbose = true
+	logger.SetVerboseEnabled(true)
 	defer func() {
-		logger.EnableVerbose = false
+		logger.SetVerboseEnabled(false)
 	}()
 
 	requestCount := 0
@@ -880,11 +880,11 @@ func (lb *logBuffer) Contains(substr string) bool {
 
 func TestTracertGeoResolver_FullIntegration(t *testing.T) {
 	// 开启所有日志
-	logger.EnableDebug = true
-	logger.EnableVerbose = true
+	logger.SetDebugEnabled(true)
+	logger.SetVerboseEnabled(true)
 	defer func() {
-		logger.EnableDebug = false
-		logger.EnableVerbose = false
+		logger.SetDebugEnabled(false)
+		logger.SetVerboseEnabled(false)
 	}()
 
 	// 创建模拟服务器

@@ -21,28 +21,24 @@ setupGlobalErrorCapture()
 const app = createApp(App)
 app.use(createPinia())
 
-// 全局错误处理器 - 捕获 Vue 组件渲染错误，并记录到日志系统
+// 全局错误处理器 - 捕获 Vue 组件渲染错误，并记录到日志系统（DEV 与 PROD 统一）
 app.config.errorHandler = (err, instance, info) => {
-  const componentName = instance?.$options?.name || 'Anonymous'
-
-  // 记录到日志系统
+  const componentName =
+    instance?.$options?.name ||
+    (instance?.$options as { __name?: string } | undefined)?.__name ||
+    'Anonymous'
+  const msg = err instanceof Error ? err.message : String(err)
   getLogger().error(
-    err instanceof Error ? err.message : String(err),
+    `[component=${componentName}] [hook=${String(info)}] ${msg}`,
     'Vue',
-    err instanceof Error ? err : new Error(String(err)),
+    err,
   )
-  getLogger().error(String(info), 'Vue')
-  if (import.meta.env.DEV) {
-    getLogger().error(`组件: ${componentName}`, 'Vue')
-  }
 }
 
 // 全局警告处理器（仅在开发环境）
 if (import.meta.env.DEV) {
   app.config.warnHandler = (msg, _instance, trace) => {
-    // 记录警告日志
-    getLogger().warn(msg, 'Vue')
-    getLogger().warn(String(trace), 'Vue')
+    getLogger().warn(trace ? `${msg}\n${trace}` : msg, 'Vue')
   }
 }
 

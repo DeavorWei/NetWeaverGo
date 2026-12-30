@@ -30,6 +30,14 @@ import * as ExecutionHistoryServiceBinding from '../bindings/github.com/NetWeave
 import * as PlanCompareServiceBinding from '../bindings/github.com/NetWeaverGo/core/internal/ui/plancompareservice'
 import * as TaskExecutionUIServiceBinding from '../bindings/github.com/NetWeaverGo/core/internal/ui/taskexecutionuiservice'
 import * as TopologyCommandServiceBinding from '../bindings/github.com/NetWeaverGo/core/internal/ui/topologycommandservice'
+import { invoke } from '@/shared/api/invoke'
+
+function wrap<TArgs extends unknown[], TResult>(
+  operation: string,
+  fn: (...args: TArgs) => Promise<TResult>,
+): (...args: TArgs) => Promise<TResult> {
+  return (...args: TArgs) => invoke(() => fn(...args), { operation, notify: false })
+}
 
 // ==================== 设备管理 API ====================
 /**
@@ -38,29 +46,29 @@ import * as TopologyCommandServiceBinding from '../bindings/github.com/NetWeaver
  */
 export const DeviceAPI = {
   /** 获取设备列表 */
-  listDevices: DeviceServiceBinding.ListDevices,
+  listDevices: wrap('DeviceService.ListDevices', DeviceServiceBinding.ListDevices),
   /** 根据 ID 获取单个设备详情（包含密码，用于编辑） */
-  getDeviceById: DeviceServiceBinding.GetDeviceByID,
+  getDeviceById: wrap('DeviceService.GetDeviceByID', DeviceServiceBinding.GetDeviceByID),
   /** 重置指定设备的 SSH 主机密钥 */
-  resetDeviceSSHHostKey: DeviceServiceBinding.ResetDeviceSSHHostKey,
+  resetDeviceSSHHostKey: wrap('DeviceService.ResetDeviceSSHHostKey', DeviceServiceBinding.ResetDeviceSSHHostKey),
   /** 新增设备 */
-  addDevice: DeviceServiceBinding.AddDevice,
+  addDevice: wrap('DeviceService.AddDevice', DeviceServiceBinding.AddDevice),
   /** 批量新增设备 */
-  addDevices: DeviceServiceBinding.AddDevices,
+  addDevices: wrap('DeviceService.AddDevices', DeviceServiceBinding.AddDevices),
   /** 更新设备 */
-  updateDevice: DeviceServiceBinding.UpdateDevice,
+  updateDevice: wrap('DeviceService.UpdateDevice', DeviceServiceBinding.UpdateDevice),
   /** 批量更新设备 */
-  updateDevices: DeviceServiceBinding.UpdateDevices,
+  updateDevices: wrap('DeviceService.UpdateDevices', DeviceServiceBinding.UpdateDevices),
   /** 批量修改设备连接属性 */
-  batchUpdateDeviceConnections: DeviceServiceBinding.BatchUpdateDeviceConnections,
+  batchUpdateDeviceConnections: wrap('DeviceService.BatchUpdateDeviceConnections', DeviceServiceBinding.BatchUpdateDeviceConnections),
   /** 删除单台设备 */
-  deleteDevice: DeviceServiceBinding.DeleteDevice,
+  deleteDevice: wrap('DeviceService.DeleteDevice', DeviceServiceBinding.DeleteDevice),
   /** 批量删除设备 */
-  deleteDevices: DeviceServiceBinding.DeleteDevices,
+  deleteDevices: wrap('DeviceService.DeleteDevices', DeviceServiceBinding.DeleteDevices),
   /** 获取协议默认端口映射 */
-  getProtocolDefaultPorts: DeviceServiceBinding.GetProtocolDefaultPorts,
+  getProtocolDefaultPorts: wrap('DeviceService.GetProtocolDefaultPorts', DeviceServiceBinding.GetProtocolDefaultPorts),
   /** 获取有效协议列表 */
-  getValidProtocols: DeviceServiceBinding.GetValidProtocols,
+  getValidProtocols: wrap('DeviceService.GetValidProtocols', DeviceServiceBinding.GetValidProtocols),
 } as const
 
 // ==================== 命令组管理 API ====================
@@ -70,21 +78,21 @@ export const DeviceAPI = {
  */
 export const CommandGroupAPI = {
   /** 获取所有命令组 */
-  listCommandGroups: CommandGroupServiceBinding.ListCommandGroups,
+  listCommandGroups: wrap('CommandGroupService.ListCommandGroups', CommandGroupServiceBinding.ListCommandGroups),
   /** 获取单个命令组详情 */
-  getCommandGroup: CommandGroupServiceBinding.GetCommandGroup,
+  getCommandGroup: wrap('CommandGroupService.GetCommandGroup', CommandGroupServiceBinding.GetCommandGroup),
   /** 创建命令组 */
-  createCommandGroup: CommandGroupServiceBinding.CreateCommandGroup,
+  createCommandGroup: wrap('CommandGroupService.CreateCommandGroup', CommandGroupServiceBinding.CreateCommandGroup),
   /** 更新命令组 */
-  updateCommandGroup: CommandGroupServiceBinding.UpdateCommandGroup,
+  updateCommandGroup: wrap('CommandGroupService.UpdateCommandGroup', CommandGroupServiceBinding.UpdateCommandGroup),
   /** 删除命令组 */
-  deleteCommandGroup: CommandGroupServiceBinding.DeleteCommandGroup,
+  deleteCommandGroup: wrap('CommandGroupService.DeleteCommandGroup', CommandGroupServiceBinding.DeleteCommandGroup),
   /** 复制命令组 */
-  duplicateCommandGroup: CommandGroupServiceBinding.DuplicateCommandGroup,
+  duplicateCommandGroup: wrap('CommandGroupService.DuplicateCommandGroup', CommandGroupServiceBinding.DuplicateCommandGroup),
   /** 导入命令组 */
-  importCommandGroup: CommandGroupServiceBinding.ImportCommandGroup,
+  importCommandGroup: wrap('CommandGroupService.ImportCommandGroup', CommandGroupServiceBinding.ImportCommandGroup),
   /** 导出命令组 */
-  exportCommandGroup: CommandGroupServiceBinding.ExportCommandGroup,
+  exportCommandGroup: wrap('CommandGroupService.ExportCommandGroup', CommandGroupServiceBinding.ExportCommandGroup),
 } as const
 
 // ==================== 设置管理 API ====================
@@ -94,15 +102,15 @@ export const CommandGroupAPI = {
  */
 export const SettingsAPI = {
   /** 加载设置 */
-  loadSettings: SettingsServiceBinding.LoadSettings,
+  loadSettings: wrap('SettingsService.LoadSettings', SettingsServiceBinding.LoadSettings),
   /** 获取 SSH 算法候选列表 */
-  getSSHAlgorithmOptions: SettingsServiceBinding.GetSSHAlgorithmOptions,
+  getSSHAlgorithmOptions: wrap('SettingsService.GetSSHAlgorithmOptions', SettingsServiceBinding.GetSSHAlgorithmOptions),
   /** 保存设置 */
-  saveSettings: SettingsServiceBinding.SaveSettings,
+  saveSettings: wrap('SettingsService.SaveSettings', SettingsServiceBinding.SaveSettings),
   /** 确保配置文件存在 */
-  ensureConfig: SettingsServiceBinding.EnsureConfig,
+  ensureConfig: wrap('SettingsService.EnsureConfig', SettingsServiceBinding.EnsureConfig),
   /** 获取应用信息 */
-  getAppInfo: SettingsServiceBinding.GetAppInfo,
+  getAppInfo: wrap('SettingsService.GetAppInfo', SettingsServiceBinding.GetAppInfo),
   /** 记录 INFO 级别日志 */
   logInfo: SettingsServiceBinding.LogInfo,
   /** 记录 WARN 级别日志 */
@@ -110,11 +118,11 @@ export const SettingsAPI = {
   /** 记录 ERROR 级别日志 */
   logError: SettingsServiceBinding.LogError,
   /** 获取运行时配置 */
-  getRuntimeConfig: SettingsServiceBinding.GetRuntimeConfig,
+  getRuntimeConfig: wrap('SettingsService.GetRuntimeConfig', SettingsServiceBinding.GetRuntimeConfig),
   /** 更新运行时配置 */
-  updateRuntimeConfig: SettingsServiceBinding.UpdateRuntimeConfig,
+  updateRuntimeConfig: wrap('SettingsService.UpdateRuntimeConfig', SettingsServiceBinding.UpdateRuntimeConfig),
   /** 重置运行时配置为默认值 */
-  resetRuntimeConfigToDefault: SettingsServiceBinding.ResetRuntimeConfigToDefault,
+  resetRuntimeConfigToDefault: wrap('SettingsService.ResetRuntimeConfigToDefault', SettingsServiceBinding.ResetRuntimeConfigToDefault),
 } as const
 
 // 导出运行时配置与任务请求 DTO 类型（类需要作为值导出以支持 new 构造）
@@ -131,23 +139,27 @@ export {
  */
 export const TaskGroupAPI = {
   /** 获取所有任务组 */
-  listTaskGroups: TaskGroupServiceBinding.ListTaskGroups,
+  listTaskGroups: wrap('TaskGroupService.ListTaskGroups', TaskGroupServiceBinding.ListTaskGroups),
   /** 获取单个任务组详情 */
-  getTaskGroup: TaskGroupServiceBinding.GetTaskGroup,
+  getTaskGroup: wrap('TaskGroupService.GetTaskGroup', TaskGroupServiceBinding.GetTaskGroup),
   /** 获取任务详情聚合数据 */
-  getTaskGroupDetail: TaskGroupServiceBinding.GetTaskGroupDetail,
+  getTaskGroupDetail: wrap('TaskGroupService.GetTaskGroupDetail', TaskGroupServiceBinding.GetTaskGroupDetail),
   /** 创建任务组 */
-  createTaskGroup: TaskGroupServiceBinding.CreateTaskGroup,
+  createTaskGroup: wrap('TaskGroupService.CreateTaskGroup', TaskGroupServiceBinding.CreateTaskGroup),
   /** 更新任务组 */
-  updateTaskGroup: TaskGroupServiceBinding.UpdateTaskGroup,
+  updateTaskGroup: wrap('TaskGroupService.UpdateTaskGroup', TaskGroupServiceBinding.UpdateTaskGroup),
   /** 删除任务组 */
-  deleteTaskGroup: TaskGroupServiceBinding.DeleteTaskGroup,
+  deleteTaskGroup: wrap('TaskGroupService.DeleteTaskGroup', TaskGroupServiceBinding.DeleteTaskGroup),
   /** 启动任务组执行 */
-  startTaskGroup: (id: number): Promise<string> => TaskGroupServiceBinding.StartTaskGroup(id) as unknown as Promise<string>,
+  startTaskGroup: (id: number): Promise<string> =>
+    invoke(() => TaskGroupServiceBinding.StartTaskGroup(id) as unknown as Promise<string>, {
+      operation: 'TaskGroupService.StartTaskGroup',
+      notify: false,
+    }),
   /** 解析模式 B 子任务的 Excel / CSV 导入文件 */
-  parseBindingSpreadsheet: TaskGroupServiceBinding.ParseBindingSpreadsheet,
+  parseBindingSpreadsheet: wrap('TaskGroupService.ParseBindingSpreadsheet', TaskGroupServiceBinding.ParseBindingSpreadsheet),
   /** 导出模式 B 子任务 Excel 导入模板 */
-  exportBindingExcelTemplate: TaskGroupServiceBinding.ExportBindingExcelTemplate,
+  exportBindingExcelTemplate: wrap('TaskGroupService.ExportBindingExcelTemplate', TaskGroupServiceBinding.ExportBindingExcelTemplate),
 } as const
 
 // ==================== 统一任务执行 API (阶段2/3) ====================
@@ -158,44 +170,54 @@ export const TaskGroupAPI = {
  */
 export const TaskExecutionAPI = {
   /** 获取任务快照 */
-  getTaskSnapshot: TaskExecutionUIServiceBinding.GetTaskSnapshot,
+  getTaskSnapshot: wrap('TaskExecutionUIService.GetTaskSnapshot', TaskExecutionUIServiceBinding.GetTaskSnapshot),
   /** 列出正在运行的任务 */
   listRunningTasks: async (): Promise<any[]> =>
-    (await TaskExecutionUIServiceBinding.ListRunningTasks()).filter(Boolean),
+    (
+      await invoke(() => TaskExecutionUIServiceBinding.ListRunningTasks(), {
+        operation: 'TaskExecutionUIService.ListRunningTasks',
+        notify: false,
+      })
+    ).filter(Boolean),
   /** 获取历史运行记录 */
   listTaskRuns: async (limit: number = 50): Promise<any[]> =>
-    (await TaskExecutionUIServiceBinding.ListTaskRuns(limit)).filter(Boolean),
+    (
+      await invoke(() => TaskExecutionUIServiceBinding.ListTaskRuns(limit), {
+        operation: 'TaskExecutionUIService.ListTaskRuns',
+        notify: false,
+      })
+    ).filter(Boolean),
   /** 取消任务 */
-  cancelTask: TaskExecutionUIServiceBinding.CancelTask,
+  cancelTask: wrap('TaskExecutionUIService.CancelTask', TaskExecutionUIServiceBinding.CancelTask),
   /** 订阅任务事件 */
-  subscribeRunEvents: TaskExecutionUIServiceBinding.SubscribeRunEvents,
+  subscribeRunEvents: wrap('TaskExecutionUIService.SubscribeRunEvents', TaskExecutionUIServiceBinding.SubscribeRunEvents),
   /** 取消订阅任务事件 */
-  unsubscribeRunEvents: TaskExecutionUIServiceBinding.UnsubscribeRunEvents,
+  unsubscribeRunEvents: wrap('TaskExecutionUIService.UnsubscribeRunEvents', TaskExecutionUIServiceBinding.UnsubscribeRunEvents),
   /** 获取拓扑图 */
-  getTopologyGraph: TaskExecutionUIServiceBinding.GetTopologyGraph,
+  getTopologyGraph: wrap('TaskExecutionUIService.GetTopologyGraph', TaskExecutionUIServiceBinding.GetTopologyGraph),
   /** 获取链路详情 */
-  getTopologyEdgeDetail: TaskExecutionUIServiceBinding.GetTopologyEdgeDetail,
+  getTopologyEdgeDetail: wrap('TaskExecutionUIService.GetTopologyEdgeDetail', TaskExecutionUIServiceBinding.GetTopologyEdgeDetail),
   /** 获取设备拓扑详情 */
-  getTopologyDeviceDetail: TaskExecutionUIServiceBinding.GetTopologyDeviceDetail,
+  getTopologyDeviceDetail: wrap('TaskExecutionUIService.GetTopologyDeviceDetail', TaskExecutionUIServiceBinding.GetTopologyDeviceDetail),
   /** 获取支持的厂商列表 */
-  getSupportedTopologyVendors: TaskExecutionUIServiceBinding.GetSupportedTopologyVendors,
+  getSupportedTopologyVendors: wrap('TaskExecutionUIService.GetSupportedTopologyVendors', TaskExecutionUIServiceBinding.GetSupportedTopologyVendors),
   /** 获取运行产物索引 */
-  getRunArtifacts: TaskExecutionUIServiceBinding.GetRunArtifacts,
+  getRunArtifacts: wrap('TaskExecutionUIService.GetRunArtifacts', TaskExecutionUIServiceBinding.GetRunArtifacts),
 
 
   // 决策轨迹
   /** 获取边解释视图（包含候选和决策轨迹） */
-  getTopologyEdgeExplain: TaskExecutionUIServiceBinding.GetTopologyEdgeExplain,
+  getTopologyEdgeExplain: wrap('TaskExecutionUIService.GetTopologyEdgeExplain', TaskExecutionUIServiceBinding.GetTopologyEdgeExplain),
   /** 获取运行的所有决策轨迹 */
-  getTopologyDecisionTracesByRun: TaskExecutionUIServiceBinding.GetTopologyDecisionTracesByRun,
+  getTopologyDecisionTracesByRun: wrap('TaskExecutionUIService.GetTopologyDecisionTracesByRun', TaskExecutionUIServiceBinding.GetTopologyDecisionTracesByRun),
 
   // 挂起审批流
   /** 获取待处理的挂起请求列表 */
-  listPendingSuspendRequests: TaskExecutionUIServiceBinding.ListPendingSuspendRequests,
+  listPendingSuspendRequests: wrap('TaskExecutionUIService.ListPendingSuspendRequests', TaskExecutionUIServiceBinding.ListPendingSuspendRequests),
   /** 提交挂起设备的用户决策（continue 或 abort） */
-  submitSuspendDecision: TaskExecutionUIServiceBinding.SubmitSuspendDecision,
+  submitSuspendDecision: wrap('TaskExecutionUIService.SubmitSuspendDecision', TaskExecutionUIServiceBinding.SubmitSuspendDecision),
   /** 批量提交挂起设备的用户决策（continue 或 abort） */
-  submitBatchSuspendDecision: TaskExecutionUIServiceBinding.SubmitBatchSuspendDecision,
+  submitBatchSuspendDecision: wrap('TaskExecutionUIService.SubmitBatchSuspendDecision', TaskExecutionUIServiceBinding.SubmitBatchSuspendDecision),
 } as const
 
 // ==================== 拓扑命令 API ====================
@@ -205,15 +227,15 @@ export const TaskExecutionAPI = {
  */
 export const TopologyCommandConfigAPI = {
   /** 获取支持的拓扑厂商列表 */
-  getSupportedTopologyVendors: TopologyCommandServiceBinding.GetSupportedTopologyVendors,
+  getSupportedTopologyVendors: wrap('TopologyCommandService.GetSupportedTopologyVendors', TopologyCommandServiceBinding.GetSupportedTopologyVendors),
   /** 获取拓扑字段目录 */
-  getTopologyFieldCatalog: TopologyCommandServiceBinding.GetTopologyFieldCatalog,
+  getTopologyFieldCatalog: wrap('TopologyCommandService.GetTopologyFieldCatalog', TopologyCommandServiceBinding.GetTopologyFieldCatalog),
   /** 获取厂商默认命令配置 */
-  getVendorCommandConfig: TopologyCommandServiceBinding.GetVendorCommandConfig,
+  getVendorCommandConfig: wrap('TopologyCommandService.GetVendorCommandConfig', TopologyCommandServiceBinding.GetVendorCommandConfig),
   /** 保存厂商默认命令配置 */
-  saveVendorCommandConfig: TopologyCommandServiceBinding.SaveVendorCommandConfig,
+  saveVendorCommandConfig: wrap('TopologyCommandService.SaveVendorCommandConfig', TopologyCommandServiceBinding.SaveVendorCommandConfig),
   /** 重置厂商默认命令配置 */
-  resetVendorCommandConfig: TopologyCommandServiceBinding.ResetVendorCommandConfig,
+  resetVendorCommandConfig: wrap('TopologyCommandService.ResetVendorCommandConfig', TopologyCommandServiceBinding.ResetVendorCommandConfig),
 } as const
 
 /**
@@ -222,9 +244,9 @@ export const TopologyCommandConfigAPI = {
  */
 export const TopologyCommandAPI = {
   /** 获取任务创建/编辑可选厂商列表（系统支持 + 资产厂商并集） */
-  getTaskTopologyVendors: TopologyCommandServiceBinding.GetTaskTopologyVendors,
+  getTaskTopologyVendors: wrap('TopologyCommandService.GetTaskTopologyVendors', TopologyCommandServiceBinding.GetTaskTopologyVendors),
   /** 预览当前任务配置下的拓扑命令解析结果 */
-  previewTopologyCommands: TopologyCommandServiceBinding.PreviewTopologyCommands,
+  previewTopologyCommands: wrap('TopologyCommandService.PreviewTopologyCommands', TopologyCommandServiceBinding.PreviewTopologyCommands),
 } as const
 
 // ==================== ConfigForge 服务 API ====================
@@ -236,23 +258,23 @@ export const TopologyCommandAPI = {
  */
 export const ForgeAPI = {
   /** 构建配置 */
-  buildConfig: ForgeServiceBinding.BuildConfig,
+  buildConfig: wrap('ForgeService.BuildConfig', ForgeServiceBinding.BuildConfig),
   /** 展开变量值 */
-  expandValues: ForgeServiceBinding.ExpandValues,
+  expandValues: wrap('ForgeService.ExpandValues', ForgeServiceBinding.ExpandValues),
   /** 验证IP格式 */
-  validateIP: ForgeServiceBinding.ValidateIP,
+  validateIP: wrap('ForgeService.ValidateIP', ForgeServiceBinding.ValidateIP),
   /** 解析IP范围语法 */
-  parseIPRange: ForgeServiceBinding.ParseIPRange,
+  parseIPRange: wrap('ForgeService.ParseIPRange', ForgeServiceBinding.ParseIPRange),
   /** 批量验证IP */
-  validateIPs: ForgeServiceBinding.ValidateIPs,
+  validateIPs: wrap('ForgeService.ValidateIPs', ForgeServiceBinding.ValidateIPs),
   /** 生成绑定模式预览 */
-  generateBindingPreview: ForgeServiceBinding.GenerateBindingPreview,
+  generateBindingPreview: wrap('ForgeService.GenerateBindingPreview', ForgeServiceBinding.GenerateBindingPreview),
   /** IPv4 子网计算（后端计算，前端只渲染） */
-  calculateIPv4: ForgeServiceBinding.CalculateIPv4,
+  calculateIPv4: wrap('ForgeService.CalculateIPv4', ForgeServiceBinding.CalculateIPv4),
   /** 导出 IPv4 子网 CSV（后端生成） */
-  exportIPv4SubnetsCSV: ForgeServiceBinding.ExportIPv4SubnetsCSV,
+  exportIPv4SubnetsCSV: wrap('ForgeService.ExportIPv4SubnetsCSV', ForgeServiceBinding.ExportIPv4SubnetsCSV),
   /** IPv6 子网计算（后端计算，前端只渲染） */
-  calculateIPv6: ForgeServiceBinding.CalculateIPv6,
+  calculateIPv6: wrap('ForgeService.CalculateIPv6', ForgeServiceBinding.CalculateIPv6),
 } as const
 
 // 导出 Forge 相关类型（从正确的 models 文件导入）
@@ -301,21 +323,21 @@ export type {
  */
 export const ExecutionHistoryAPI = {
   /** 从统一运行时查询历史记录（阶段5） */
-  listTaskRunRecords: ExecutionHistoryServiceBinding.ListTaskRunRecords,
+  listTaskRunRecords: wrap('ExecutionHistoryService.ListTaskRunRecords', ExecutionHistoryServiceBinding.ListTaskRunRecords),
   /** 使用系统默认应用打开文件 */
-  openFileWithDefaultApp: ExecutionHistoryServiceBinding.OpenFileWithDefaultApp,
+  openFileWithDefaultApp: wrap('ExecutionHistoryService.OpenFileWithDefaultApp', ExecutionHistoryServiceBinding.OpenFileWithDefaultApp),
   /** 删除单条运行记录 */
-  deleteRunRecord: ExecutionHistoryServiceBinding.DeleteRunRecord,
+  deleteRunRecord: wrap('ExecutionHistoryService.DeleteRunRecord', ExecutionHistoryServiceBinding.DeleteRunRecord),
   /** 删除所有运行记录 */
-  deleteAllRunRecords: ExecutionHistoryServiceBinding.DeleteAllRunRecords,
+  deleteAllRunRecords: wrap('ExecutionHistoryService.DeleteAllRunRecords', ExecutionHistoryServiceBinding.DeleteAllRunRecords),
   /** 获取任务设备执行详情 */
-  getDeviceDetails: ExecutionHistoryServiceBinding.GetDeviceDetails,
+  getDeviceDetails: wrap('ExecutionHistoryService.GetDeviceDetails', ExecutionHistoryServiceBinding.GetDeviceDetails),
   /** 获取任务报告路径 */
-  getReportPath: ExecutionHistoryServiceBinding.GetReportPath,
+  getReportPath: wrap('ExecutionHistoryService.GetReportPath', ExecutionHistoryServiceBinding.GetReportPath),
   /** 打开文件所在文件夹并选中文件（安全版：通过 RunID+UnitID+FileType 解析路径） */
-  openFileLocation: ExecutionHistoryServiceBinding.OpenFileLocation,
+  openFileLocation: wrap('ExecutionHistoryService.OpenFileLocation', ExecutionHistoryServiceBinding.OpenFileLocation),
   /** 打开本次运行对应的回显/日志输出文件夹 */
-  openRunOutputFolder: ExecutionHistoryServiceBinding.OpenRunOutputFolder,
+  openRunOutputFolder: wrap('ExecutionHistoryService.OpenRunOutputFolder', ExecutionHistoryServiceBinding.OpenRunOutputFolder),
 } as const
 
 // 导出历史执行记录相关类型
@@ -348,19 +370,19 @@ export type {
  */
 export const QueryAPI = {
   /** 查询设备列表（后端过滤） */
-  listDevices: QueryServiceBinding.ListDevices,
+  listDevices: wrap('QueryService.ListDevices', QueryServiceBinding.ListDevices),
   
   /** 查询任务组列表（后端过滤） */
-  listTaskGroups: QueryServiceBinding.ListTaskGroups,
+  listTaskGroups: wrap('QueryService.ListTaskGroups', QueryServiceBinding.ListTaskGroups),
   
   /** 查询命令组列表（后端过滤） */
-  listCommandGroups: QueryServiceBinding.ListCommandGroups,
+  listCommandGroups: wrap('QueryService.ListCommandGroups', QueryServiceBinding.ListCommandGroups),
   
   /** 获取所有设备分组名称（后端聚合） */
-  getDeviceGroups: QueryServiceBinding.GetDeviceGroups,
+  getDeviceGroups: wrap('QueryService.GetDeviceGroups', QueryServiceBinding.GetDeviceGroups),
   
   /** 获取所有设备标签（后端聚合） */
-  getDeviceTags: QueryServiceBinding.GetDeviceTags,
+  getDeviceTags: wrap('QueryService.GetDeviceTags', QueryServiceBinding.GetDeviceTags),
 } as const
 
 // 导出 Query 相关类型（从 bindings 导入，保持类型来源唯一）
@@ -376,21 +398,21 @@ export type {
  */
 export const PlanCompareAPI = {
   /** 导入规划 CSV */
-  importPlanCSV: PlanCompareServiceBinding.ImportPlanCSV,
+  importPlanCSV: wrap('PlanCompareService.ImportPlanCSV', PlanCompareServiceBinding.ImportPlanCSV),
   /** 列出规划文件 */
-  listPlanFiles: PlanCompareServiceBinding.ListPlanFiles,
+  listPlanFiles: wrap('PlanCompareService.ListPlanFiles', PlanCompareServiceBinding.ListPlanFiles),
   /** 执行规划比对 */
-  compare: PlanCompareServiceBinding.Compare,
+  compare: wrap('PlanCompareService.Compare', PlanCompareServiceBinding.Compare),
   /** 获取报告摘要 */
-  getDiffReport: PlanCompareServiceBinding.GetDiffReport,
+  getDiffReport: wrap('PlanCompareService.GetDiffReport', PlanCompareServiceBinding.GetDiffReport),
   /** 获取报告明细 */
-  getCompareResult: PlanCompareServiceBinding.GetCompareResult,
+  getCompareResult: wrap('PlanCompareService.GetCompareResult', PlanCompareServiceBinding.GetCompareResult),
   /** 导出报告 */
-  exportDiffReport: PlanCompareServiceBinding.ExportDiffReport,
+  exportDiffReport: wrap('PlanCompareService.ExportDiffReport', PlanCompareServiceBinding.ExportDiffReport),
   /** 删除规划文件 */
-  deletePlanFiles: PlanCompareServiceBinding.DeletePlanFiles,
+  deletePlanFiles: wrap('PlanCompareService.DeletePlanFiles', PlanCompareServiceBinding.DeletePlanFiles),
   /** 获取规划文件预览 */
-  getPlanFilePreview: PlanCompareServiceBinding.GetPlanFilePreview,
+  getPlanFilePreview: wrap('PlanCompareService.GetPlanFilePreview', PlanCompareServiceBinding.GetPlanFilePreview),
 } as const
 
 // ==================== 类型导出 ====================

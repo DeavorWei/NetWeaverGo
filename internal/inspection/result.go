@@ -54,6 +54,10 @@ func (r ResultCode) IsPass() bool {
 // minor   -> TEST_WARNING, minor
 // info    -> TEST_PASS, info
 func MapSeverityToResult(sev string, passed bool) (ResultCode, Severity) {
+	return mapSeverityToResult("-", sev, passed)
+}
+
+func mapSeverityToResult(deviceIP, sev string, passed bool) (ResultCode, Severity) {
 	s := strings.ToLower(strings.TrimSpace(sev))
 	switch s {
 	case "blocker", "critical": // "critical" 防御性兼容映射为 blocker
@@ -77,7 +81,7 @@ func MapSeverityToResult(sev string, passed bool) (ResultCode, Severity) {
 		}
 		return ResultIgnore, SeverityInfo
 	default:
-		logger.Warn("InspectionResult", "-", "未知的严重度级别: '%s'，已降级回退处理", sev)
+		logger.Warn("Inspection", deviceIP, "未知的严重度级别: '%s'，已降级回退处理", sev)
 		if passed {
 			return ResultPass, SeverityInfo
 		}
@@ -87,7 +91,7 @@ func MapSeverityToResult(sev string, passed bool) (ResultCode, Severity) {
 
 // FromComplianceResult 转换合规检查结果至统一 InspectionResult 载体
 func FromComplianceResult(runID, deviceIP, ruleCode, ruleName, severity, actual, standard string, passed bool, evidence []string) models.InspectionResult {
-	code, sev := MapSeverityToResult(severity, passed)
+	code, sev := mapSeverityToResult(deviceIP, severity, passed)
 	problem := ""
 	advice := ""
 	if !passed {
@@ -96,7 +100,9 @@ func FromComplianceResult(runID, deviceIP, ruleCode, ruleName, severity, actual,
 	}
 	evidenceJSON := ""
 	if len(evidence) > 0 {
-		if data, err := json.Marshal(evidence); err == nil {
+		if data, err := json.Marshal(evidence); err != nil {
+			logger.Warn("Inspection", deviceIP, "序列化合规举证失败: runID=%s rule=%s err=%v", runID, ruleCode, err)
+		} else {
 			evidenceJSON = string(data)
 		}
 	}
@@ -118,7 +124,7 @@ func FromComplianceResult(runID, deviceIP, ruleCode, ruleName, severity, actual,
 
 // FromAcceptanceResult 转换验收清单结果至统一 InspectionResult 载体
 func FromAcceptanceResult(runID, deviceIP, itemCode, itemName, severity, actual, expected string, passed bool, problem, advice string) models.InspectionResult {
-	code, sev := MapSeverityToResult(severity, passed)
+	code, sev := mapSeverityToResult(deviceIP, severity, passed)
 	if !passed && problem == "" {
 		problem = "工程验收项未达标: 期望 " + expected + "，实际 " + actual
 	}

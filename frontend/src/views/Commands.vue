@@ -371,6 +371,7 @@ async function loadGroups() {
     groups.value = result || []
   } catch (err: unknown) {
     logger.error('加载命令组失败', 'Commands', err)
+    toast.error('加载命令组列表失败')
     groups.value = []
   } finally {
     loading.value = false
@@ -527,6 +528,7 @@ async function deleteGroup() {
 
   try {
     await CommandGroupAPI.deleteCommandGroup(group.id)
+    logger.info(`删除命令组: id=${group.id}, name=${group.name}`, 'Commands')
     toast.success('命令组删除成功')
     await loadGroups()
   } catch (err: unknown) {

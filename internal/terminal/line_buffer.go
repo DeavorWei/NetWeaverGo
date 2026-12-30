@@ -1,5 +1,7 @@
 package terminal
 
+import "github.com/NetWeaverGo/core/internal/logger"
+
 // MaxLineBufferSize 行缓冲区最大容量（64KB）
 // 防止极端情况下的内存问题
 const MaxLineBufferSize = 65536
@@ -11,6 +13,8 @@ type LineBuffer struct {
 	cells []rune
 	// cursor 光标位置（rune 索引）
 	cursor int
+	// truncated 当前行是否已告警过溢出截断
+	truncated bool
 }
 
 // NewLineBuffer 创建新的行缓冲区
@@ -27,6 +31,10 @@ func NewLineBuffer() *LineBuffer {
 func (l *LineBuffer) Put(r rune) {
 	// 容量上限保护
 	if len(l.cells) >= MaxLineBufferSize {
+		if !l.truncated {
+			l.truncated = true
+			logger.Warn("Terminal", "-", "行缓冲区达到上限 (%d runes)，开始丢弃最旧字符", MaxLineBufferSize)
+		}
 		// 达到上限时，丢弃最旧的字符
 		l.cells = l.cells[1:]
 		if l.cursor > 0 {
@@ -85,6 +93,7 @@ func (l *LineBuffer) EraseToEnd() {
 func (l *LineBuffer) EraseAll() {
 	l.cells = l.cells[:0]
 	l.cursor = 0
+	l.truncated = false
 }
 
 // String 返回当前行的字符串表示
@@ -96,6 +105,7 @@ func (l *LineBuffer) String() string {
 func (l *LineBuffer) Reset() {
 	l.cells = l.cells[:0]
 	l.cursor = 0
+	l.truncated = false
 }
 
 // Len 返回当前行长度

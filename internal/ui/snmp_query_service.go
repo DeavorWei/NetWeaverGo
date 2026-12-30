@@ -143,11 +143,13 @@ func NewSNMPQueryService(querier *snmp.Querier, repo repository.CredentialReposi
 func (s *SNMPQueryService) Query(req SNMPQueryRequest) (*SNMPQueryResponse, error) {
 	addr := strings.TrimSpace(req.Address)
 	if addr == "" {
+		logger.Warn("SNMPQueryService", "-", "SNMP 查询参数校验失败：目标地址为空")
 		return nil, fmt.Errorf("目标地址不能为空")
 	}
 
 	cred, err := s.resolveCredential(req.CredentialID, req.TempCredential)
 	if err != nil {
+		logger.Warn("SNMPQueryService", addr, "SNMP 查询解析凭据失败: %v", err)
 		return nil, err
 	}
 
@@ -161,6 +163,7 @@ func (s *SNMPQueryService) Query(req SNMPQueryRequest) (*SNMPQueryResponse, erro
 	case snmpOpGet:
 		oids := parseOIDList(req.OID)
 		if len(oids) == 0 {
+			logger.Warn("SNMPQueryService", addr, "SNMP GET 参数校验失败：未指定 OID")
 			return nil, fmt.Errorf("GET 操作需要至少指定一个 OID")
 		}
 		results, err = s.querier.Get(ctx, addr, oids, cred)
@@ -168,6 +171,7 @@ func (s *SNMPQueryService) Query(req SNMPQueryRequest) (*SNMPQueryResponse, erro
 	case snmpOpWalk:
 		rootOID := strings.TrimSpace(req.OID)
 		if rootOID == "" {
+			logger.Warn("SNMPQueryService", addr, "SNMP WALK 参数校验失败：未指定根 OID")
 			return nil, fmt.Errorf("WALK 操作需要指定根 OID")
 		}
 		results, err = s.querier.Walk(ctx, addr, rootOID, cred)
@@ -178,8 +182,12 @@ func (s *SNMPQueryService) Query(req SNMPQueryRequest) (*SNMPQueryResponse, erro
 
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
-		logger.Warn("SNMP-Query", addr, "查询失败: 操作=%s, 错误=%v", req.Operation, err)
+		logger.Warn("SNMPQueryService", addr, "查询失败: 操作=%s, 耗时=%dms, 错误=%v", req.Operation, latency, err)
 		return nil, err
+	}
+
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("SNMPQueryService", addr, "查询完成: 操作=%s, 结果数=%d, 耗时=%dms", req.Operation, len(results), latency)
 	}
 
 	return &SNMPQueryResponse{
@@ -192,11 +200,13 @@ func (s *SNMPQueryService) Query(req SNMPQueryRequest) (*SNMPQueryResponse, erro
 // BatchQueryDeviceInfo 批量采集设备基本信息（设备上线确认）
 func (s *SNMPQueryService) BatchQueryDeviceInfo(req SNMPBatchQueryRequest) (*SNMPBatchQueryResponse, error) {
 	if len(req.Addresses) == 0 {
+		logger.Warn("SNMPQueryService", "-", "批量 SNMP 查询参数校验失败：目标地址列表为空")
 		return nil, fmt.Errorf("目标地址列表不能为空")
 	}
 
 	cred, err := s.resolveCredential(req.CredentialID, req.TempCredential)
 	if err != nil {
+		logger.Warn("SNMPQueryService", "-", "批量 SNMP 查询解析凭据失败: %v", err)
 		return nil, err
 	}
 
@@ -224,7 +234,8 @@ func (s *SNMPQueryService) BatchQueryDeviceInfo(req SNMPBatchQueryRequest) (*SNM
 		}
 	}
 
-	logger.Info("SNMP-Query", "-", "批量设备信息采集完成: 总数=%d, 可达=%d", resp.Total, resp.Reachable)
+	failed := resp.Total - resp.Reachable
+	logger.Info("SNMPQueryService", "-", "批量设备信息采集完成: 总数=%d, 可达=%d, 失败=%d, 耗时=%dms", resp.Total, resp.Reachable, failed, resp.Latency)
 	return resp, nil
 }
 
@@ -246,6 +257,7 @@ func (s *SNMPQueryService) GetDeviceInfoOIDs() []SNMPResultVM {
 func (s *SNMPQueryService) GetCredentials() ([]SNMPCredentialVM, error) {
 	creds, err := s.repo.ListCredentials(context.Background())
 	if err != nil {
+		logger.Error("SNMPQueryService", "-", "查询 SNMP 凭据列表失败: %v", err)
 		return nil, err
 	}
 
@@ -260,9 +272,11 @@ func (s *SNMPQueryService) GetCredentials() ([]SNMPCredentialVM, error) {
 func (s *SNMPQueryService) GetCredential(id uint) (*SNMPCredentialVM, error) {
 	cred, err := s.repo.GetCredential(context.Background(), id)
 	if err != nil {
+		logger.Error("SNMPQueryService", "-", "查询 SNMP 凭据失败: id=%d, err=%v", id, err)
 		return nil, err
 	}
 	if cred == nil {
+		logger.Warn("SNMPQueryService", "-", "SNMP 凭据不存在: id=%d", id)
 		return nil, fmt.Errorf("凭据不存在: ID=%d", id)
 	}
 	vm := toCredentialVM(cred, false)
@@ -273,17 +287,21 @@ func (s *SNMPQueryService) GetCredential(id uint) (*SNMPCredentialVM, error) {
 func (s *SNMPQueryService) CreateCredential(vm SNMPCredentialVM) (*SNMPCredentialVM, error) {
 	name := strings.TrimSpace(vm.Name)
 	if name == "" {
+		logger.Warn("SNMPQueryService", "-", "创建 SNMP 凭据校验失败：名称为空")
 		return nil, fmt.Errorf("凭据名称不能为空")
 	}
 	if strings.TrimSpace(vm.Version) == "" {
+		logger.Warn("SNMPQueryService", "-", "创建 SNMP 凭据校验失败：版本为空 (name=%s)", name)
 		return nil, fmt.Errorf("SNMP 版本不能为空")
 	}
 
 	existing, err := s.repo.GetCredentialByName(context.Background(), name)
 	if err != nil {
+		logger.Error("SNMPQueryService", "-", "检查 SNMP 凭据名称唯一性失败: name=%s, err=%v", name, err)
 		return nil, err
 	}
 	if existing != nil {
+		logger.Warn("SNMPQueryService", "-", "创建 SNMP 凭据失败：名称已存在 (name=%s)", name)
 		return nil, fmt.Errorf("凭据名称已存在: %s", name)
 	}
 
@@ -305,8 +323,11 @@ func (s *SNMPQueryService) CreateCredential(vm SNMPCredentialVM) (*SNMPCredentia
 	}
 
 	if err := s.repo.CreateCredential(context.Background(), cred); err != nil {
+		logger.Error("SNMPQueryService", "-", "创建 SNMP 凭据写入数据库失败: name=%s, version=%s, err=%v", name, cred.Version, err)
 		return nil, err
 	}
+	logger.Info("SNMPQueryService", "-", "创建 SNMP 凭据成功: id=%d, name=%s, version=%s, communitySet=%v, authPwdSet=%v, privPwdSet=%v",
+		cred.ID, cred.Name, cred.Version, vm.Community != "", vm.AuthPassword != "", vm.PrivPassword != "")
 
 	created := toCredentialVM(cred, false)
 	return &created, nil
@@ -316,14 +337,17 @@ func (s *SNMPQueryService) CreateCredential(vm SNMPCredentialVM) (*SNMPCredentia
 // 敏感字段留空表示保持原值不变
 func (s *SNMPQueryService) UpdateCredential(vm SNMPCredentialVM) error {
 	if vm.ID == 0 {
+		logger.Warn("SNMPQueryService", "-", "更新 SNMP 凭据校验失败：ID 为空")
 		return fmt.Errorf("凭据 ID 不能为空")
 	}
 
 	cred, err := s.repo.GetCredential(context.Background(), vm.ID)
 	if err != nil {
+		logger.Error("SNMPQueryService", "-", "更新 SNMP 凭据前查询失败: id=%d, err=%v", vm.ID, err)
 		return err
 	}
 	if cred == nil {
+		logger.Warn("SNMPQueryService", "-", "更新 SNMP 凭据失败：凭据不存在 (id=%d)", vm.ID)
 		return fmt.Errorf("凭据不存在: ID=%d", vm.ID)
 	}
 
@@ -354,12 +378,23 @@ func (s *SNMPQueryService) UpdateCredential(vm SNMPCredentialVM) error {
 		return err
 	}
 
-	return s.repo.UpdateCredential(context.Background(), cred)
+	if err := s.repo.UpdateCredential(context.Background(), cred); err != nil {
+		logger.Error("SNMPQueryService", "-", "更新 SNMP 凭据写入数据库失败: id=%d, err=%v", vm.ID, err)
+		return err
+	}
+	logger.Info("SNMPQueryService", "-", "更新 SNMP 凭据成功: id=%d, name=%s, version=%s, communityUpdated=%v, authPwdUpdated=%v, privPwdUpdated=%v",
+		cred.ID, cred.Name, cred.Version, vm.Community != "", vm.AuthPassword != "", vm.PrivPassword != "")
+	return nil
 }
 
 // DeleteCredential 删除查询凭据
 func (s *SNMPQueryService) DeleteCredential(id uint) error {
-	return s.repo.DeleteCredential(context.Background(), id)
+	if err := s.repo.DeleteCredential(context.Background(), id); err != nil {
+		logger.Error("SNMPQueryService", "-", "删除 SNMP 凭据失败: id=%d, err=%v", id, err)
+		return err
+	}
+	logger.Info("SNMPQueryService", "-", "删除 SNMP 凭据成功: id=%d", id)
+	return nil
 }
 
 // ============================================================================
@@ -407,16 +442,19 @@ func (s *SNMPQueryService) encryptCredential(cred *models.SNMPCredential) error 
 	var err error
 	if cred.Community != "" && !snmp.IsEncrypted(cred.Community) {
 		if cred.Community, err = s.crypto.EncryptCredential(cred.Community); err != nil {
+			logger.Error("SNMPQueryService", "-", "加密 SNMP community 失败: name=%s, err=%v", cred.Name, err)
 			return fmt.Errorf("加密 community 失败: %w", err)
 		}
 	}
 	if cred.AuthPassword != "" && !snmp.IsEncrypted(cred.AuthPassword) {
 		if cred.AuthPassword, err = s.crypto.EncryptCredential(cred.AuthPassword); err != nil {
+			logger.Error("SNMPQueryService", "-", "加密 SNMP 认证密码失败: name=%s, err=%v", cred.Name, err)
 			return fmt.Errorf("加密认证密码失败: %w", err)
 		}
 	}
 	if cred.PrivPassword != "" && !snmp.IsEncrypted(cred.PrivPassword) {
 		if cred.PrivPassword, err = s.crypto.EncryptCredential(cred.PrivPassword); err != nil {
+			logger.Error("SNMPQueryService", "-", "加密 SNMP 加密密码失败: name=%s, err=%v", cred.Name, err)
 			return fmt.Errorf("加密加密密码失败: %w", err)
 		}
 	}

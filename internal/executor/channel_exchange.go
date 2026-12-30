@@ -74,6 +74,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 
 	cmdToSend, inlineTimeout := parseInlineCommand(rawCmd)
 	if strings.ContainsAny(cmdToSend, "\r\n") {
+		logger.Warn("CLIChannel", ch.logTarget(), "拒绝含非法换行符的命令输入: idx=%d cmd=%q", opts.Index, sanitizeCmdForLog(ch.vendor, cmdToSend))
 		return nil, fmt.Errorf("%w: 命令包含非法换行符: %q", ErrInvalidCommandInput, cmdToSend)
 	}
 
@@ -121,13 +122,19 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 
 	// Fresh Replayer per command guarantees zero residual prompt text in lineBuf.
 	replayer := terminal.NewReplayer(ch.ptyWidth)
+	cmdStart := time.Now()
+	safeCmd := sanitizeCmdForLog(ch.vendor, cmdToSend)
+	truncationWarned := false
 
-	logger.Info("CLIChannel", ch.logTarget(), ">>> [发送命令]: %s", cmdToSend)
+	logger.Debug("CLIChannel", ch.logTarget(), "发送命令: idx=%d view=%s timeout=%v idle=%v cmd=%q",
+		opts.Index, initialView, totalTimeout, idleTimeout, safeCmd)
 	if err := ch.transport.WriteCommand(cmdToSend); err != nil {
 		ch.markTaintedLocked("write_failed")
 		cmdCtx.MarkFailed(fmt.Sprintf("发送命令失败: %v", err))
 		res := cmdCtx.ToResult()
 		res.Outcome = OutcomeUncertain
+		logger.Error("CLIChannel", ch.logTarget(), "命令执行异常中止: idx=%d reason=write_failed cmd=%q elapsed=%v bytes=0 pages=0 view=%s activeLine=%q err=%v",
+			opts.Index, safeCmd, time.Since(cmdStart), initialView, "", err)
 		return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, err)
 	}
 
@@ -211,6 +218,12 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 		return true
 	}
 
+	logAbort := func(reason string, err error) {
+		logger.Error("CLIChannel", ch.logTarget(), "命令执行异常中止: idx=%d reason=%s cmd=%q elapsed=%v bytes=%d pages=%d view=%s activeLine=%q err=%v",
+			opts.Index, reason, safeCmd, time.Since(cmdStart), rawBytesSeen, cmdCtx.PaginationCount,
+			ch.CurrentView(), truncateStringDebug(sanitizeCmdForLog(ch.vendor, replayer.ActiveLine()), 200), err)
+	}
+
 	for !completed {
 		select {
 		case <-ctx.Done():
@@ -218,6 +231,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed("上下文取消")
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
+			logAbort("context_canceled", ctx.Err())
 			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ctx.Err()
 
 		case <-wallTimer.C:
@@ -226,7 +240,9 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed(msg)
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
-			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+			err := fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+			logAbort("command_wall_timeout", err)
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 
 		case <-totalTimer.C:
 			ch.markTaintedLocked("command_total_timeout")
@@ -234,7 +250,9 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed(msg)
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
-			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+			err := fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+			logAbort("command_total_timeout", err)
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 
 		case <-idleTimer.C:
 			ch.markTaintedLocked("command_idle_timeout")
@@ -242,7 +260,9 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed(msg)
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
-			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandIdleTimeout, msg)
+			err := fmt.Errorf("%w: %s", ErrCommandIdleTimeout, msg)
+			logAbort("command_idle_timeout", err)
+			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 
 		case <-confirmTimerCh:
 			prompt := pendingConfirmPrompt
@@ -281,13 +301,16 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			case "auto_no":
 				answer = ConfirmAnswerNo
 			case "off":
+				logger.Debug("CLIChannel", ch.logTarget(), "交互确认策略为 off，跳过确认提示: idx=%d prompt=%q", opts.Index, dedupKey)
 				if !resumeTimers() {
 					ch.markTaintedLocked("command_total_timeout")
 					msg := fmt.Sprintf("命令 %q 超过总超时 %v", cmdToSend, totalTimeout)
 					cmdCtx.MarkFailed(msg)
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+					err := fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+					logAbort("command_total_timeout", err)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 				}
 				continue
 			case "ask_user":
@@ -318,6 +341,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 					<-watchDone
 					cancelConfirm()
 				} else {
+					logger.Warn("CLIChannel", ch.logTarget(), "未配置交互确认处理器 (ConfirmHandler==nil)，自动中止: idx=%d prompt=%q", opts.Index, prompt)
 					answer = ConfirmAnswerAbort
 				}
 			}
@@ -328,20 +352,25 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 				cmdCtx.MarkFailed(msg)
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
-				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+				err := fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+				logAbort("command_wall_timeout", err)
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 			}
 			if transportClosedDuringConfirm || ch.transport.IsClosed() {
 				ch.markTaintedLocked("transport_closed_during_confirm")
 				cmdCtx.MarkFailed("交互确认期间连接已关闭")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
+				logAbort("transport_closed_during_confirm", ErrTransportClosed)
 				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 			}
 			if ch.IsTainted() {
 				cmdCtx.MarkFailed("交互确认期间通道已标记为不可用")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
-				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrSessionTainted, ch.TaintReason())
+				err := fmt.Errorf("%w: %s", ErrSessionTainted, ch.TaintReason())
+				logAbort("session_tainted_during_confirm", err)
+				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 			}
 
 			if ctx.Err() != nil {
@@ -349,18 +378,25 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 				cmdCtx.MarkFailed("交互确认期间上下文取消")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
+				logAbort("confirm_context_canceled", ctx.Err())
 				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ctx.Err()
 			}
 
 			switch answer {
 			case ConfirmAnswerYes:
-				logger.Info("CLIChannel", ch.logTarget(), ">>> [应答确认提示]: Y (%q)", prompt)
+				if confirmPolicy == "auto_yes" {
+					logger.Debug("CLIChannel", ch.logTarget(), "应答确认提示: Y policy=%s idx=%d prompt=%q", confirmPolicy, opts.Index, prompt)
+				} else {
+					logger.Info("CLIChannel", ch.logTarget(), "应答确认提示: Y policy=%s idx=%d prompt=%q", confirmPolicy, opts.Index, prompt)
+				}
 				if err := ch.transport.WriteRaw([]byte("Y\n")); err != nil {
 					ch.markTaintedLocked("confirm_write_failed")
 					cmdCtx.MarkFailed(fmt.Sprintf("发送确认应答失败: %v", err))
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, err)
+					werr := fmt.Errorf("%w: %v", ErrTransportIO, err)
+					logAbort("confirm_write_failed", werr)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, werr
 				}
 				replayer.ClearActiveLine()
 				if !resumeTimers() {
@@ -369,17 +405,25 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 					cmdCtx.MarkFailed(msg)
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+					err := fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+					logAbort("command_total_timeout", err)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 				}
 
 			case ConfirmAnswerNo:
-				logger.Info("CLIChannel", ch.logTarget(), ">>> [应答确认提示]: N (%q)", prompt)
+				if confirmPolicy == "auto_no" {
+					logger.Debug("CLIChannel", ch.logTarget(), "应答确认提示: N policy=%s idx=%d prompt=%q", confirmPolicy, opts.Index, prompt)
+				} else {
+					logger.Info("CLIChannel", ch.logTarget(), "应答确认提示: N policy=%s idx=%d prompt=%q", confirmPolicy, opts.Index, prompt)
+				}
 				if err := ch.transport.WriteRaw([]byte("N\n")); err != nil {
 					ch.markTaintedLocked("confirm_write_failed")
 					cmdCtx.MarkFailed(fmt.Sprintf("发送确认应答失败: %v", err))
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, err)
+					werr := fmt.Errorf("%w: %v", ErrTransportIO, err)
+					logAbort("confirm_write_failed", werr)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, werr
 				}
 				replayer.ClearActiveLine()
 				if !resumeTimers() {
@@ -388,12 +432,16 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 					cmdCtx.MarkFailed(msg)
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+					err := fmt.Errorf("%w: %s", ErrCommandTotalTimeout, msg)
+					logAbort("command_total_timeout", err)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 				}
 
 			case ConfirmAnswerAbort:
-				logger.Warn("CLIChannel", ch.logTarget(), "交互确认被拒绝/中止，发送 N 并尝试回收提示符: %q", prompt)
-				_ = ch.transport.WriteRaw([]byte("N\n"))
+				logger.Warn("CLIChannel", ch.logTarget(), "交互确认被拒绝/中止，发送 N 并尝试回收提示符: idx=%d policy=%s prompt=%q", opts.Index, confirmPolicy, prompt)
+				if err := ch.transport.WriteRaw([]byte("N\n")); err != nil {
+					logger.Warn("CLIChannel", ch.logTarget(), "中止确认时发送 N 失败: idx=%d err=%v", opts.Index, err)
+				}
 				replayer.ClearActiveLine()
 				if !ch.tryRecoverPromptLocked(ctx, allowHostChange, 2*time.Second) {
 					ch.markTaintedLocked("confirm_aborted_unrecovered")
@@ -413,6 +461,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 			cmdCtx.MarkFailed("读取流意外关闭")
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
+			logAbort("transport_closed", ErrTransportClosed)
 			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 
 		case chunk, ok := <-ch.transport.ReadCh():
@@ -424,6 +473,7 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 				cmdCtx.MarkFailed("读取流意外关闭")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
+				logAbort("stream_closed", ErrTransportClosed)
 				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 			}
 
@@ -431,6 +481,11 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 				resetIdle()
 				rawBytesSeen += len(chunk.Data)
 				cmdCtx.AppendRawData(chunk.Data)
+				if cmdCtx.Truncated && !truncationWarned {
+					truncationWarned = true
+					logger.Warn("CLIChannel", ch.logTarget(), "命令输出超过内存上限已截断: idx=%d cmd=%q limitBytes=%d rawBytes=%d",
+						opts.Index, safeCmd, rawLimit, rawBytesSeen)
+				}
 
 				events := replayer.Process(string(chunk.Data))
 				var newLines []string
@@ -497,6 +552,8 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 								if displayPrompt == "" {
 									displayPrompt = confirmPrompt
 								}
+								logger.Debug("CLIChannel", ch.logTarget(), "挂起确认防抖定时器: idx=%d policy=%s quiescenceMs=%d prompt=%q",
+									opts.Index, confirmPolicy, confirmQuiescence, displayPrompt)
 								armConfirmTimer(displayPrompt, dedupKey)
 							}
 						}
@@ -512,12 +569,16 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 						cmdCtx.MarkFailed("设备连接被远端断开")
 						res := cmdCtx.ToResult()
 						res.Outcome = OutcomeUncertain
-						return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportClosed, chunk.Err)
+						err := fmt.Errorf("%w: %v", ErrTransportClosed, chunk.Err)
+						logAbort("read_eof", err)
+						return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 					}
 					cmdCtx.MarkFailed(fmt.Sprintf("读取错误: %v", chunk.Err))
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
-					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
+					err := fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
+					logAbort("read_error", err)
+					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, err
 				}
 			}
 		}
@@ -543,6 +604,8 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 		cmdCtx.MarkPromptMatched()
 		res := cmdCtx.ToResult()
 		res.Outcome = OutcomeDeviceError
+		logger.Error("CLIChannel", ch.logTarget(), "设备返回错误: idx=%d cmd=%q rule=%s line=%q view=%s elapsed=%v",
+			opts.Index, safeCmd, critErr.Rule.Name, sanitizeCmdForLog(ch.vendor, critErr.Line), newView, time.Since(cmdStart))
 		return &CommandExchange{
 			Result:        res,
 			CriticalError: critErr,
@@ -555,6 +618,9 @@ func (ch *CLIChannel) SendCommand(ctx context.Context, rawCmd string, opts SendO
 	cmdCtx.MarkCompleted()
 	res := cmdCtx.ToResult()
 	res.Outcome = OutcomeApplied
+	logger.Debug("CLIChannel", ch.logTarget(), "命令执行完成: idx=%d cmd=%q elapsed=%v bytes=%d lines=%d pages=%d view=%s->%s prompt=%q echoAligned=%v truncated=%v",
+		opts.Index, safeCmd, time.Since(cmdStart), rawBytesSeen, len(res.NormalizedLines), cmdCtx.PaginationCount,
+		initialView, newView, matchedPrompt, res.EchoAligned, res.Truncated)
 	return &CommandExchange{
 		Result:   res,
 		Warnings: warnings,
@@ -599,17 +665,23 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 	replayer := terminal.NewReplayer(ch.ptyWidth)
 	timer := time.NewTimer(timeout)
 	defer stopAndDrainTimer(timer)
+	interactiveStart := time.Now()
+	logger.Debug("CLIChannel", ch.logTarget(), "开始交互式命令序列: steps=%d timeout=%v view=%s", len(steps), timeout, initialView)
 
 	var matchedPrompt string
 	for i, step := range steps {
 		if strings.ContainsAny(step.Command, "\r\n") {
+			logger.Warn("CLIChannel", ch.logTarget(), "拒绝含非法换行符的交互步骤: step=%d/%d", i+1, len(steps))
 			return nil, fmt.Errorf("%w: 交互步骤包含非法换行符", ErrInvalidCommandInput)
 		}
+		// 安全红线：绝不记录 step 1+ 的原始载荷（可能是裸密码/密钥），仅记录步骤编号与是否带 expect
+		logger.Debug("CLIChannel", ch.logTarget(), "发送交互步骤: step=%d/%d hasExpect=%v", i+1, len(steps), step.ExpectRegex != nil)
 		if err := ch.transport.WriteCommand(step.Command); err != nil {
 			ch.markTaintedLocked("interactive_write_failed")
 			cmdCtx.MarkFailed(fmt.Sprintf("发送交互步骤 %d 失败: %v", i, err))
 			res := cmdCtx.ToResult()
 			res.Outcome = OutcomeUncertain
+			logger.Error("CLIChannel", ch.logTarget(), "交互步骤写入失败: step=%d/%d elapsed=%v err=%v", i+1, len(steps), time.Since(interactiveStart), err)
 			return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, err)
 		}
 
@@ -621,18 +693,21 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 				cmdCtx.MarkFailed("上下文取消")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
+				logger.Error("CLIChannel", ch.logTarget(), "交互式命令取消: step=%d/%d elapsed=%v err=%v", i+1, len(steps), time.Since(interactiveStart), ctx.Err())
 				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ctx.Err()
 			case <-timer.C:
 				ch.markTaintedLocked("interactive_timeout")
 				cmdCtx.MarkFailed("交互命令超时")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
+				logger.Error("CLIChannel", ch.logTarget(), "交互式命令超时: step=%d/%d timeout=%v elapsed=%v", i+1, len(steps), timeout, time.Since(interactiveStart))
 				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: 交互步骤 %d 超时", ErrCommandTotalTimeout, i)
 			case <-ch.transport.Done():
 				ch.markTaintedLocked("interactive_closed")
 				cmdCtx.MarkFailed("读取流意外关闭")
 				res := cmdCtx.ToResult()
 				res.Outcome = OutcomeUncertain
+				logger.Error("CLIChannel", ch.logTarget(), "交互式命令连接关闭: step=%d/%d elapsed=%v err=%v", i+1, len(steps), time.Since(interactiveStart), ErrTransportClosed)
 				return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 			case chunk, ok := <-ch.transport.ReadCh():
 				if !ok {
@@ -640,6 +715,7 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 					cmdCtx.MarkFailed("读取流意外关闭")
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
+					logger.Error("CLIChannel", ch.logTarget(), "交互式命令读取流关闭: step=%d/%d elapsed=%v err=%v", i+1, len(steps), time.Since(interactiveStart), ErrTransportClosed)
 					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, ErrTransportClosed
 				}
 				if len(chunk.Data) > 0 {
@@ -679,6 +755,7 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 					cmdCtx.MarkFailed(chunk.Err.Error())
 					res := cmdCtx.ToResult()
 					res.Outcome = OutcomeUncertain
+					logger.Error("CLIChannel", ch.logTarget(), "交互式命令读取异常: step=%d/%d elapsed=%v err=%v", i+1, len(steps), time.Since(interactiveStart), chunk.Err)
 					return &CommandExchange{Result: res, NewView: ch.CurrentView()}, fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
 				}
 			}
@@ -689,6 +766,8 @@ func (ch *CLIChannel) SendInteractive(ctx context.Context, steps []InteractiveSt
 	cmdCtx.MarkCompleted()
 	res := cmdCtx.ToResult()
 	res.Outcome = OutcomeApplied
+	logger.Debug("CLIChannel", ch.logTarget(), "交互式命令序列完成: steps=%d elapsed=%v view=%s->%s prompt=%q",
+		len(steps), time.Since(interactiveStart), initialView, newView, matchedPrompt)
 	return &CommandExchange{Result: res, Prompt: matchedPrompt, NewView: newView}, nil
 }
 
@@ -703,12 +782,14 @@ func (ch *CLIChannel) handlePagerLocked(cmdCtx *CommandContext) error {
 		ch.markTaintedLocked("pagination_limit_exceeded")
 		msg := fmt.Sprintf("分页次数超限: current=%d limit=%d", cmdCtx.PaginationCount, maxPager)
 		cmdCtx.MarkFailed(msg)
+		logger.Error("CLIChannel", ch.logTarget(), "%s", msg)
 		return fmt.Errorf("%w: %s", ErrPaginationLimitExceeded, msg)
 	}
 	logger.Debug("CLIChannel", ch.logTarget(), "[自动翻页] 发送续页字节 (count=%d)", cmdCtx.PaginationCount)
 	if err := ch.transport.WriteRaw(pagerBytes); err != nil {
 		ch.markTaintedLocked("pager_write_failed")
 		cmdCtx.MarkFailed(fmt.Sprintf("发送翻页字节失败: %v", err))
+		logger.Error("CLIChannel", ch.logTarget(), "发送翻页字节失败: count=%d err=%v", cmdCtx.PaginationCount, err)
 		return fmt.Errorf("%w: %v", ErrTransportIO, err)
 	}
 	return nil
@@ -719,19 +800,24 @@ func (ch *CLIChannel) tryRecoverPromptLocked(ctx context.Context, allowHostChang
 		wait = 2 * time.Second
 	}
 
+	start := time.Now()
 	timer := time.NewTimer(wait)
 	defer stopAndDrainTimer(timer)
 	replayer := terminal.NewReplayer(ch.ptyWidth)
 	for {
 		select {
 		case <-ctx.Done():
+			logger.Warn("CLIChannel", ch.logTarget(), "回收提示符失败: reason=context_canceled elapsed=%v", time.Since(start))
 			return false
 		case <-timer.C:
+			logger.Warn("CLIChannel", ch.logTarget(), "回收提示符失败: reason=timeout elapsed=%v", time.Since(start))
 			return false
 		case <-ch.transport.Done():
+			logger.Warn("CLIChannel", ch.logTarget(), "回收提示符失败: reason=transport_closed elapsed=%v", time.Since(start))
 			return false
 		case chunk, ok := <-ch.transport.ReadCh():
 			if !ok {
+				logger.Warn("CLIChannel", ch.logTarget(), "回收提示符失败: reason=stream_closed elapsed=%v", time.Since(start))
 				return false
 			}
 			if len(chunk.Data) > 0 {
@@ -740,15 +826,18 @@ func (ch *CLIChannel) tryRecoverPromptLocked(ctx context.Context, allowHostChang
 				for _, line := range newLines {
 					if okP, p := ch.matchPrompt(line, allowHostChange); okP {
 						ch.updatePromptState(p, false)
+						logger.Debug("CLIChannel", ch.logTarget(), "回收提示符成功: prompt=%q elapsed=%v", p, time.Since(start))
 						return true
 					}
 				}
 				if okP, p := ch.matchPrompt(replayer.ActiveLine(), allowHostChange); okP {
 					ch.updatePromptState(p, false)
+					logger.Debug("CLIChannel", ch.logTarget(), "回收提示符成功: prompt=%q elapsed=%v", p, time.Since(start))
 					return true
 				}
 			}
 			if chunk.Err != nil {
+				logger.Warn("CLIChannel", ch.logTarget(), "回收提示符失败: reason=read_error err=%v elapsed=%v", chunk.Err, time.Since(start))
 				return false
 			}
 		}

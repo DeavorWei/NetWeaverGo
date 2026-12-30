@@ -3,6 +3,7 @@
  * @description 自动管理 API 请求的取消，组件卸载时自动取消未完成的请求
  */
 import { ref, onUnmounted, computed, type Ref, readonly } from 'vue'
+import { getLogger } from '@/utils/logger'
 
 /** 可取消的 Promise 类型（Wails3 绑定返回类型） */
 interface CancellablePromise<T> extends Promise<T> {
@@ -77,6 +78,7 @@ export function useCancellable<T, Args extends unknown[]>(
       
       state.value.loading = false
       state.value.error = err instanceof Error ? err.message : String(err)
+      getLogger().error(`可取消请求失败: ${state.value.error}`, 'useCancellable', err)
       
       return null
     } finally {

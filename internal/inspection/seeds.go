@@ -320,11 +320,12 @@ func EnsureInspectionItemTextSeeds(db *gorm.DB) error {
 		Columns:   []clause.Column{{Name: "key"}, {Name: "locale"}},
 		DoUpdates: clause.AssignmentColumns([]string{"name", "description", "advice", "updated_at"}),
 	}).Create(&texts).Error; txErr != nil {
-		logger.Warn("Inspection", "-", "初始化巡检多语言文案种子失败: %v", txErr)
+		logger.Error("Inspection", "-", "初始化巡检多语言文案种子失败: %v", txErr)
 		return txErr
 	}
 
 	itemTextSeededDB[db] = true
+	logger.Info("Inspection", "-", "成功初始化巡检多语言文案种子: count=%d", len(texts))
 	return nil
 }
 
@@ -447,7 +448,7 @@ func EnsureInspectionSeeds(db *gorm.DB) error {
 		Columns:   []clause.Column{{Name: "id"}},
 		DoNothing: true,
 	}).Create(&templates).Error; txErr != nil {
-		logger.Warn("Inspection", "-", "初始化巡检模板种子失败: %v", txErr)
+		logger.Error("Inspection", "-", "初始化巡检模板种子失败: %v", txErr)
 		return txErr
 	}
 
@@ -457,7 +458,7 @@ func EnsureInspectionSeeds(db *gorm.DB) error {
 		Code       string
 	}
 	if txErr := db.Model(&models.InspectionItem{}).Select("template_id, code").Find(&existingItems).Error; txErr != nil {
-		logger.Warn("Inspection", "-", "查询既有巡检检查项失败: %v", txErr)
+		logger.Error("Inspection", "-", "查询既有巡检检查项失败: %v", txErr)
 		return txErr
 	}
 	existingSet := make(map[string]bool, len(existingItems))
@@ -476,7 +477,7 @@ func EnsureInspectionSeeds(db *gorm.DB) error {
 	}
 	if len(itemsToInsert) > 0 {
 		if txErr := db.Create(&itemsToInsert).Error; txErr != nil {
-			logger.Warn("Inspection", "-", "初始化巡检检查项种子失败: %v", txErr)
+			logger.Error("Inspection", "-", "初始化巡检检查项种子失败: %v", txErr)
 			return txErr
 		}
 	}

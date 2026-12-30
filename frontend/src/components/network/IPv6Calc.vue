@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { createModuleLogger } from '@/utils/logger'
+import { isLoggedError } from '@/shared/api/invoke'
+
+const log = createModuleLogger('IPv6Calc')
 import { Copy, Cpu, LayoutGrid, ListChecks } from '@lucide/vue'
 import { Alert, Badge, Button, Input } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
@@ -74,7 +78,8 @@ const calculateFromBackend = async () => {
       subnets: result.subnets || [],
       total: result.totalSubnets || 0,
     }
-  } catch {
+  } catch (err) {
+    if (!isLoggedError(err)) log.error('IPv6 子网计算失败', err)
     if (ticket !== calcTicket) return
     evaluation.value = { error: '后端计算失败，请重试', records: [] }
     inclusionCheck.value = null
@@ -95,10 +100,14 @@ watch(
   { immediate: true },
 )
 
-const copyText = (val: string) => {
-  if (val && val !== 'N/A') {
-    void navigator.clipboard.writeText(val)
+const copyText = async (val: string) => {
+  if (!val || val === 'N/A') return
+  try {
+    await navigator.clipboard.writeText(val)
     toast.success('已复制到剪贴板')
+  } catch (err) {
+    log.warn('复制到剪贴板失败', err)
+    toast.error('复制失败，请手动复制')
   }
 }
 </script>

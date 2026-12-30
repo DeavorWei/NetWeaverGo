@@ -10,6 +10,7 @@ import {
   SNMPQueryRequest,
 } from "@/bindings/github.com/NetWeaverGo/core/internal/ui/models";
 import * as SNMPQueryService from "@/bindings/github.com/NetWeaverGo/core/internal/ui/snmpqueryservice";
+import { invoke } from "@/shared/api/invoke";
 import type {
   SNMPBatchQueryResponse,
   SNMPCredentialInputVM,
@@ -36,7 +37,10 @@ export const SNMPQueryAPI = {
       credentialId: params.credentialId ?? null,
       tempCredential: params.tempCredential ?? null,
     });
-    const resp = await SNMPQueryService.Query(req);
+    const resp = await invoke(() => SNMPQueryService.Query(req), {
+      operation: "SNMPQueryService.Query",
+      notify: false,
+    });
     if (!resp) {
       throw new Error("查询未返回结果");
     }
@@ -56,7 +60,10 @@ export const SNMPQueryAPI = {
       credentialId: params.credentialId ?? null,
       tempCredential: params.tempCredential ?? null,
     });
-    const resp = await SNMPQueryService.BatchQueryDeviceInfo(req);
+    const resp = await invoke(() => SNMPQueryService.BatchQueryDeviceInfo(req), {
+      operation: "SNMPQueryService.BatchQueryDeviceInfo",
+      notify: false,
+    });
     if (!resp) {
       throw new Error("批量查询未返回结果");
     }
@@ -67,34 +74,49 @@ export const SNMPQueryAPI = {
    * 获取设备基本信息 OID 列表
    */
   async getDeviceInfoOIDs(): Promise<SNMPResultVM[]> {
-    return await SNMPQueryService.GetDeviceInfoOIDs();
+    return await invoke(() => SNMPQueryService.GetDeviceInfoOIDs(), {
+      operation: "SNMPQueryService.GetDeviceInfoOIDs",
+      notify: false,
+    });
   },
 
   /**
    * 获取所有查询凭据
    */
   async getCredentials(): Promise<SNMPCredentialVM[]> {
-    return await SNMPQueryService.GetCredentials();
+    return await invoke(() => SNMPQueryService.GetCredentials(), {
+      operation: "SNMPQueryService.GetCredentials",
+      notify: false,
+    });
   },
 
   /**
    * 创建查询凭据
    */
   async createCredential(vm: SNMPCredentialVM): Promise<SNMPCredentialVM | null> {
-    return await SNMPQueryService.CreateCredential(vm);
+    return await invoke(() => SNMPQueryService.CreateCredential(vm), {
+      operation: "SNMPQueryService.CreateCredential",
+      notify: false,
+    });
   },
 
   /**
    * 更新查询凭据（敏感字段留空表示保持原值不变）
    */
   async updateCredential(vm: SNMPCredentialVM): Promise<void> {
-    await SNMPQueryService.UpdateCredential(vm);
+    await invoke(() => SNMPQueryService.UpdateCredential(vm), {
+      operation: "SNMPQueryService.UpdateCredential",
+      notify: false,
+    });
   },
 
   /**
    * 删除查询凭据
    */
   async deleteCredential(id: number): Promise<void> {
-    await SNMPQueryService.DeleteCredential(id);
+    await invoke(() => SNMPQueryService.DeleteCredential(id), {
+      operation: "SNMPQueryService.DeleteCredential",
+      notify: false,
+    });
   },
 };

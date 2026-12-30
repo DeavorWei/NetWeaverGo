@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, onMounted, onUnmounted, computed, triggerRef } from 'vue'
-import { Events } from '@wailsio/runtime'
+import { onDesktopEvent } from '@/shared/api/events'
 import * as TracertService from '@/bindings/github.com/NetWeaverGo/core/internal/ui/tracertservice'
 import type { TracertConfig, TracertProgress, TracertHopUpdate, TracertHopResult } from '@/bindings/github.com/NetWeaverGo/core/internal/icmp/models'
 import type { TracertRequest } from '@/bindings/github.com/NetWeaverGo/core/internal/ui/models'
@@ -94,7 +94,7 @@ const loadColumnConfig = () => {
         const savedCol = migrated.find((c: ColumnConfig) => c.key === col.key)
         return savedCol ? { ...col, visible: savedCol.visible } : col
       })
-    } catch { /* ignored */ }
+    } catch (err) { logger.warn('解析 tracertColumns 列配置失败，回退默认配置', 'Tracert', err) }
   }
 }
 
@@ -388,15 +388,15 @@ const handleGeoResolvedEvent = (ev: { name: string; data: TracertGeoResolvedEven
 }
 
 // Polling fallback
-const startPolling = () => {
-  if (pollingTimer) return
+const POLLING_ERROR_CAP = 5; let pollingConsecutiveErrors = 0; const startPolling = () => {
+  if (pollingTimer) return; pollingConsecutiveErrors = 0
   pollingTimer = setInterval(async () => {
     if (!isRunning.value) {
       stopPolling()
       return
     }
     try {
-      const currentProgress = await TracertService.GetTracertProgress()
+      const currentProgress = await TracertService.GetTracertProgress(); if (pollingConsecutiveErrors > 0) { logger.info(`Tracert 进度轮询已恢复 (此前连续失败 ${pollingConsecutiveErrors} 次)`, 'Tracert'); pollingConsecutiveErrors = 0 }
       if (currentProgress) {
         const now = Date.now()
         if (now - lastProgressTime > 1000) {
@@ -404,7 +404,7 @@ const startPolling = () => {
         }
       }
     } catch (err) {
-      logger.error('Polling progress failed', 'Tracert', err)
+      pollingConsecutiveErrors++; if (pollingConsecutiveErrors === 1) { logger.warn('Tracert 进度轮询失败（后续连续失败将抑制日志）', 'Tracert', err) }; if (pollingConsecutiveErrors >= POLLING_ERROR_CAP) { logger.error(`Tracert 进度轮询连续失败 ${pollingConsecutiveErrors} 次，已停止轮询`, 'Tracert', err); stopPolling() }
     }
   }, POLLING_INTERVAL)
 }
@@ -431,7 +431,7 @@ const startTracert = async () => {
       config: config.value,
       continuous: continuous.value
     }
-    const result = await TracertService.StartTracert(request)
+    const result = await TracertService.StartTracert(request); logger.info(`启动 Tracert: target=${target.value.trim()}, continuous=${continuous.value}`, 'Tracert')
     progress.value = result
     lastProgressTime = Date.now()
     startPolling()
@@ -445,7 +445,7 @@ const startTracert = async () => {
 
 const stopTracert = async () => {
   try {
-    await TracertService.StopTracert()
+    await TracertService.StopTracert(); logger.info('停止 Tracert', 'Tracert')
     stopPolling()
     toast.info('正在停止...')
   } catch (err: any) {
@@ -461,7 +461,7 @@ const exportCSV = async () => {
       toast.warning('没有可导出的数据')
       return
     }
-    downloadFile(result.content, result.fileName || 'tracert_result.csv')
+    downloadFile(result.content, result.fileName || 'tracert_result.csv'); logger.info(`导出 Tracert CSV: file=${result.fileName || 'tracert_result.csv'}`, 'Tracert')
     toast.success('CSV 导出成功')
   } catch (err: any) {
     logger.error('Failed to export CSV', 'Tracert', err)
@@ -476,7 +476,7 @@ const exportTXT = async () => {
       toast.warning('没有可导出的数据')
       return
     }
-    downloadFile(result.content, result.fileName || 'tracert_result.txt')
+    downloadFile(result.content, result.fileName || 'tracert_result.txt'); logger.info(`导出 Tracert TXT: file=${result.fileName || 'tracert_result.txt'}`, 'Tracert')
     toast.success('TXT 导出成功')
   } catch (err: any) {
     logger.error('Failed to export TXT', 'Tracert', err)
@@ -562,10 +562,10 @@ onMounted(async () => {
     showSettingsModal.value = true
   }
 
-  unlistenProgress = Events.On('tracert:progress', handleProgressEvent)
-  unlistenHopUpdate = Events.On('tracert:hop-update', handleHopUpdateEvent)
-  unlistenHeartbeat = Events.On('tracert:heartbeat', handleHeartbeatEvent)
-  unlistenGeoResolved = Events.On('tracert:geo-resolved', handleGeoResolvedEvent)
+  unlistenProgress = onDesktopEvent('tracert:progress', (data) => handleProgressEvent({ name: 'tracert:progress', data: data as TracertProgress | null }))
+  unlistenHopUpdate = onDesktopEvent('tracert:hop-update', (data) => handleHopUpdateEvent({ name: 'tracert:hop-update', data: data as TracertHopUpdate }))
+  unlistenHeartbeat = onDesktopEvent('tracert:heartbeat', (data) => handleHeartbeatEvent({ name: 'tracert:heartbeat', data: data as { round: number; elapsedMs: number; isResolvingGeo: boolean; timestamp: number } | null }))
+  unlistenGeoResolved = onDesktopEvent('tracert:geo-resolved', (data) => handleGeoResolvedEvent({ name: 'tracert:geo-resolved', data: data as TracertGeoResolvedEvent }))
 })
 
 onUnmounted(() => {

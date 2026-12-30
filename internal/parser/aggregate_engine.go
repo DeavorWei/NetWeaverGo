@@ -3,6 +3,8 @@ package parser
 import (
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // AggregateEngine 多行聚合解析引擎
@@ -37,6 +39,7 @@ func (e *AggregateEngine) ParseWithTemplate(tpl *CompiledTemplate, rawText strin
 	var currentRecord map[string]string
 	var filldownValues map[string]string
 	var filldownSet map[string]bool
+	emitDropped := 0
 
 	// 初始化 filldown 存储
 	if len(tpl.Aggregation.Filldown) > 0 {
@@ -56,8 +59,12 @@ func (e *AggregateEngine) ParseWithTemplate(tpl *CompiledTemplate, rawText strin
 		// 检查是否匹配记录起始模式
 		if matched, captures := e.matchAndExtractFromRecordStart(tpl.CompiledRecordStart, line); matched {
 			// 输出上一条记录（如果满足 emitWhen 条件）
-			if currentRecord != nil && e.shouldEmit(currentRecord, tpl.Aggregation.EmitWhen) {
-				results = append(results, currentRecord)
+			if currentRecord != nil {
+				if e.shouldEmit(currentRecord, tpl.Aggregation.EmitWhen) {
+					results = append(results, currentRecord)
+				} else {
+					emitDropped++
+				}
 			}
 
 			// 开始新记录
@@ -93,8 +100,17 @@ func (e *AggregateEngine) ParseWithTemplate(tpl *CompiledTemplate, rawText strin
 	}
 
 	// 输出最后一条记录
-	if currentRecord != nil && e.shouldEmit(currentRecord, tpl.Aggregation.EmitWhen) {
-		results = append(results, currentRecord)
+	if currentRecord != nil {
+		if e.shouldEmit(currentRecord, tpl.Aggregation.EmitWhen) {
+			results = append(results, currentRecord)
+		} else {
+			emitDropped++
+		}
+	}
+
+	if emitDropped > 0 && logger.IsVerboseEnabled() {
+		logger.Verbose("AggregateEngine", "-", "聚合解析 emitWhen 过滤丢弃记录: commandKey=%s dropped=%d emitted=%d",
+			tpl.CommandKey, emitDropped, len(results))
 	}
 
 	// 应用字段映射
@@ -153,7 +169,7 @@ func (e *AggregateEngine) applyCaptureRules(rules []CompiledCaptureRule, line st
 				}
 
 				switch rule.Mode {
-				case "set":
+				case "set", "":
 					record[name] = value
 				case "append":
 					if existing, ok := record[name]; ok && existing != "" {
@@ -162,7 +178,7 @@ func (e *AggregateEngine) applyCaptureRules(rules []CompiledCaptureRule, line st
 						record[name] = value
 					}
 				default:
-					// 默认为 set 模式
+					logger.Warn("AggregateEngine", "-", "未知的捕获规则模式，按 set 处理: mode=%q field=%s", rule.Mode, name)
 					record[name] = value
 				}
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/NetWeaverGo/core/internal/config"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -29,32 +30,65 @@ func (s *CommandGroupService) ServiceStartup(ctx context.Context, options applic
 
 // ListCommandGroups 获取所有命令组列表
 func (s *CommandGroupService) ListCommandGroups() ([]models.CommandGroup, error) {
-	return config.ListCommandGroups()
+	groups, err := config.ListCommandGroups()
+	if err != nil {
+		logger.Error("CommandGroupService", "-", "查询命令组列表失败: %v", err)
+		return nil, err
+	}
+	return groups, nil
 }
 
 // GetCommandGroup 根据 ID 获取单个命令组
 func (s *CommandGroupService) GetCommandGroup(id uint) (*models.CommandGroup, error) {
-	return config.GetCommandGroup(id)
+	group, err := config.GetCommandGroup(id)
+	if err != nil {
+		logger.Error("CommandGroupService", "-", "查询命令组详情失败: id=%d, err=%v", id, err)
+		return nil, err
+	}
+	return group, nil
 }
 
 // CreateCommandGroup 创建新命令组
 func (s *CommandGroupService) CreateCommandGroup(group models.CommandGroup) (*models.CommandGroup, error) {
-	return config.CreateCommandGroup(group)
+	created, err := config.CreateCommandGroup(group)
+	if err != nil {
+		logger.Error("CommandGroupService", "-", "创建命令组失败: name=%s, err=%v", group.Name, err)
+		return nil, err
+	}
+	logger.Info("CommandGroupService", "-", "创建命令组成功: id=%d, name=%s", created.ID, created.Name)
+	return created, nil
 }
 
 // UpdateCommandGroup 更新命令组
 func (s *CommandGroupService) UpdateCommandGroup(id uint, group models.CommandGroup) (*models.CommandGroup, error) {
-	return config.UpdateCommandGroup(id, group)
+	updated, err := config.UpdateCommandGroup(id, group)
+	if err != nil {
+		logger.Error("CommandGroupService", "-", "更新命令组失败: id=%d, name=%s, err=%v", id, group.Name, err)
+		return nil, err
+	}
+	logger.Info("CommandGroupService", "-", "更新命令组成功: id=%d, name=%s", id, updated.Name)
+	return updated, nil
 }
 
 // DeleteCommandGroup 删除命令组
 func (s *CommandGroupService) DeleteCommandGroup(id uint) error {
-	return config.DeleteCommandGroup(id)
+	if err := config.DeleteCommandGroup(id); err != nil {
+		logger.Error("CommandGroupService", "-", "删除命令组失败: id=%d, err=%v", id, err)
+		return err
+	}
+	logger.Info("CommandGroupService", "-", "删除命令组成功: id=%d", id)
+	return nil
 }
 
 // DuplicateCommandGroup 复制命令组
 func (s *CommandGroupService) DuplicateCommandGroup(id uint) (*models.CommandGroup, error) {
-	return config.DuplicateCommandGroup(id)
+	dup, err := config.DuplicateCommandGroup(id)
+	if err != nil {
+		logger.Error("CommandGroupService", "-", "复制命令组失败: sourceID=%d, err=%v", id, err)
+		return nil, err
+	}
+	logger.Info("CommandGroupService", "-", "复制命令组成功: sourceID=%d, newID=%d", id, dup.ID)
+	return dup, nil
 }
 
 func validateCommandGroupFilePath(filePath string) (string, error) {
@@ -84,16 +118,29 @@ func validateCommandGroupFilePath(filePath string) (string, error) {
 func (s *CommandGroupService) ImportCommandGroup(filePath string) (*models.CommandGroup, error) {
 	safePath, err := validateCommandGroupFilePath(filePath)
 	if err != nil {
+		logger.Warn("CommandGroupService", "-", "导入命令组路径校验被拒绝: err=%v", err)
 		return nil, err
 	}
-	return config.ImportCommandGroup(safePath)
+	group, err := config.ImportCommandGroup(safePath)
+	if err != nil {
+		logger.Error("CommandGroupService", "-", "导入命令组失败: file=%s, err=%v", filepath.Base(safePath), err)
+		return nil, err
+	}
+	logger.Info("CommandGroupService", "-", "导入命令组成功: id=%d, name=%s, file=%s", group.ID, group.Name, filepath.Base(safePath))
+	return group, nil
 }
 
 // ExportCommandGroup 导出命令组到文件
 func (s *CommandGroupService) ExportCommandGroup(id uint, filePath string) error {
 	safePath, err := validateCommandGroupFilePath(filePath)
 	if err != nil {
+		logger.Warn("CommandGroupService", "-", "导出命令组路径校验被拒绝: id=%d, err=%v", id, err)
 		return err
 	}
-	return config.ExportCommandGroup(id, safePath)
+	if err := config.ExportCommandGroup(id, safePath); err != nil {
+		logger.Error("CommandGroupService", "-", "导出命令组失败: id=%d, file=%s, err=%v", id, filepath.Base(safePath), err)
+		return err
+	}
+	logger.Info("CommandGroupService", "-", "导出命令组成功: id=%d, file=%s", id, filepath.Base(safePath))
+	return nil
 }

@@ -328,12 +328,19 @@ export function decodePacket(rawHexInput: string, options?: DecodeOptions): Deco
     }
 
     if (!layer) {
+      const lastParserErr = context.metadata?.['lastParserError'];
+      const reason =
+        typeof lastParserErr === 'string' && lastParserErr.length > 0
+          ? `parser error for ${String(nextRef)}: ${lastParserErr}`
+          : lastParserErr instanceof Error
+            ? `parser error for ${String(nextRef)}: ${lastParserErr.message}`
+            : `unregistered protocol ${String(nextRef)}`;
       emitDataLayer(
         state,
         layers,
         currentBuffer,
         currentOffset,
-        `unregistered protocol ${String(nextRef)}`,
+        reason,
       );
       break;
     }

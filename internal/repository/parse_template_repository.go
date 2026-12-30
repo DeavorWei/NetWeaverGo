@@ -1,6 +1,9 @@
 package repository
 
 import (
+	"fmt"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/parser"
 	"gorm.io/gorm"
@@ -21,9 +24,14 @@ func NewParseTemplateRepository(db *gorm.DB) *ParseTemplateRepository {
 
 // ListEnabled 获取指定厂商所有已启用的自定义模板（打通断头路 #2）
 func (r *ParseTemplateRepository) ListEnabled(vendor string) ([]parser.StoredTemplate, error) {
+	if r.db == nil {
+		logger.Error("Repository", "-", "ListEnabled 失败: 数据库未初始化")
+		return nil, fmt.Errorf("数据库未初始化")
+	}
 	var records []models.UserParseTemplate
 	err := r.db.Where("vendor = ? AND enabled = ?", vendor, true).Find(&records).Error
 	if err != nil {
+		logger.Error("Repository", "-", "查询已启用解析模板失败: vendor=%s, err=%v", vendor, err)
 		return nil, err
 	}
 
@@ -42,5 +50,6 @@ func (r *ParseTemplateRepository) ListEnabled(vendor string) ([]parser.StoredTem
 			Enabled:      rec.Enabled,
 		})
 	}
+	logger.Debug("Repository", "-", "查询已启用解析模板完成: vendor=%s, count=%d", vendor, len(result))
 	return result, nil
 }

@@ -53,7 +53,9 @@ var (
 func GetDefaultPolicyMatcher() *PolicyMatcher {
 	defaultPolicyMatcherOnce.Do(func() {
 		pm := NewPolicyMatcher()
-		_ = pm.LoadEmbedded()
+		if err := pm.LoadEmbedded(); err != nil {
+			logger.Error("PolicyMatcher", "-", "加载内置匹配策略失败: %v", err)
+		}
 		defaultPolicyMatcher = pm
 	})
 	return defaultPolicyMatcher
@@ -74,16 +76,19 @@ func (pm *PolicyMatcher) LoadEmbedded() error {
 		return err
 	}
 
+	skipped := 0
 	for _, entry := range entries {
 		if strings.HasSuffix(entry.Name(), ".json") {
 			data, err := policiesFS.ReadFile("policies/" + entry.Name())
 			if err != nil {
 				logger.Warn("PolicyMatcher", "-", "读取策略文件失败(已跳过): file=%s err=%v", entry.Name(), err)
+				skipped++
 				continue
 			}
 			p := &MatchPolicy{}
 			if err := json.Unmarshal(data, p); err != nil {
 				logger.Warn("PolicyMatcher", "-", "解析策略文件失败(已跳过): file=%s err=%v", entry.Name(), err)
+				skipped++
 				continue
 			}
 			if entry.Name() == "default.json" {
@@ -93,6 +98,8 @@ func (pm *PolicyMatcher) LoadEmbedded() error {
 			}
 		}
 	}
+	logger.Info("PolicyMatcher", "-", "内置匹配策略加载完成: policies=%d hasFallback=%v skipped=%d",
+		len(pm.policies), pm.fallback != nil, skipped)
 	return nil
 }
 
@@ -154,6 +161,7 @@ func (pm *PolicyMatcher) Resolve(scene, vendor, deviceType string) *MatchPolicy 
 	}
 
 	// 最终保底默认对象
+	logger.Warn("PolicyMatcher", "-", "未命中任何策略且 default.json 缺失，使用硬编码保底策略: scene=%s vendor=%s deviceType=%s", s, v, d)
 	return &MatchPolicy{
 		Scene:      "*",
 		Vendor:     "*",
@@ -192,6 +200,10 @@ func (p *MatchPolicy) ToCompiledErrorRules() []ErrorRule {
 			Vendor:   r.Vendor,
 			Message:  r.Message,
 		})
+	}
+
+	if len(rules) == 0 {
+		logger.Warn("PolicyMatcher", "-", "策略错误规则全部编译失败(vendor=%s scene=%s total=%d)", p.Vendor, p.Scene, len(p.ErrorRules))
 	}
 
 	return rules

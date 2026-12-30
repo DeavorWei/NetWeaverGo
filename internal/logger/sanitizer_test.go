@@ -2,6 +2,8 @@ package logger
 
 import (
 	"regexp"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -435,6 +437,244 @@ func TestGlobalSanitizer(t *testing.T) {
 
 	// 恢复
 	SetGlobalSanitizerEnabled(true)
+}
+
+func TestSanitizer_NetworkCLICredentials(t *testing.T) {
+	s := NewSanitizer()
+	tests := []struct {
+		name      string
+		input     string
+		expected  string
+		forbidden string
+	}{
+		{
+			name:      "enable password plain",
+			input:     "enable password MyEnablePass",
+			expected:  "enable password ****",
+			forbidden: "MyEnablePass",
+		},
+		{
+			name:      "enable password numbered",
+			input:     "enable password 7 094F471A1A0A",
+			expected:  "enable password 7 ****",
+			forbidden: "094F471A1A0A",
+		},
+		{
+			name:      "enable secret numbered",
+			input:     "enable secret 5 $1$abcd$123456",
+			expected:  "enable secret **** ****",
+			forbidden: "$1$abcd$123456",
+		},
+		{
+			name:      "huawei irreversible-cipher",
+			input:     "local-user admin password irreversible-cipher $1c$abc123$xyz",
+			expected:  "local-user admin password irreversible-cipher ****",
+			forbidden: "$1c$abc123$xyz",
+		},
+		{
+			name:      "pre-shared-key cipher",
+			input:     "pre-shared-key cipher MyPSK123",
+			expected:  "pre-shared-key cipher ****",
+			forbidden: "MyPSK123",
+		},
+		{
+			name:      "pre-shared-key simple",
+			input:     "pre-shared-key simple MySimplePSK",
+			expected:  "pre-shared-key simple ****",
+			forbidden: "MySimplePSK",
+		},
+		{
+			name:      "shared-key-cipher",
+			input:     "shared-key-cipher MyCipherPSK",
+			expected:  "shared-key-cipher ****",
+			forbidden: "MyCipherPSK",
+		},
+		{
+			name:      "snmp-agent community read cipher",
+			input:     "snmp-agent community read cipher MyReadComm",
+			expected:  "snmp-agent community read cipher ****",
+			forbidden: "MyReadComm",
+		},
+		{
+			name:      "snmp-agent community write simple",
+			input:     "snmp-agent community write simple MyWriteComm",
+			expected:  "snmp-agent community write simple ****",
+			forbidden: "MyWriteComm",
+		},
+		{
+			name:      "snmp-server community RO",
+			input:     "snmp-server community PrivateComm RO",
+			expected:  "snmp-server community **** RO",
+			forbidden: "PrivateComm",
+		},
+		{
+			name:      "cisco username password 7",
+			input:     "username admin password 7 0123456789",
+			expected:  "username admin password 7 ****",
+			forbidden: "0123456789",
+		},
+		{
+			name:      "cisco username password 0",
+			input:     "username ops password 0 ClearTextPwd",
+			expected:  "username ops password 0 ****",
+			forbidden: "ClearTextPwd",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := s.Sanitize(tt.input)
+			if result != tt.expected {
+				t.Errorf("Sanitize() = %q, want %q", result, tt.expected)
+			}
+			if tt.forbidden != "" && strings.Contains(result, tt.forbidden) {
+				t.Errorf("Sanitize() leaked %q in %q", tt.forbidden, result)
+			}
+		})
+	}
+}
+
+func TestSanitizer_AuthHeaderAndPEM(t *testing.T) {
+	s := NewSanitizer()
+
+	tests := []struct {
+		name      string
+		input     string
+		expected  string
+		forbidden string
+	}{
+		{
+			name:      "Authorization Bearer header",
+			input:     "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+			expected:  "Authorization: Bearer ****",
+			forbidden: "eyJhbGciOiJIUzI1NiJ9",
+		},
+		{
+			name:      "Authorization Basic header",
+			input:     "authorization=Basic dXNlcjpwYXNz",
+			expected:  "authorization=Basic ****",
+			forbidden: "dXNlcjpwYXNz",
+		},
+		{
+			name: "PEM RSA private key block",
+			input: "key loaded:\n-----BEGIN RSA PRIVATE KEY-----\n" +
+				"MIIEpAIBAAKCAQEA1234567890SECRETKEYDATA\n" +
+				"secondlineofsecretkey\n" +
+				"-----END RSA PRIVATE KEY-----\ndone",
+			expected:  "key loaded:\n-----BEGIN PRIVATE KEY-----[REDACTED]-----END PRIVATE KEY-----\ndone",
+			forbidden: "SECRETKEYDATA",
+		},
+		{
+			name: "PEM EC private key block",
+			input: "-----BEGIN EC PRIVATE KEY-----\n" +
+				"MHcCAQEEIPRIBATEKEYPAYLOAD\n" +
+				"-----END EC PRIVATE KEY-----",
+			expected:  "-----BEGIN PRIVATE KEY-----[REDACTED]-----END PRIVATE KEY-----",
+			forbidden: "PRIBATEKEYPAYLOAD",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := s.Sanitize(tt.input)
+			if result != tt.expected {
+				t.Errorf("Sanitize() = %q, want %q", result, tt.expected)
+			}
+			if strings.Contains(result, tt.forbidden) {
+				t.Errorf("Sanitize() leaked %q in %q", tt.forbidden, result)
+			}
+		})
+	}
+}
+
+func TestSanitizer_JSONExtraSensitive(t *testing.T) {
+	s := NewSanitizer()
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "SNMPv3 JSON fields",
+			input:    `{"host":"10.0.0.1","community":"public123","authPassword":"authSecret","privPassword":"privSecret"}`,
+			expected: `{"host":"10.0.0.1","community":"****","authPassword":"****","privPassword":"****"}`,
+		},
+		{
+			name:     "snake_case and enablePassword JSON fields",
+			input:    `{"auth_password":"a1","priv_password":"p1","passphrase":"pp1","enablePassword":"en1"}`,
+			expected: `{"auth_password":"****","priv_password":"****","passphrase":"****","enablePassword":"****"}`,
+		},
+		{
+			name:     "camelCase API/Session keys",
+			input:    `{"apiKey":"k1","accessKey":"k2","secretKey":"k3","privateKey":"k4","sessionId":"s1"}`,
+			expected: `{"apiKey":"****","accessKey":"****","secretKey":"****","privateKey":"****","sessionId":"****"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := s.Sanitize(tt.input)
+			if result != tt.expected {
+				t.Errorf("Sanitize() = %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestSanitizer_KVSensitive(t *testing.T) {
+	s := NewSanitizer()
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "Go struct formatting with Password and Community",
+			input:    "{Host:10.0.0.1 Port:22 Password:MySecret Community:MyComm}",
+			expected: "{Host:10.0.0.1 Port:22 Password:**** Community:****}",
+		},
+		{
+			name:     "comma separated kv pairs",
+			input:    "user=admin, auth_password=auth123, priv_pass=priv456, enable_password=en789",
+			expected: "user=admin, auth_password=****, priv_pass=****, enable_password=****",
+		},
+		{
+			name:     "passwd pwd api_key secret_key",
+			input:    "passwd=p1 pwd=p2 api_key=k1 secret_key=k2",
+			expected: "passwd=**** pwd=**** api_key=**** secret_key=****",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := s.Sanitize(tt.input)
+			if result != tt.expected {
+				t.Errorf("Sanitize() = %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestSanitizer_ConcurrentSanitizeAndSetEnabled(t *testing.T) {
+	s := NewSanitizer()
+	var wg sync.WaitGroup
+
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				if id%2 == 0 {
+					s.SetEnabled(j%2 == 0)
+					_ = s.IsEnabled()
+				} else {
+					_ = s.Sanitize(`{"authPassword":"secret","community":"public"} Password:MySecret`)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	s.SetEnabled(true)
 }
 
 func mustCompileRegex(pattern string) *regexp.Regexp {

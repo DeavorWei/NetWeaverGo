@@ -421,6 +421,10 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { createModuleLogger } from '@/utils/logger'
+import { isLoggedError } from '@/shared/api/invoke'
+
+const log = createModuleLogger('BindingExcelImportModal')
 import { Download, Files, Loader2 } from '@lucide/vue'
 import { Alert, Badge, Button, Dialog, EmptyState, Select } from '@/shared/components/ui'
 import { saveFile, selectFile } from '@/shared/api/os'
@@ -758,10 +762,12 @@ async function chooseFile(): Promise<void> {
       '选择子任务导入文件',
       'Excel / CSV 文件 (*.xlsx;*.csv)',
       '*.xlsx;*.csv',
+      { notify: false },
     )
   } catch (error) {
     const message = describeError(error)
     parseError.value = message
+    if (!isLoggedError(error)) log.error('选择子任务导入文件失败', error)
     toast.error('选择子任务导入文件失败：' + message)
     return
   }
@@ -772,13 +778,16 @@ async function chooseFile(): Promise<void> {
     if (!result) {
       const message = '解析结果为空'
       parseError.value = message
+      log.warn('解析子任务导入文件返回空结果')
       toast.error('解析子任务导入文件失败：' + message)
       return
     }
+    log.info(`解析子任务导入文件完成: sheets=${result.sheets?.length ?? 0}`)
     applyParseResult(result)
   } catch (error) {
     const message = describeError(error)
     parseError.value = message
+    if (!isLoggedError(error)) log.error('解析子任务导入文件失败', error)
     toast.error('解析子任务导入文件失败：' + message)
   } finally {
     parsing.value = false
@@ -789,8 +798,9 @@ async function downloadTemplate(): Promise<void> {
   if (exporting.value) return
   let targetPath: string | undefined
   try {
-    targetPath = await saveFile('保存子任务导入模板', 'NetWeaverGo_子任务导入模板.xlsx')
+    targetPath = await saveFile('保存子任务导入模板', 'NetWeaverGo_子任务导入模板.xlsx', { notify: false })
   } catch (error) {
+    if (!isLoggedError(error)) log.error('保存子任务导入模板失败', error)
     toast.error('保存子任务导入模板失败：' + describeError(error))
     return
   }
@@ -798,8 +808,10 @@ async function downloadTemplate(): Promise<void> {
   exporting.value = true
   try {
     await TaskGroupAPI.exportBindingExcelTemplate(targetPath)
+    log.info('导出子任务导入模板成功')
     toast.success('导入模板已保存')
   } catch (error) {
+    if (!isLoggedError(error)) log.error('导出子任务导入模板失败', error)
     toast.error('导出子任务导入模板失败：' + describeError(error))
   } finally {
     exporting.value = false

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -49,6 +51,9 @@ type FrontendLogWriter struct {
 	stopCh        chan struct{}
 	doneCh        chan struct{}
 	flushCh       chan struct{}
+	closeOnce     sync.Once
+	closed        atomic.Bool
+	droppedCount  atomic.Uint64
 }
 
 // 全局前端日志写入器实例
@@ -81,12 +86,21 @@ func InitFrontendLogWriter(logPath string, config FrontendLogWriterConfig, trunc
 		return fmt.Errorf("无法创建前端日志目录: %w", err)
 	}
 
+	frontendWriterMu.Lock()
+	defer frontendWriterMu.Unlock()
+
+	// 先关闭旧实例，避免 Windows 上同一路径 truncate 重开时句柄冲突
+	if globalFrontendWriter != nil {
+		globalFrontendWriter.Close()
+		globalFrontendWriter = nil
+	}
+
 	// 打开文件
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 	if truncate {
 		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	}
-	file, err := os.OpenFile(logPath, flags, 0666)
+	file, err := os.OpenFile(logPath, flags, 0640)
 	if err != nil {
 		return fmt.Errorf("无法打开前端日志文件: %w", err)
 	}
@@ -94,16 +108,8 @@ func InitFrontendLogWriter(logPath string, config FrontendLogWriterConfig, trunc
 	// 获取当前文件大小
 	stat, err := file.Stat()
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return fmt.Errorf("无法获取前端日志文件信息: %w", err)
-	}
-
-	frontendWriterMu.Lock()
-	defer frontendWriterMu.Unlock()
-
-	// 关闭旧实例
-	if globalFrontendWriter != nil {
-		globalFrontendWriter.Close()
 	}
 
 	writer := &FrontendLogWriter{
@@ -127,10 +133,9 @@ func InitFrontendLogWriter(logPath string, config FrontendLogWriterConfig, trunc
 	return nil
 }
 
-// Write 写入日志条目 (非阻塞)
-func (w *FrontendLogWriter) Write(entry FrontendLogEntry) {
-	// 脱敏处理
+func sanitizeFrontendEntry(entry FrontendLogEntry) FrontendLogEntry {
 	entry.Message = globalSanitizer.Sanitize(entry.Message)
+	entry.Module = globalSanitizer.Sanitize(entry.Module)
 	if entry.Stack != nil && *entry.Stack != "" {
 		sanitized := globalSanitizer.Sanitize(*entry.Stack)
 		entry.Stack = &sanitized
@@ -139,32 +144,46 @@ func (w *FrontendLogWriter) Write(entry FrontendLogEntry) {
 		sanitized := globalSanitizer.Sanitize(*entry.URL)
 		entry.URL = &sanitized
 	}
+	return entry
+}
+
+// Write 写入日志条目 (非阻塞)
+func (w *FrontendLogWriter) Write(entry FrontendLogEntry) {
+	if w.closed.Load() {
+		return
+	}
+
+	// 脱敏处理
+	entry = sanitizeFrontendEntry(entry)
 
 	// 格式化日志行
 	logLine := w.formatLogLine(entry)
+
+	if w.closed.Load() {
+		return
+	}
 
 	// 非阻塞写入缓冲区
 	select {
 	case w.buffer <- logLine:
 		// 成功写入缓冲区
 	default:
-		// 缓冲区满，丢弃日志 (避免阻塞)
-		fmt.Printf("[FrontendLog] 缓冲区已满，丢弃日志: %s\n", truncateString(logLine, 100))
+		// 缓冲区满，丢弃日志 (避免阻塞，限频告警)
+		c := w.droppedCount.Add(1)
+		if c == 1 || c%100 == 0 {
+			Warn("FrontendLog", "-", "缓冲区已满，已累计丢弃 %d 条日志，样本: %s", c, truncateString(logLine, 100))
+		}
 	}
 }
 
 // WriteImmediate 立即写入日志条目（用于 error 级别）
 func (w *FrontendLogWriter) WriteImmediate(entry FrontendLogEntry) {
+	if w.closed.Load() {
+		return
+	}
+
 	// 脱敏处理
-	entry.Message = globalSanitizer.Sanitize(entry.Message)
-	if entry.Stack != nil && *entry.Stack != "" {
-		sanitized := globalSanitizer.Sanitize(*entry.Stack)
-		entry.Stack = &sanitized
-	}
-	if entry.URL != nil && *entry.URL != "" {
-		sanitized := globalSanitizer.Sanitize(*entry.URL)
-		entry.URL = &sanitized
-	}
+	entry = sanitizeFrontendEntry(entry)
 
 	// 格式化日志行
 	logLine := w.formatLogLine(entry)
@@ -175,6 +194,9 @@ func (w *FrontendLogWriter) WriteImmediate(entry FrontendLogEntry) {
 
 // WriteBatch 批量写入日志条目
 func (w *FrontendLogWriter) WriteBatch(entries []FrontendLogEntry) {
+	if w.closed.Load() {
+		return
+	}
 	for _, entry := range entries {
 		w.Write(entry)
 	}
@@ -206,26 +228,33 @@ func (w *FrontendLogWriter) formatLogLine(entry FrontendLogEntry) string {
 
 // normalizeLevel 标准化日志级别
 func normalizeLevel(level string) string {
-	switch level {
+	trimmed := strings.TrimSpace(level)
+	switch strings.ToLower(trimmed) {
 	case "error":
-		return "Error"
+		return LevelError
 	case "warn":
-		return "Warn"
+		return LevelWarn
 	case "info":
-		return "Info"
+		return LevelInfo
 	case "debug":
-		return "Debug"
+		return LevelDebug
+	case "verbose":
+		return LevelVerbose
 	default:
-		return level
+		return trimmed
 	}
 }
 
-// truncateString 截断字符串
+// truncateString 按 UTF-8 rune 截断字符串，避免截断多字节字符
 func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	if maxLen <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return string(runes[:maxLen]) + "..."
 }
 
 // flushLoop 后台刷新循环
@@ -257,16 +286,18 @@ func (w *FrontendLogWriter) flushLoop() {
 				pending = nil
 			}
 		case <-w.stopCh:
-			// 退出前刷新剩余日志
-			if len(pending) > 0 {
-				w.writeToFile(pending)
+			// 退出前收集缓冲区剩余日志并一次性刷新落盘
+			for {
+				select {
+				case logLine := <-w.buffer:
+					pending = append(pending, logLine)
+				default:
+					if len(pending) > 0 {
+						w.writeToFile(pending)
+					}
+					return
+				}
 			}
-			// 清空缓冲区剩余
-			for len(w.buffer) > 0 {
-				logLine := <-w.buffer
-				w.writeToFile([]string{logLine})
-			}
-			return
 		}
 	}
 }
@@ -281,13 +312,24 @@ func (w *FrontendLogWriter) writeToFile(lines []string) {
 	defer w.mu.Unlock()
 
 	if w.file == nil {
-		return
+		if w.closed.Load() {
+			return
+		}
+		file, err := os.OpenFile(w.filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0640)
+		if err != nil {
+			Error("FrontendLog", "-", "重新打开前端日志文件失败 (%s): %v", w.filePath, err)
+			return
+		}
+		if stat, statErr := file.Stat(); statErr == nil {
+			w.currentSize = stat.Size()
+		}
+		w.file = file
 	}
 
 	for _, line := range lines {
 		n, err := w.file.WriteString(line)
 		if err != nil {
-			fmt.Printf("[FrontendLog] 写入文件失败: %v\n", err)
+			Error("FrontendLog", "-", "写入前端日志文件失败: %v", err)
 			return
 		}
 		w.currentSize += int64(n)
@@ -295,6 +337,9 @@ func (w *FrontendLogWriter) writeToFile(lines []string) {
 		// 检查是否需要轮转
 		if w.currentSize >= w.maxFileSize {
 			w.rotateFileLocked()
+			if w.file == nil {
+				return
+			}
 		}
 	}
 }
@@ -306,28 +351,34 @@ func (w *FrontendLogWriter) rotateFileLocked() {
 	}
 
 	// 关闭当前文件
-	w.file.Close()
+	_ = w.file.Close()
 	w.file = nil
 
 	// 删除最旧的备份文件
 	oldestBackup := fmt.Sprintf("%s.%d", w.filePath, w.maxBackups)
-	os.Remove(oldestBackup)
+	if err := os.Remove(oldestBackup); err != nil && !os.IsNotExist(err) {
+		Warn("FrontendLog", "-", "删除最旧前端日志备份失败 (%s): %v", oldestBackup, err)
+	}
 
 	// 重命名现有备份文件
 	for i := w.maxBackups - 1; i >= 1; i-- {
 		oldPath := fmt.Sprintf("%s.%d", w.filePath, i)
 		newPath := fmt.Sprintf("%s.%d", w.filePath, i+1)
-		os.Rename(oldPath, newPath)
+		if err := os.Rename(oldPath, newPath); err != nil && !os.IsNotExist(err) {
+			Warn("FrontendLog", "-", "重命名前端日志备份失败 (%s -> %s): %v", oldPath, newPath, err)
+		}
 	}
 
 	// 重命名当前文件为 .1
 	backupPath := fmt.Sprintf("%s.1", w.filePath)
-	os.Rename(w.filePath, backupPath)
+	if err := os.Rename(w.filePath, backupPath); err != nil && !os.IsNotExist(err) {
+		Warn("FrontendLog", "-", "轮转前端日志文件失败 (%s -> %s): %v", w.filePath, backupPath, err)
+	}
 
 	// 创建新文件
-	file, err := os.OpenFile(w.filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	file, err := os.OpenFile(w.filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0640)
 	if err != nil {
-		fmt.Printf("[FrontendLog] 无法创建新日志文件: %v\n", err)
+		Error("FrontendLog", "-", "无法创建新前端日志文件 (%s): %v", w.filePath, err)
 		return
 	}
 
@@ -337,6 +388,9 @@ func (w *FrontendLogWriter) rotateFileLocked() {
 
 // Flush 强制刷新缓冲区
 func (w *FrontendLogWriter) Flush() {
+	if w.closed.Load() {
+		return
+	}
 	select {
 	case w.flushCh <- struct{}{}:
 		// 发送刷新信号
@@ -345,17 +399,20 @@ func (w *FrontendLogWriter) Flush() {
 	}
 }
 
-// Close 关闭写入器
+// Close 关闭写入器（幂等安全）
 func (w *FrontendLogWriter) Close() {
-	close(w.stopCh)
-	<-w.doneCh // 等待刷新协程退出
+	w.closeOnce.Do(func() {
+		w.closed.Store(true)
+		close(w.stopCh)
+		<-w.doneCh // 等待刷新协程退出
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.file != nil {
-		w.file.Close()
-		w.file = nil
-	}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.file != nil {
+			_ = w.file.Close()
+			w.file = nil
+		}
+	})
 }
 
 // GetFrontendLogWriter 获取全局前端日志写入器

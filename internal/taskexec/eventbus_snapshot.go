@@ -4,6 +4,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 const (
@@ -296,6 +298,13 @@ func (h *SnapshotHub) EnsureRun(run *TaskRun) bool {
 		return false
 	}
 
+	var fullSyncLimit int
+	defer func() {
+		if fullSyncLimit > 0 {
+			logger.Warn("TaskExec", run.ID, "快照增量队列超限 (%d)，已切换为全量同步模式", fullSyncLimit)
+		}
+	}()
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -335,7 +344,7 @@ func (h *SnapshotHub) EnsureRun(run *TaskRun) bool {
 		if !timesEqual(prevFinishedAt, snapshot.FinishedAt) {
 			op.FinishedAt = cloneTimePtr(snapshot.FinishedAt)
 		}
-		h.enqueueDeltaOpLocked(run.ID, baseSeq, op)
+		fullSyncLimit = h.enqueueDeltaOpLocked(run.ID, baseSeq, op)
 	}
 	return changed
 }
@@ -344,6 +353,13 @@ func (h *SnapshotHub) UpsertStage(runID string, stage *TaskRunStage) bool {
 	if runID == "" || stage == nil {
 		return false
 	}
+
+	var fullSyncLimit int
+	defer func() {
+		if fullSyncLimit > 0 {
+			logger.Warn("TaskExec", runID, "快照增量队列超限 (%d)，已切换为全量同步模式", fullSyncLimit)
+		}
+	}()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -361,7 +377,7 @@ func (h *SnapshotHub) UpsertStage(runID string, stage *TaskRunStage) bool {
 			sortStageSnapshots(snapshot.Stages)
 			h.touchSnapshotLocked(runID, snapshot)
 			opStage := stageSnapshot.Clone()
-			h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpStageUpsert, Stage: &opStage})
+			fullSyncLimit = h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpStageUpsert, Stage: &opStage})
 			changed = true
 		}
 		return changed
@@ -372,7 +388,7 @@ func (h *SnapshotHub) UpsertStage(runID string, stage *TaskRunStage) bool {
 	sortStageSnapshots(snapshot.Stages)
 	h.touchSnapshotLocked(runID, snapshot)
 	opStage := stageSnapshot.Clone()
-	h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpStageUpsert, Stage: &opStage})
+	fullSyncLimit = h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpStageUpsert, Stage: &opStage})
 	return true
 }
 
@@ -380,6 +396,13 @@ func (h *SnapshotHub) UpsertUnit(runID string, unit *TaskRunUnit) bool {
 	if runID == "" || unit == nil {
 		return false
 	}
+
+	var fullSyncLimit int
+	defer func() {
+		if fullSyncLimit > 0 {
+			logger.Warn("TaskExec", runID, "快照增量队列超限 (%d)，已切换为全量同步模式", fullSyncLimit)
+		}
+	}()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -398,7 +421,7 @@ func (h *SnapshotHub) UpsertUnit(runID string, unit *TaskRunUnit) bool {
 		snapshot.Units[idx] = unitSnapshot
 		h.touchSnapshotLocked(runID, snapshot)
 		opUnit := unitSnapshot.Clone()
-		h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpUnitUpsert, Unit: &opUnit})
+		fullSyncLimit = h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpUnitUpsert, Unit: &opUnit})
 		return true
 	}
 
@@ -406,7 +429,7 @@ func (h *SnapshotHub) UpsertUnit(runID string, unit *TaskRunUnit) bool {
 	snapshot.Units = append(snapshot.Units, unitSnapshot)
 	h.touchSnapshotLocked(runID, snapshot)
 	opUnit := unitSnapshot.Clone()
-	h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpUnitUpsert, Unit: &opUnit})
+	fullSyncLimit = h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpUnitUpsert, Unit: &opUnit})
 	return true
 }
 
@@ -420,6 +443,13 @@ func (h *SnapshotHub) ApplyRunPatchStatus(runID string, patch *RunPatch) (bool, 
 	if runID == "" || patch == nil {
 		return false, false
 	}
+
+	var fullSyncLimit int
+	defer func() {
+		if fullSyncLimit > 0 {
+			logger.Warn("TaskExec", runID, "快照增量队列超限 (%d)，已切换为全量同步模式", fullSyncLimit)
+		}
+	}()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -466,7 +496,7 @@ func (h *SnapshotHub) ApplyRunPatchStatus(runID string, patch *RunPatch) (bool, 
 		baseSeq := snapshot.LastRunSeq
 		h.touchSnapshotLocked(runID, snapshot)
 		h.trackTerminalStateLocked(runID, snapshot.Status, time.Now())
-		h.enqueueDeltaOpLocked(runID, baseSeq, op)
+		fullSyncLimit = h.enqueueDeltaOpLocked(runID, baseSeq, op)
 	}
 	return true, changed
 }
@@ -481,6 +511,13 @@ func (h *SnapshotHub) ApplyStagePatchStatus(runID, stageID string, patch *StageP
 	if runID == "" || stageID == "" || patch == nil {
 		return false, false
 	}
+
+	var fullSyncLimit int
+	defer func() {
+		if fullSyncLimit > 0 {
+			logger.Warn("TaskExec", runID, "快照增量队列超限 (%d)，已切换为全量同步模式", fullSyncLimit)
+		}
+	}()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -537,7 +574,7 @@ func (h *SnapshotHub) ApplyStagePatchStatus(runID, stageID string, patch *StageP
 			baseSeq := snapshot.LastRunSeq
 			h.touchSnapshotLocked(runID, snapshot)
 			opStage := stage.Clone()
-			h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpStageUpsert, Stage: &opStage})
+			fullSyncLimit = h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpStageUpsert, Stage: &opStage})
 		}
 		return true, changed
 	}
@@ -555,6 +592,13 @@ func (h *SnapshotHub) ApplyUnitPatchStatus(runID, unitID string, patch *UnitPatc
 	if runID == "" || unitID == "" || patch == nil {
 		return false, false
 	}
+
+	var fullSyncLimit int
+	defer func() {
+		if fullSyncLimit > 0 {
+			logger.Warn("TaskExec", runID, "快照增量队列超限 (%d)，已切换为全量同步模式", fullSyncLimit)
+		}
+	}()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -600,7 +644,7 @@ func (h *SnapshotHub) ApplyUnitPatchStatus(runID, unitID string, patch *UnitPatc
 			baseSeq := snapshot.LastRunSeq
 			h.touchSnapshotLocked(runID, snapshot)
 			opUnit := unit.Clone()
-			h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpUnitUpsert, Unit: &opUnit})
+			fullSyncLimit = h.enqueueDeltaOpLocked(runID, baseSeq, SnapshotDeltaOp{Type: SnapshotDeltaOpUnitUpsert, Unit: &opUnit})
 		}
 		return true, changed
 	}

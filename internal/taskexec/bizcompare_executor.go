@@ -29,8 +29,9 @@ func (e *BizCompareExecutor) Kind() string {
 
 // Run 执行业务比对采集阶段
 func (e *BizCompareExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
-	logger.Info("BizCompareExecutor", ctx.RunID(), "开始执行业务比对采集阶段: stage=%s, units=%d, concurrency=%d",
-		stage.Name, len(stage.Units), stage.Concurrency)
+	stageStart := time.Now()
+	logger.Info("BizCompareExecutor", ctx.RunID(), "开始执行业务比对采集阶段: stage=%s, name=%s, units=%d, concurrency=%d",
+		stage.ID, stage.Name, len(stage.Units), stage.Concurrency)
 
 	concurrency := stage.Concurrency
 	if concurrency <= 0 {
@@ -87,7 +88,6 @@ loop:
 				if firstErr == nil {
 					firstErr = err
 				}
-				logger.Warn("BizCompareExecutor", u.Target.Key, "设备业务快照采集失败: %v", err)
 			default:
 				completedCount++
 			}
@@ -109,8 +109,8 @@ loop:
 	}
 
 	wg.Wait()
-	logger.Info("BizCompareExecutor", ctx.RunID(), "业务比对采集完成: total=%d, completed=%d, failed=%d, cancelled=%d",
-		len(stage.Units), completedCount, failedCount, cancelledCount)
+	logger.Info("BizCompareExecutor", ctx.RunID(), "业务比对采集完成: stage=%s, total=%d, completed=%d, failed=%d, cancelled=%d, elapsed=%s",
+		stage.ID, len(stage.Units), completedCount, failedCount, cancelledCount, time.Since(stageStart).Round(time.Millisecond))
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
@@ -127,7 +127,8 @@ func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, stageID string, uni
 	handler := NewErrorHandler(ctx.RunID())
 	deviceIP := unit.Target.Key
 	if unit.InitialStatus == string(UnitStatusUnsupported) {
-		logger.Info("TaskExec", ctx.RunID(), "设备 %s 不支持业务比对能力，跳过执行: %s", deviceIP, unit.ErrorMessage)
+		logger.Info("BizCompareExecutor", ctx.RunID(), "设备 %s 不支持业务比对能力，跳过执行: stage=%s, unit=%s, reason=%s",
+			deviceIP, stageID, unit.ID, unit.ErrorMessage)
 		return nil
 	}
 	if ctx.IsCancelled() {
@@ -198,11 +199,15 @@ func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, stageID string, uni
 					if settings.ConnectTimeout != "" {
 						if d, parseErr := time.ParseDuration(settings.ConnectTimeout); parseErr == nil {
 							connTimeout = d
+						} else {
+							logger.Warn("BizCompareExecutor", ctx.RunID(), "ConnectTimeout 配置无效，使用默认值: device=%s, value=%q, err=%v", deviceIP, settings.ConnectTimeout, parseErr)
 						}
 					}
 					if settings.CommandTimeout != "" {
 						if d, parseErr := time.ParseDuration(settings.CommandTimeout); parseErr == nil {
 							cmdTimeout = d
+						} else {
+							logger.Warn("BizCompareExecutor", ctx.RunID(), "CommandTimeout 配置无效，使用默认值: device=%s, value=%q, err=%v", deviceIP, settings.CommandTimeout, parseErr)
 						}
 					}
 				}
@@ -217,6 +222,10 @@ func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, stageID string, uni
 						collectErr = fmt.Errorf("执行比对采集命令失败: %w", playbookErr)
 					} else if rep != nil {
 						for _, res := range rep.Results {
+							if !res.Success {
+								logger.Warn("BizCompareExecutor", ctx.RunID(), "业务比对单条命令执行失败: stage=%s, unit=%s, device=%s, cmd=%s, err=%s",
+									stageID, unit.ID, deviceIP, res.Command, res.ErrorMessage)
+							}
 							cat := categoryMap[res.Command]
 							if cat == "" {
 								cat = "general"
@@ -230,17 +239,21 @@ func (e *BizCompareExecutor) executeUnit(ctx RuntimeContext, stageID string, uni
 				}
 			}
 		}
+	} else {
+		logger.Warn("BizCompareExecutor", ctx.RunID(), "设备仓库未初始化，跳过真实设备连接: stage=%s, unit=%s, device=%s", stageID, unit.ID, deviceIP)
 	}
 
 	if collectErr != nil {
 		if IsContextCancelled(ctx, collectErr) {
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during bizcompare", intPtrLocal(0))
 		}
-		logger.Warn("BizCompareExecutor", deviceIP, "业务快照采集失败: %v", collectErr)
+		logger.Warn("BizCompareExecutor", ctx.RunID(), "设备业务快照采集失败: stage=%s, unit=%s, device=%s, err=%v",
+			stageID, unit.ID, deviceIP, collectErr)
 		// P1-3：标记设备级失败并落库，供比对阶段识别并跳过（不产生占位差异）
 		snap.MarkFailed(collectErr)
 		if saveErr := bizcompare.GetGlobalSnapshotStore().SaveSnapshot(snap); saveErr != nil {
-			logger.Warn("BizCompareExecutor", deviceIP, "失败状态快照保存失败: %v", saveErr)
+			logger.Warn("BizCompareExecutor", ctx.RunID(), "失败状态快照保存失败: stage=%s, unit=%s, device=%s, err=%v",
+				stageID, unit.ID, deviceIP, saveErr)
 		}
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, collectErr.Error(), "写入业务比对 Unit 失败状态", nil)
 		return collectErr

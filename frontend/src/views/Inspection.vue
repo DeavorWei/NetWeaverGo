@@ -855,6 +855,10 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
+import { createModuleLogger } from '@/utils/logger'
+import { isLoggedError } from '@/shared/api/invoke'
+
+const log = createModuleLogger('Inspection')
 import {
   Play,
   RefreshCw,
@@ -1155,7 +1159,8 @@ async function loadRecentRuns() {
   try {
     recentRuns.value = await InspectionAPI.listRecentRuns(20)
   } catch (err) {
-    console.error('加载最近巡检运行记录失败:', err)
+    if (!isLoggedError(err)) log.error('加载最近巡检运行记录失败', err)
+    toast.error('加载最近巡检运行记录失败')
   }
 }
 
@@ -1181,7 +1186,8 @@ async function loadTemplates() {
       selectTemplate(templates.value[0])
     }
   } catch (err) {
-    console.error('加载巡检模板失败:', err)
+    if (!isLoggedError(err)) log.error('加载巡检模板失败', err)
+    toast.error('加载巡检模板失败')
   }
 }
 
@@ -1189,7 +1195,8 @@ async function loadDevices() {
   try {
     allDevices.value = await DeviceAPI.listDevices()
   } catch (err) {
-    console.error('加载设备列表失败:', err)
+    if (!isLoggedError(err)) log.error('加载设备列表失败', err)
+    toast.error('加载设备列表失败')
   }
 }
 
@@ -1203,7 +1210,7 @@ async function loadResults() {
       searchFilter.severity
     )
   } catch (err) {
-    console.error('查询巡检结果明细失败:', err)
+    if (!isLoggedError(err)) log.error('查询巡检结果明细失败', err)
     toast.error('查询巡检结果明细失败')
   } finally {
     loading.value = false
@@ -1217,7 +1224,7 @@ async function loadSummary() {
       Object.assign(summary, res)
     }
   } catch (err) {
-    console.error('获取巡检汇总指标失败:', err)
+    if (!isLoggedError(err)) log.error('获取巡检汇总指标失败', err)
   }
 }
 
@@ -1289,6 +1296,7 @@ async function saveTemplateGroups() {
     selectedTemplate.value.groups = templateGroups.value
     toast.success('分组树已保存')
   } catch (err) {
+    if (!isLoggedError(err)) log.error('保存分组失败', err)
     toast.error(`保存分组失败: ${err}`)
   } finally {
     savingGroups.value = false
@@ -1300,7 +1308,7 @@ async function loadTemplateItems(templateId: string) {
   try {
     templateItems.value = await InspectionAPI.listItems(templateId)
   } catch (err) {
-    console.error('加载模板项失败:', err)
+    if (!isLoggedError(err)) log.error(`加载模板项失败: templateId=${templateId}`, err)
     toast.error('加载模板项失败')
   } finally {
     itemsLoading.value = false
@@ -1340,6 +1348,7 @@ async function handleSaveTemplate() {
     templateModalVisible.value = false
     await loadTemplates()
   } catch (err) {
+    if (!isLoggedError(err)) log.error('保存巡检模板失败', err)
     toast.error(`保存失败: ${err}`)
   }
 }
@@ -1358,6 +1367,7 @@ function handleDeleteTemplate(tpl: InspectionTemplate) {
       }
       await loadTemplates()
     } catch (err) {
+      if (!isLoggedError(err)) log.error(`删除巡检模板失败: id=${tpl.id}`, err)
       toast.error(`删除失败: ${err}`)
     }
   }
@@ -1409,6 +1419,7 @@ async function handleSaveItem() {
       await loadTemplateItems(selectedTemplate.value.id)
     }
   } catch (err) {
+    if (!isLoggedError(err)) log.error('保存巡检检查项失败', err)
     toast.error(`保存检查项失败: ${err}`)
   }
 }
@@ -1425,6 +1436,7 @@ function handleDeleteItem(item: InspectionItem) {
         await loadTemplateItems(selectedTemplate.value.id)
       }
     } catch (err) {
+      if (!isLoggedError(err)) log.error(`删除巡检检查项失败: id=${item.id}`, err)
       toast.error(`删除失败: ${err}`)
     }
   }
@@ -1451,6 +1463,7 @@ async function handleToggleItem(item: InspectionItem, enabled: boolean) {
     toast.success(`检查项 [${item.name}] 已${enabled ? '启用' : '禁用'}`)
   } catch (err) {
     item.enabled = prev
+    if (!isLoggedError(err)) log.error(`切换检查项启用状态失败: id=${item.id}, enabled=${enabled}`, err)
     toast.error(`切换状态失败: ${err}`)
   }
 }
@@ -1494,6 +1507,7 @@ async function handleLaunchInspection() {
       launchForm.deviceIps,
       launchForm.concurrency
     )
+    log.info(`巡检任务已启动: runId=${runID}, templateId=${launchForm.templateId}, devices=${launchForm.deviceIps.length}, concurrency=${launchForm.concurrency}`)
     toast.success(`巡检任务已启动 (RunID: ${runID})`)
     launchModalVisible.value = false
     selectedRunID.value = runID
@@ -1508,6 +1522,7 @@ async function handleLaunchInspection() {
       loadSummary()
     }, 1500)
   } catch (err) {
+    if (!isLoggedError(err)) log.error('启动巡检失败', err)
     toast.error(`启动巡检失败: ${err}`)
   } finally {
     launching.value = false
@@ -1524,13 +1539,16 @@ async function handleExportCommand(cmd: string) {
     if (kind === 'csv') {
       const csvData = await InspectionAPI.exportCSVWithLocale(selectedRunID.value, locale)
       downloadFile(csvData, `inspection-report-${dateTag}${suffix}.csv`, 'text/csv;charset=utf-8')
+      log.info(`导出巡检 CSV 报告: runId=${selectedRunID.value || 'latest'}, locale=${locale || 'zh-CN'}`)
       toast.success(locale ? 'Exported CSV report successfully' : '已成功导出 CSV 巡检报告')
     } else if (kind === 'json') {
       const jsonData = await InspectionAPI.exportJSONWithLocale(selectedRunID.value, locale)
       downloadFile(jsonData, `inspection-report-${dateTag}${suffix}.json`, 'application/json')
+      log.info(`导出巡检 JSON 报告: runId=${selectedRunID.value || 'latest'}, locale=${locale || 'zh-CN'}`)
       toast.success(locale ? 'Exported JSON report successfully' : '已成功导出 JSON 巡检报告')
     }
   } catch (err) {
+    if (!isLoggedError(err)) log.error(`导出巡检报告失败: kind=${kind}`, err)
     toast.error(`导出失败: ${err}`)
   }
 }

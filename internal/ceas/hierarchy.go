@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 var (
@@ -132,6 +134,9 @@ func Format3SegmentPath(nodeType, nodeName, slot, parentPath string) string {
 func BuildHardwareTree(deviceIP, chassisESN string, nodes []*Node) *HardwareTree {
 	nodeMap := make(map[string]*Node, len(nodes))
 	for _, n := range nodes {
+		if existing, dup := nodeMap[n.ID]; dup {
+			logger.Warn("CEAS", deviceIP, "硬件树节点 ID 冲突，后者覆盖前者: id=%s oldName=%q newName=%q", n.ID, existing.Name, n.Name)
+		}
 		nodeMap[n.ID] = n
 	}
 
@@ -143,8 +148,13 @@ func BuildHardwareTree(deviceIP, chassisESN string, nodes []*Node) *HardwareTree
 			parent.Children = append(parent.Children, n)
 		} else {
 			// 若找不到父节点，作为顶级根节点防御
+			logger.Warn("CEAS", deviceIP, "硬件树孤儿节点未找到父节点，已提升为根节点: id=%s parentID=%s name=%q", n.ID, n.ParentID, n.Name)
 			roots = append(roots, n)
 		}
+	}
+
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("CEAS", deviceIP, "硬件树构建完成: nodes=%d roots=%d", len(nodes), len(roots))
 	}
 
 	return &HardwareTree{
@@ -277,6 +287,10 @@ func FilterTreeByWhitelist(tree *HardwareTree, itemWhitelist, barcodeWhitelist [
 	}
 	for _, r := range filteredRoots {
 		collectNodes(r)
+	}
+
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("CEAS", tree.DeviceIP, "硬件树白名单过滤完成: before=%d after=%d itemRules=%d barcodeRules=%d", len(tree.AllNodes), len(allNodes), len(itemSet), len(barcodeSet))
 	}
 
 	return &HardwareTree{

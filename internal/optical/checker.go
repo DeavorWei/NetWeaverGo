@@ -5,7 +5,9 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -70,6 +72,13 @@ func (c *Checker) SetRules(rules []models.OpticalCheckRule) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rules = rules
+	enabled := 0
+	for _, r := range rules {
+		if r.Enabled {
+			enabled++
+		}
+	}
+	logger.Info("Optical", "-", "更新光模块检测规则集完成: total=%d enabled=%d", len(rules), enabled)
 }
 
 func isWildcardRuleField(s string) bool {
@@ -175,6 +184,9 @@ func (c *Checker) matchRule(vendor, transceiverType string) models.OpticalCheckR
 // Check 评估单个端口光模块指标
 func (c *Checker) Check(metric TransceiverMetric) CheckResult {
 	rule := c.matchRule(metric.Vendor, metric.TransceiverType)
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("Optical", metric.DeviceIP, "光模块规则匹配: port=%s vendor=%s type=%s rule=%q mode=%s", metric.Port, metric.Vendor, metric.TransceiverType, rule.RuleName, rule.Mode)
+	}
 
 	res := CheckResult{
 		DeviceIP:        metric.DeviceIP,
@@ -199,10 +211,16 @@ func (c *Checker) Check(metric TransceiverMetric) CheckResult {
 		res.IsWeakOptical = true
 		res.Issues = append(res.Issues, fmt.Sprintf("光信号中断 (LOS): 接收光功率 %.2f dBm 极低或链路断开", metric.RxPower))
 		res.Advice = "请检查对端发光、本端光模块是否插紧以及光纤跳线是否折断"
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("Optical", metric.DeviceIP, "光模块检测异常: port=%s level=%s rx=%.2f tx=%.2f temp=%.1f rule=%q", metric.Port, res.Level, metric.RxPower, metric.TxPower, metric.Temperature, rule.RuleName)
+		}
 		return res
 	}
 
 	// 2. 接收光功率判定：百分比模式 (Percent Mode) 或 绝对门限模式 (Absolute Mode)
+	if rule.Mode == models.OpticalModePercent && metric.NominalRxPower == 0 {
+		logger.Warn("Optical", metric.DeviceIP, "百分比模式规则缺少 NominalRxPower 基准值，已回退至绝对门限判定: port=%s rule=%q", metric.Port, rule.RuleName)
+	}
 	if rule.Mode == models.OpticalModePercent && metric.NominalRxPower != 0 {
 		dev := (metric.NominalRxPower - metric.RxPower) / math.Abs(metric.NominalRxPower) * 100.0
 		if dev >= rule.CritPercent {
@@ -278,14 +296,39 @@ func (c *Checker) Check(metric TransceiverMetric) CheckResult {
 		}
 	}
 
+	if res.Level != LevelNormal && (logger.IsDebugEnabled() || logger.IsVerboseEnabled()) {
+		logger.Debug("Optical", metric.DeviceIP, "光模块检测异常: port=%s level=%s weak=%t rx=%.2f tx=%.2f temp=%.1f issues=%d", metric.Port, res.Level, res.IsWeakOptical, metric.RxPower, metric.TxPower, metric.Temperature, len(res.Issues))
+	}
+
 	return res
 }
 
 // CheckBatch 批量评估光模块指标
 func (c *Checker) CheckBatch(metrics []TransceiverMetric) []CheckResult {
+	start := time.Now()
 	results := make([]CheckResult, len(metrics))
+	normal, warn, crit, los, weak := 0, 0, 0, 0, 0
 	for i, m := range metrics {
-		results[i] = c.Check(m)
+		r := c.Check(m)
+		results[i] = r
+		switch r.Level {
+		case LevelNormal:
+			normal++
+		case LevelWarning:
+			warn++
+		case LevelCritical:
+			crit++
+		case LevelLOS:
+			los++
+		}
+		if r.IsWeakOptical {
+			weak++
+		}
+	}
+	if los > 0 || crit > 0 {
+		logger.Warn("Optical", "-", "批量光模块检测完成(存在严重/断光): total=%d normal=%d warn=%d crit=%d los=%d weak=%d elapsed=%s", len(metrics), normal, warn, crit, los, weak, time.Since(start))
+	} else {
+		logger.Info("Optical", "-", "批量光模块检测完成: total=%d normal=%d warn=%d crit=%d los=%d weak=%d elapsed=%s", len(metrics), normal, warn, crit, los, weak, time.Since(start))
 	}
 	return results
 }

@@ -320,9 +320,11 @@ const openOutputFolder = async () => {
       runId: props.record.id,
     });
     if (result && !result.success) {
+      logger.warn(`打开回显文件夹返回失败: runId=${props.record.id}, msg=${result.message}`, "ExecutionRecordDetail");
       toast.error(result.message || "打开回显文件夹失败");
     }
   } catch (error: unknown) {
+    logger.error(`打开回显文件夹失败: runId=${props.record.id}`, "ExecutionRecordDetail", error);
     const msg = error instanceof Error ? error.message : String(error);
     toast.error(`打开回显文件夹失败: ${msg}`);
   } finally {
@@ -341,9 +343,11 @@ const openReportFile = async () => {
       fileType: "report",
     });
     if (result && !result.success) {
+      logger.warn(`打开报告文件返回失败: runId=${props.record.id}, msg=${result.message}`, "ExecutionRecordDetail");
       toast.error(result.message || "打开报告文件失败");
     }
   } catch (error: unknown) {
+    logger.error(`打开报告文件失败: runId=${props.record.id}`, "ExecutionRecordDetail", error);
     const msg = error instanceof Error ? error.message : String(error);
     toast.error(`打开报告文件失败: ${msg}`);
   }

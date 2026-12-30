@@ -1,5 +1,7 @@
 package terminal
 
+import "github.com/NetWeaverGo/core/internal/logger"
+
 // Replayer 终端重放器，消费原始文本块，产出规范化事件
 // 第一版只维护当前活动行和已提交逻辑行，不做完整二维屏幕仿真
 type Replayer struct {
@@ -147,6 +149,9 @@ func (r *Replayer) processCommand(cmd ANSICommand, events []LineEvent) []LineEve
 		}
 		if cmd.IsAltScreen() {
 			r.altScreen = cmd.Type == CmdDecSet
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("Terminal", "-", "备用屏幕切换: active=%v params=%v", r.altScreen, cmd.Params)
+			}
 		}
 		if visible, isCursorCmd := cmd.CursorVisible(); isCursorCmd {
 			r.cursorVisible = visible

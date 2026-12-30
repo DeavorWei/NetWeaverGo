@@ -1,6 +1,11 @@
 package matcher
 
-import "regexp"
+import (
+	"fmt"
+	"regexp"
+
+	"github.com/NetWeaverGo/core/internal/logger"
+)
 
 type ErrorSeverity int
 
@@ -8,6 +13,18 @@ const (
 	SeverityWarning  ErrorSeverity = iota // 仅告警，自动跳过并在日志内黄字提示
 	SeverityCritical                      // 严重错误，触发 settings.error_mode 策略进行处理
 )
+
+// String 返回 ErrorSeverity 的可读名称
+func (s ErrorSeverity) String() string {
+	switch s {
+	case SeverityWarning:
+		return "warning"
+	case SeverityCritical:
+		return "critical"
+	default:
+		return fmt.Sprintf("unknown(%d)", int(s))
+	}
+}
 
 // ErrorRule 匹配规则
 type ErrorRule struct {
@@ -85,6 +102,9 @@ func GetRulesForVendor(vendor string) []ErrorRule {
 		if p != nil && len(p.ErrorRules) > 0 {
 			return p.ToCompiledErrorRules()
 		}
+	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("Matcher", "-", "未命中厂商策略错误规则，回退至 DefaultRules: vendor=%s", vendor)
 	}
 	return DefaultRules
 }

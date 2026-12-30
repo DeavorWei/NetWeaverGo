@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/matcher"
 )
 
@@ -47,6 +48,8 @@ func AdaptLegacySuspendHandler(h SuspendHandler, errorMode string) DecisionHandl
 	return func(ctx context.Context, req DecisionRequest) ErrorAction {
 		// Timeout marks the channel tainted; never continue blindly.
 		if req.Kind == DecisionTimeout {
+			logger.Warn("Executor", req.DeviceIP, "Legacy SuspendHandler 安全覆盖: 超时事件强制中止 kind=%s idx=%d cmd=%q",
+				req.Kind, req.CmdIndex, sanitizeCmdForLog("", req.Command))
 			return ActionAbort
 		}
 		// Under errorMode=skip, sensitive decision kinds must NEVER be delegated
@@ -54,6 +57,8 @@ func AdaptLegacySuspendHandler(h SuspendHandler, errorMode string) DecisionHandl
 		if mode == "skip" {
 			switch req.Kind {
 			case DecisionViewShiftFailed, DecisionRiskApproval, DecisionInteractiveConfirm:
+				logger.Warn("Executor", req.DeviceIP, "Legacy SuspendHandler 安全覆盖: errorMode=skip 下拒绝自动放行敏感决策 kind=%s idx=%d cmd=%q",
+					req.Kind, req.CmdIndex, sanitizeCmdForLog("", req.Command))
 				return ActionAbort
 			}
 		}

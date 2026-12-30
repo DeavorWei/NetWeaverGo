@@ -190,18 +190,23 @@ async function handleDragStart(event: MouseEvent) {
   }
 }
 
+let windowCheckFailed = false;
 onMounted(() => {
   windowCheckInterval = setInterval(async () => {
     try {
       const currentMaximized = await Window.IsMaximised();
+      windowCheckFailed = false;
       if (isMaximized.value !== currentMaximized) {
         isMaximized.value = currentMaximized;
         if (!currentMaximized) {
           await saveWindowState();
         }
       }
-    } catch {
-      // 忽略错误
+    } catch (e) {
+      if (!windowCheckFailed) {
+        windowCheckFailed = true;
+        logger.warn("轮询窗口最大化状态失败（后续连续失败已抑制）", "TitleBar", e);
+      }
     }
   }, 500);
 });

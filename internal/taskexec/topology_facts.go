@@ -455,7 +455,11 @@ func MapCommandOutput(mapper parser.ResultMapper, commandKey string, rows []map[
 		batch.Aggregates = items
 
 	default:
-		logger.Verbose("TopologyFacts", "", "未知命令键: %s, 跳过映射", commandKey)
+		mgmtIP := "-"
+		if identity != nil && identity.MgmtIP != "" {
+			mgmtIP = identity.MgmtIP
+		}
+		logger.Verbose("TopologyFacts", mgmtIP, "未知命令键: %s, 跳过映射", commandKey)
 	}
 
 	return batch, nil

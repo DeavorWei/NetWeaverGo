@@ -281,11 +281,15 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 		if settings.ConnectTimeout != "" {
 			if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 				connTimeout = d
+			} else {
+				logger.Warn("TaskExec", ctx.RunID(), "采集 ConnectTimeout 配置无效，使用默认值: device=%s, value=%q, err=%v", deviceIP, settings.ConnectTimeout, err)
 			}
 		}
 		if settings.CommandTimeout != "" {
 			if d, err := time.ParseDuration(settings.CommandTimeout); err == nil {
 				cmdTimeout = d
+			} else {
+				logger.Warn("TaskExec", ctx.RunID(), "采集 CommandTimeout 配置无效，使用默认值: device=%s, value=%q, err=%v", deviceIP, settings.CommandTimeout, err)
 			}
 		}
 	}
@@ -454,6 +458,9 @@ func (e *DeviceCollectExecutor) persistCollectedOutputs(
 			return 0, ctx.Context().Err()
 		}
 		if result == nil || !result.Success {
+			if result != nil {
+				logger.Warn("TaskExec", taskID, "跳过失败的拓扑采集命令输出: device=%s, cmd=%s, err=%s", deviceIP, result.CommandKey, result.ErrorMessage)
+			}
 			continue
 		}
 

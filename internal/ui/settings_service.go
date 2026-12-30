@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"sort"
 
 	"github.com/NetWeaverGo/core/internal/config"
@@ -99,7 +100,8 @@ func (s *SettingsService) SaveSettings(settings models.GlobalSettings) error {
 		logger.Info("SettingsService", "-", "已同步更新解析引擎模式: %s", settings.ParserEngineMode)
 	}
 
-	logger.Debug("SettingsService", "-", "SaveSettings 处理成功完成")
+	logger.Info("SettingsService", "-", "全局设置已保存: debug=%v, verbose=%v, parserMode=%s, sshPreset=%s",
+		settings.Debug, settings.Verbose, settings.ParserEngineMode, settings.SSHAlgorithms.PresetMode)
 	return nil
 }
 
@@ -109,12 +111,14 @@ func (s *SettingsService) EnsureConfig() ([]models.DeviceAssetListItem, []string
 	// 使用 Repository 获取设备
 	devices, err := s.repo.FindAll()
 	if err != nil {
+		logger.Error("SettingsService", "-", "EnsureConfig 查询设备列表失败: %v", err)
 		return nil, nil, err
 	}
 
 	// 获取默认命令组
 	commands, err := config.LoadDefaultCommands()
 	if err != nil {
+		logger.Error("SettingsService", "-", "EnsureConfig 加载默认命令组失败: %v", err)
 		return nil, nil, err
 	}
 
@@ -387,10 +391,12 @@ func (s *SettingsService) LogError(category, ip, message string) {
 func (s *SettingsService) GetRiskCommands() ([]models.RiskCommand, error) {
 	db := s.db
 	if db == nil {
+		logger.Warn("SettingsService", "-", "获取风险命令规则时数据库未初始化，返回默认内置规则")
 		return models.DefaultRiskCommandSeeds(), nil
 	}
 	var rules []models.RiskCommand
 	if err := db.Order("id ASC").Find(&rules).Error; err != nil {
+		logger.Error("SettingsService", "-", "查询风险命令规则失败: %v", err)
 		return nil, err
 	}
 	if len(rules) == 0 {
@@ -403,20 +409,26 @@ func (s *SettingsService) GetRiskCommands() ([]models.RiskCommand, error) {
 func (s *SettingsService) SaveRiskCommand(cmd models.RiskCommand) error {
 	db := s.db
 	if db == nil {
-		return nil
+		logger.Error("SettingsService", "-", "保存风险命令规则失败：数据库未初始化")
+		return errors.New("数据库未初始化")
 	}
+	isCreate := cmd.ID == 0
 	var err error
-	if cmd.ID == 0 {
+	if isCreate {
 		err = db.Create(&cmd).Error
 	} else {
 		err = db.Save(&cmd).Error
 	}
 	if err != nil {
+		logger.Error("SettingsService", "-", "保存风险命令规则失败: id=%d, isCreate=%v, err=%v", cmd.ID, isCreate, err)
 		return err
 	}
+	logger.Info("SettingsService", "-", "保存风险命令规则成功: id=%d, isCreate=%v, builtin=%v, enabled=%v", cmd.ID, isCreate, cmd.Builtin, cmd.Enabled)
 	// 热重载到全局内存校验器
 	if rules, qErr := s.GetRiskCommands(); qErr == nil {
 		executor.GetGlobalRiskValidator().ReloadRules(rules)
+	} else {
+		logger.Warn("SettingsService", "-", "保存风险命令规则后热重载失败: %v", qErr)
 	}
 	return nil
 }
@@ -425,15 +437,20 @@ func (s *SettingsService) SaveRiskCommand(cmd models.RiskCommand) error {
 func (s *SettingsService) DeleteRiskCommand(id uint) error {
 	db := s.db
 	if db == nil {
-		return nil
+		logger.Error("SettingsService", "-", "删除风险命令规则失败：数据库未初始化 (id=%d)", id)
+		return errors.New("数据库未初始化")
 	}
 	err := db.Where("id = ? AND builtin = ?", id, false).Delete(&models.RiskCommand{}).Error
 	if err != nil {
+		logger.Error("SettingsService", "-", "删除风险命令规则失败: id=%d, err=%v", id, err)
 		return err
 	}
+	logger.Info("SettingsService", "-", "删除自定义风险命令规则成功: id=%d", id)
 	// 热重载到全局内存校验器
 	if rules, qErr := s.GetRiskCommands(); qErr == nil {
 		executor.GetGlobalRiskValidator().ReloadRules(rules)
+	} else {
+		logger.Warn("SettingsService", "-", "删除风险命令规则后热重载失败: %v", qErr)
 	}
 	return nil
 }
@@ -442,19 +459,26 @@ func (s *SettingsService) DeleteRiskCommand(id uint) error {
 func (s *SettingsService) ResetRiskCommandRules() error {
 	db := s.db
 	if db == nil {
-		return nil
+		logger.Error("SettingsService", "-", "重置内置风险命令规则失败：数据库未初始化")
+		return errors.New("数据库未初始化")
 	}
 	if err := db.Where("builtin = ?", true).Delete(&models.RiskCommand{}).Error; err != nil {
+		logger.Error("SettingsService", "-", "清空内置风险命令规则失败: %v", err)
 		return err
 	}
-	for _, seed := range models.DefaultRiskCommandSeeds() {
+	seeds := models.DefaultRiskCommandSeeds()
+	for _, seed := range seeds {
 		if err := db.Create(&seed).Error; err != nil {
+			logger.Error("SettingsService", "-", "写入默认风险命令规则种子失败: %v", err)
 			return err
 		}
 	}
+	logger.Info("SettingsService", "-", "重置内置风险命令规则成功: count=%d", len(seeds))
 	// 热重载到全局内存校验器
 	if rules, qErr := s.GetRiskCommands(); qErr == nil {
 		executor.GetGlobalRiskValidator().ReloadRules(rules)
+	} else {
+		logger.Warn("SettingsService", "-", "重置内置风险命令规则后热重载失败: %v", qErr)
 	}
 	return nil
 }

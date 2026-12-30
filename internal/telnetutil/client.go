@@ -122,6 +122,7 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	}
 
 	addr := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
+	startTime := time.Now()
 	logger.Debug("Telnet", cfg.IP, "正在建立 Telnet 连接 -> %s (超时: %v)", addr, cfg.Timeout)
 
 	var (
@@ -137,6 +138,8 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		forwardDialer := &net.Dialer{Timeout: cfg.Timeout}
 		dialer, pErr := proxy.SOCKS5("tcp", cleanedProxy, nil, forwardDialer)
 		if pErr != nil {
+			logger.Error("Telnet", cfg.IP, "创建 SOCKS5 代理拨号器失败: addr=%s proxy=%s elapsed=%v err=%v",
+				addr, cleanedProxy, time.Since(startTime).Round(time.Millisecond), pErr)
 			return nil, fmt.Errorf("创建 SOCKS5 代理拨号器失败: %w", pErr)
 		}
 		if ctxDialer, ok := dialer.(proxy.ContextDialer); ok {
@@ -152,6 +155,8 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		if extraCloser != nil {
 			_ = extraCloser.Close()
 		}
+		logger.Error("Telnet", cfg.IP, "TCP 连接失败: addr=%s elapsed=%v err=%v",
+			addr, time.Since(startTime).Round(time.Millisecond), err)
 		return nil, fmt.Errorf("TCP 连接失败 %s: %w", addr, err)
 	}
 	logger.Verbose("Telnet", cfg.IP, "TCP 连接建立成功 -> %s", addr)
@@ -162,6 +167,8 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	// 执行协议协商（保留所有非 IAC 文本，不吞登录提示）
 	if err := c.negotiate(ctx, cfg.Timeout); err != nil {
 		_ = c.Close()
+		logger.Error("Telnet", cfg.IP, "Telnet 协商失败: addr=%s elapsed=%v err=%v",
+			addr, time.Since(startTime).Round(time.Millisecond), err)
 		return nil, fmt.Errorf("Telnet 协商失败: %w", err)
 	}
 
@@ -169,6 +176,8 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.Username != "" || cfg.Password != "" {
 		if err := c.authenticate(ctx, cfg.Username, cfg.Password, cfg.Timeout); err != nil {
 			_ = c.Close()
+			logger.Error("Telnet", cfg.IP, "Telnet 认证失败: addr=%s user=%s elapsed=%v err=%v",
+				addr, cfg.Username, time.Since(startTime).Round(time.Millisecond), err)
 			return nil, fmt.Errorf("Telnet 认证失败: %w", err)
 		}
 	}
@@ -177,7 +186,8 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		c.rawSink.WriteMarker("========== SESSION START %s %s ==========\n", time.Now().Format(time.RFC3339), addr)
 	}
 
-	logger.Debug("Telnet", cfg.IP, "Telnet 连接初始化完成 -> %s", addr)
+	logger.Info("Telnet", cfg.IP, "Telnet 连接建立成功: addr=%s user=%s elapsed=%v",
+		addr, cfg.Username, time.Since(startTime).Round(time.Millisecond))
 	return c, nil
 }
 
@@ -240,6 +250,7 @@ func (c *Client) negotiate(ctx context.Context, timeout time.Duration) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	startTime := time.Now()
 	logger.Debug("Telnet", c.ip, "开始 Telnet 协议协商")
 
 	initMsg := c.optHandler.BuildInitialNegotiation()
@@ -260,6 +271,7 @@ func (c *Client) negotiate(ctx context.Context, timeout time.Duration) error {
 	}
 	totalDeadline := time.Now().Add(totalCap)
 	idleWindow := 400 * time.Millisecond
+	endReason := "deadline"
 
 	buf := make([]byte, 1024)
 	for {
@@ -288,6 +300,7 @@ func (c *Client) negotiate(ctx context.Context, timeout time.Duration) error {
 				c.readMu.Unlock()
 
 				if hasLoginOrPasswordPrompt(snapshot) || hasStrictCommandPrompt(snapshot) {
+					endReason = "prompt_detected"
 					break
 				}
 			}
@@ -297,16 +310,18 @@ func (c *Client) negotiate(ctx context.Context, timeout time.Duration) error {
 				return ctx.Err()
 			}
 			if netErr, ok := readErr.(net.Error); ok && netErr.Timeout() {
+				endReason = "idle_timeout"
 				break
 			}
 			if readErr == io.EOF {
+				endReason = "eof"
 				break
 			}
 			return fmt.Errorf("读取协商数据失败: %w", readErr)
 		}
 	}
 
-	logger.Debug("Telnet", c.ip, "Telnet 协议协商完成")
+	logger.Debug("Telnet", c.ip, "Telnet 协议协商完成: reason=%s elapsed=%v", endReason, time.Since(startTime).Round(time.Millisecond))
 	return nil
 }
 
@@ -480,6 +495,16 @@ func (c *Client) waitForAuthStage(
 				return "", "", ctx.Err()
 			}
 			if netErr, ok := readErr.(net.Error); ok && netErr.Timeout() {
+				// 仅在发送密码前（!detectAuthFailure）才记录截断尾缓冲，防止泄露敏感回显
+				if !detectAuthFailure && logger.IsDebugEnabled() {
+					c.readMu.Lock()
+					tail := c.readBuf.String()
+					c.readMu.Unlock()
+					if len(tail) > 200 {
+						tail = tail[len(tail)-200:]
+					}
+					logger.Debug("Telnet", c.ip, "等待认证提示超时 (targets=%v, prompt=%v) tail=%q", targets, allowCommandPrompt, tail)
+				}
 				return "", "", fmt.Errorf("等待认证提示超时 (targets=%v, prompt=%v)", targets, allowCommandPrompt)
 			}
 			if readErr == io.EOF {
@@ -608,9 +633,15 @@ func (c *Client) filterIAC(data []byte) []byte {
 				if c.optHandler != nil {
 					responses := c.optHandler.HandleCommand(data[i+1], data[i+2])
 					for _, resp := range responses {
+						if logger.IsVerboseEnabled() {
+							logger.Verbose("Telnet", c.ip, "IAC 响应: rx=%s(%d) tx=%s(%d)", commandName(data[i+1]), data[i+2], commandName(resp.Command), resp.Option)
+						}
 						c.writeMu.Lock()
-						_, _ = c.conn.Write([]byte{IAC, resp.Command, resp.Option})
+						_, wErr := c.conn.Write([]byte{IAC, resp.Command, resp.Option})
 						c.writeMu.Unlock()
+						if wErr != nil {
+							logger.Warn("Telnet", c.ip, "写入 IAC 响应失败: cmd=%s opt=%d err=%v", commandName(resp.Command), resp.Option, wErr)
+						}
 					}
 				}
 				i += 3
@@ -637,9 +668,15 @@ func (c *Client) filterIAC(data []byte) []byte {
 				} else {
 					if c.optHandler != nil {
 						if resp := c.optHandler.BuildSubNegotiation(opt); resp != nil {
+							if logger.IsVerboseEnabled() {
+								logger.Verbose("Telnet", c.ip, "IAC 子协商响应: opt=%d bytes=%d", opt, len(resp))
+							}
 							c.writeMu.Lock()
-							_, _ = c.conn.Write(resp)
+							_, wErr := c.conn.Write(resp)
 							c.writeMu.Unlock()
+							if wErr != nil {
+								logger.Warn("Telnet", c.ip, "写入 IAC 子协商失败: opt=%d err=%v", opt, wErr)
+							}
 						}
 					}
 					i = j
@@ -754,7 +791,11 @@ func (c *Client) Close() error {
 	if c.rawSink != nil {
 		c.rawSink.WriteMarker("\n========== SESSION END %s ==========\n", time.Now().Format(time.RFC3339))
 	}
-	logger.Debug("Telnet", c.ip, "Telnet 连接已关闭")
+	if err != nil {
+		logger.Warn("Telnet", c.ip, "关闭 Telnet 连接时出现错误: %v", err)
+	} else {
+		logger.Debug("Telnet", c.ip, "Telnet 连接已关闭")
+	}
 	return err
 }
 
@@ -768,13 +809,16 @@ func (c *Client) SendCommand(cmd string) (string, error) {
 	if c.rawSink != nil {
 		c.rawSink.WriteMarker("\n[%s] >>> %s\n", time.Now().Format("15:04:05"), cmd)
 	}
-	_, err := fmt.Fprintf(c.conn, "%s\r\n", cmd)
+	nWritten, err := fmt.Fprintf(c.conn, "%s\r\n", cmd)
 	c.writeMu.Unlock()
 	if err != nil {
+		logger.Error("Telnet", c.ip, "SendCommand 写入失败: bytes=%d err=%v", nWritten, err)
 		return "", fmt.Errorf("发送命令失败: %w", err)
 	}
 
-	logger.Verbose("Telnet", c.ip, "已发送命令: %s", cmd)
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("Telnet", c.ip, "SendCommand 写入成功: bytes=%d", nWritten)
+	}
 	time.Sleep(200 * time.Millisecond)
 
 	c.readMu.Lock()
@@ -793,6 +837,11 @@ func (c *Client) SendCommand(cmd string) (string, error) {
 			response = append(response, filtered...)
 		}
 		if readErr != nil {
+			if netErr, ok := readErr.(net.Error); !ok || !netErr.Timeout() {
+				if readErr != io.EOF {
+					logger.Warn("Telnet", c.ip, "SendCommand 读取响应异常: %v", readErr)
+				}
+			}
 			break
 		}
 	}
@@ -813,7 +862,10 @@ func (c *Client) SendRawBytes(data []byte) error {
 	if c.rawSink != nil {
 		c.rawSink.WriteMarker("\n[%s] >>> [RAW] %q\n", time.Now().Format("15:04:05"), string(data))
 	}
-	_, err := c.conn.Write(data)
+	n, err := c.conn.Write(data)
+	if err != nil {
+		logger.Error("Telnet", c.ip, "SendRawBytes 写入失败: bytes=%d err=%v", n, err)
+	}
 	return err
 }
 

@@ -64,6 +64,7 @@ func (s *InspectionService) ListInspectionTemplates() ([]models.InspectionTempla
 	}
 	var templates []models.InspectionTemplate
 	if err := s.db.Order("name asc").Find(&templates).Error; err != nil {
+		logger.Error("InspectionService", "-", "查询巡检模板列表失败: %v", err)
 		return nil, fmt.Errorf("查询巡检模板失败: %w", err)
 	}
 	return templates, nil
@@ -72,10 +73,12 @@ func (s *InspectionService) ListInspectionTemplates() ([]models.InspectionTempla
 // GetInspectionTemplate 获取指定巡检模板详情
 func (s *InspectionService) GetInspectionTemplate(id string) (*models.InspectionTemplate, error) {
 	if s.db == nil {
+		logger.Error("InspectionService", "-", "查询巡检模板详情失败：数据库未初始化 (id=%s)", id)
 		return nil, fmt.Errorf("数据库未初始化")
 	}
 	var tpl models.InspectionTemplate
 	if err := s.db.Where("id = ?", id).First(&tpl).Error; err != nil {
+		logger.Error("InspectionService", "-", "查询巡检模板详情失败: id=%s, err=%v", id, err)
 		return nil, fmt.Errorf("查询巡检模板失败: %w", err)
 	}
 	return &tpl, nil
@@ -84,10 +87,12 @@ func (s *InspectionService) GetInspectionTemplate(id string) (*models.Inspection
 // SaveInspectionTemplate 创建或保存巡检模板
 func (s *InspectionService) SaveInspectionTemplate(tpl models.InspectionTemplate) error {
 	if s.db == nil {
+		logger.Error("InspectionService", "-", "保存巡检模板失败：数据库未初始化")
 		return fmt.Errorf("数据库未初始化")
 	}
 	tpl.Name = strings.TrimSpace(tpl.Name)
 	if tpl.Name == "" {
+		logger.Warn("InspectionService", "-", "保存巡检模板校验失败：模板名称为空")
 		return fmt.Errorf("模板名称不能为空")
 	}
 
@@ -95,6 +100,7 @@ func (s *InspectionService) SaveInspectionTemplate(tpl models.InspectionTemplate
 	// Children 递归去重，避免脏数据写入 groups JSON 列。
 	if len(tpl.Groups) > 0 {
 		if err := validateInspectionGroups(tpl.Groups, s.loadTemplateItemCodes(tpl.ID)); err != nil {
+			logger.Warn("InspectionService", "-", "保存巡检模板分组校验失败: id=%s, err=%v", tpl.ID, err)
 			return err
 		}
 		tpl.Groups = normalizeInspectionGroups(tpl.Groups)
@@ -104,11 +110,21 @@ func (s *InspectionService) SaveInspectionTemplate(tpl models.InspectionTemplate
 		tpl.ID = "tpl-" + uuid.New().String()[:8]
 		tpl.CreatedAt = time.Now()
 		tpl.UpdatedAt = time.Now()
-		return s.db.Create(&tpl).Error
+		if err := s.db.Create(&tpl).Error; err != nil {
+			logger.Error("InspectionService", "-", "创建巡检模板失败: name=%s, err=%v", tpl.Name, err)
+			return err
+		}
+		logger.Info("InspectionService", "-", "创建巡检模板成功: id=%s, name=%s", tpl.ID, tpl.Name)
+		return nil
 	}
 
 	tpl.UpdatedAt = time.Now()
-	return s.db.Save(&tpl).Error
+	if err := s.db.Save(&tpl).Error; err != nil {
+		logger.Error("InspectionService", "-", "更新巡检模板失败: id=%s, name=%s, err=%v", tpl.ID, tpl.Name, err)
+		return err
+	}
+	logger.Info("InspectionService", "-", "更新巡检模板成功: id=%s, name=%s", tpl.ID, tpl.Name)
+	return nil
 }
 
 // loadTemplateItemCodes 加载模板已有检查项的 Code 集合，用于分组树 ItemCodes 校验。
@@ -202,14 +218,20 @@ func dedupeStrings(in []string) []string {
 // DeleteInspectionTemplate 删除巡检模板及其关联项
 func (s *InspectionService) DeleteInspectionTemplate(id string) error {
 	if s.db == nil {
+		logger.Error("InspectionService", "-", "删除巡检模板失败：数据库未初始化 (id=%s)", id)
 		return fmt.Errorf("数据库未初始化")
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("template_id = ?", id).Delete(&models.InspectionItem{}).Error; err != nil {
 			return err
 		}
 		return tx.Where("id = ?", id).Delete(&models.InspectionTemplate{}).Error
-	})
+	}); err != nil {
+		logger.Error("InspectionService", "-", "删除巡检模板失败: id=%s, err=%v", id, err)
+		return err
+	}
+	logger.Info("InspectionService", "-", "删除巡检模板成功: id=%s", id)
+	return nil
 }
 
 // ListInspectionItems 获取指定模板的所有检查项
@@ -223,6 +245,7 @@ func (s *InspectionService) ListInspectionItems(templateID string) ([]models.Ins
 		query = query.Where("template_id = ?", templateID)
 	}
 	if err := query.Order("order_num asc, id asc").Find(&items).Error; err != nil {
+		logger.Error("InspectionService", "-", "查询巡检项列表失败: templateID=%s, err=%v", templateID, err)
 		return nil, fmt.Errorf("查询巡检项失败: %w", err)
 	}
 	return items, nil
@@ -231,44 +254,69 @@ func (s *InspectionService) ListInspectionItems(templateID string) ([]models.Ins
 // SaveInspectionItem 创建或保存巡检项
 func (s *InspectionService) SaveInspectionItem(item models.InspectionItem) error {
 	if s.db == nil {
+		logger.Error("InspectionService", "-", "保存巡检项失败：数据库未初始化")
 		return fmt.Errorf("数据库未初始化")
 	}
 	item.Name = strings.TrimSpace(item.Name)
 	item.Code = strings.TrimSpace(item.Code)
 	item.CommandKey = strings.TrimSpace(item.CommandKey)
 	if item.Name == "" || item.Code == "" || item.CommandKey == "" {
+		logger.Warn("InspectionService", "-", "保存巡检项校验失败：名称、编码或执行命令为空 (templateID=%s, code=%s)", item.TemplateID, item.Code)
 		return fmt.Errorf("巡检项名称、编码与执行命令均不能为空")
 	}
 
 	if item.ID > 0 {
 		item.UpdatedAt = time.Now()
-		return s.db.Save(&item).Error
+		if err := s.db.Save(&item).Error; err != nil {
+			logger.Error("InspectionService", "-", "更新巡检项失败: id=%d, code=%s, err=%v", item.ID, item.Code, err)
+			return err
+		}
+		logger.Info("InspectionService", "-", "更新巡检项成功: id=%d, templateID=%s, code=%s, enabled=%v", item.ID, item.TemplateID, item.Code, item.Enabled)
+		return nil
 	}
 
 	item.CreatedAt = time.Now()
 	item.UpdatedAt = time.Now()
-	return s.db.Create(&item).Error
+	if err := s.db.Create(&item).Error; err != nil {
+		logger.Error("InspectionService", "-", "创建巡检项失败: templateID=%s, code=%s, err=%v", item.TemplateID, item.Code, err)
+		return err
+	}
+	logger.Info("InspectionService", "-", "创建巡检项成功: id=%d, templateID=%s, code=%s, enabled=%v", item.ID, item.TemplateID, item.Code, item.Enabled)
+	return nil
 }
 
 // DeleteInspectionItem 删除指定巡检项
 func (s *InspectionService) DeleteInspectionItem(id uint) error {
 	if s.db == nil {
+		logger.Error("InspectionService", "-", "删除巡检项失败：数据库未初始化 (id=%d)", id)
 		return fmt.Errorf("数据库未初始化")
 	}
-	return s.db.Delete(&models.InspectionItem{}, id).Error
+	if err := s.db.Delete(&models.InspectionItem{}, id).Error; err != nil {
+		logger.Error("InspectionService", "-", "删除巡检项失败: id=%d, err=%v", id, err)
+		return err
+	}
+	logger.Info("InspectionService", "-", "删除巡检项成功: id=%d", id)
+	return nil
 }
 
 // ToggleInspectionItemEnabled 切换巡检项启用/禁用状态
 func (s *InspectionService) ToggleInspectionItemEnabled(id uint, enabled bool) error {
 	if s.db == nil {
+		logger.Error("InspectionService", "-", "切换巡检项状态失败：数据库未初始化 (id=%d)", id)
 		return fmt.Errorf("数据库未初始化")
 	}
-	return s.db.Model(&models.InspectionItem{}).Where("id = ?", id).Update("enabled", enabled).Error
+	if err := s.db.Model(&models.InspectionItem{}).Where("id = ?", id).Update("enabled", enabled).Error; err != nil {
+		logger.Error("InspectionService", "-", "切换巡检项状态失败: id=%d, enabled=%v, err=%v", id, enabled, err)
+		return err
+	}
+	logger.Info("InspectionService", "-", "切换巡检项状态成功: id=%d, enabled=%v", id, enabled)
+	return nil
 }
 
 // TriggerInspection 触发巡检任务
 func (s *InspectionService) TriggerInspection(templateID string, deviceIPs []string, concurrency int) (string, error) {
 	if s.taskexec == nil {
+		logger.Error("InspectionService", "-", "触发巡检任务失败：任务执行服务未初始化")
 		return "", fmt.Errorf("任务执行服务未初始化")
 	}
 
@@ -283,6 +331,7 @@ func (s *InspectionService) TriggerInspection(templateID string, deviceIPs []str
 	}
 
 	if len(cleanIPs) == 0 {
+		logger.Warn("InspectionService", "-", "触发巡检任务校验失败：未选择设备")
 		return "", fmt.Errorf("至少需要选择一台设备进行巡检")
 	}
 
@@ -351,6 +400,7 @@ func (s *InspectionService) GetInspectionResults(runID, deviceIP, status, severi
 
 	var results []models.InspectionResult
 	if err := query.Order("device_ip asc, id asc").Find(&results).Error; err != nil {
+		logger.Error("InspectionService", deviceIP, "查询巡检结果失败: runID=%s, status=%s, severity=%s, err=%v", targetRunID, status, severity, err)
 		return nil, fmt.Errorf("查询巡检结果失败: %w", err)
 	}
 	return results, nil
@@ -381,6 +431,7 @@ func (s *InspectionService) GetInspectionSummary(runID string) (*InspectionSumma
 		query = query.Where("run_id = ?", targetRunID)
 	}
 	if err := query.Find(&results).Error; err != nil {
+		logger.Error("InspectionService", targetRunID, "查询巡检指标汇总数据失败: %v", err)
 		return nil, fmt.Errorf("查询巡检指标数据失败: %w", err)
 	}
 
@@ -477,6 +528,9 @@ func (s *InspectionService) ListRecentInspectionRuns(limit int) ([]taskexec.Task
 		Order("created_at desc").
 		Limit(limit).
 		Find(&runs).Error
+	if err != nil {
+		logger.Error("InspectionService", "-", "查询最近巡检运行记录失败: limit=%d, err=%v", limit, err)
+	}
 	return runs, err
 }
 
@@ -488,14 +542,17 @@ func (s *InspectionService) ExportInspectionCSV(runID string) (string, error) {
 	}
 	csvText, err := inspection.ExportInspectionResultsCSV(results)
 	if err != nil {
+		logger.Error("InspectionService", runID, "生成巡检报告 CSV 失败: %v", err)
 		return "", err
 	}
 	// 导出前脱敏（P0-1）：先应用全局 + 分厂商/通用规则掩码，再执行自检兜底
 	csvText = report.SanitizeContent("", "", "", csvText)
 	// 导出前脱敏自检：命中未脱敏敏感内容则阻断导出（规划方案 §5.2 P1-6）
 	if err := report.ValidateExportContent(csvText); err != nil {
+		logger.Error("InspectionService", runID, "导出巡检报告 CSV 被 DLP 合规校验阻断: %v", err)
 		return "", err
 	}
+	logger.Info("InspectionService", runID, "导出巡检报告 CSV 完成: rows=%d, bytes=%d", len(results), len(csvText))
 	return csvText, nil
 }
 
@@ -507,14 +564,17 @@ func (s *InspectionService) ExportInspectionJSON(runID string) (string, error) {
 	}
 	jsonText, err := inspection.ExportInspectionResultsJSON(results)
 	if err != nil {
+		logger.Error("InspectionService", runID, "生成巡检报告 JSON 失败: %v", err)
 		return "", err
 	}
 	// 导出前脱敏（P0-1）：先应用全局 + 分厂商/通用规则掩码，再执行自检兜底
 	jsonText = report.SanitizeContent("", "", "", jsonText)
 	// 导出前脱敏自检：命中未脱敏敏感内容则阻断导出（规划方案 §5.2 P1-6）
 	if err := report.ValidateExportContent(jsonText); err != nil {
+		logger.Error("InspectionService", runID, "导出巡检报告 JSON 被 DLP 合规校验阻断: %v", err)
 		return "", err
 	}
+	logger.Info("InspectionService", runID, "导出巡检报告 JSON 完成: rows=%d, bytes=%d", len(results), len(jsonText))
 	return jsonText, nil
 }
 
@@ -526,7 +586,7 @@ func (s *InspectionService) loadItemTexts(locale string) map[string]models.Inspe
 	}
 	var rows []models.InspectionItemText
 	if err := s.db.Where("locale = ?", locale).Find(&rows).Error; err != nil {
-		logger.Warn("Inspection", "-", "加载巡检多语言文案失败: locale=%s, err=%v", locale, err)
+		logger.Warn("InspectionService", "-", "加载巡检多语言文案失败: locale=%s, err=%v", locale, err)
 		return nil
 	}
 	out := make(map[string]models.InspectionItemText, len(rows))
@@ -550,14 +610,17 @@ func (s *InspectionService) ExportInspectionCSVWithLocale(runID string, locale s
 	}
 	csvText, err := inspection.ExportInspectionResultsCSVWithLocale(results, locale, s.loadItemTexts(locale))
 	if err != nil {
+		logger.Error("InspectionService", runID, "按语言生成巡检报告 CSV 失败: locale=%s, err=%v", locale, err)
 		return "", err
 	}
 	// 导出前脱敏（P0-1）：先应用全局 + 分厂商/通用规则掩码，再执行自检兜底
 	csvText = report.SanitizeContent("", "", "", csvText)
 	// 导出前脱敏自检：命中未脱敏敏感内容则阻断导出（规划方案 §5.2 P1-6）
 	if err := report.ValidateExportContent(csvText); err != nil {
+		logger.Error("InspectionService", runID, "按语言导出巡检报告 CSV 被 DLP 合规校验阻断: locale=%s, err=%v", locale, err)
 		return "", err
 	}
+	logger.Info("InspectionService", runID, "按语言导出巡检报告 CSV 完成: locale=%s, rows=%d, bytes=%d", locale, len(results), len(csvText))
 	return csvText, nil
 }
 
@@ -569,14 +632,17 @@ func (s *InspectionService) ExportInspectionJSONWithLocale(runID string, locale 
 	}
 	jsonText, err := inspection.ExportInspectionResultsJSONWithLocale(results, locale, s.loadItemTexts(locale))
 	if err != nil {
+		logger.Error("InspectionService", runID, "按语言生成巡检报告 JSON 失败: locale=%s, err=%v", locale, err)
 		return "", err
 	}
 	// 导出前脱敏（P0-1）：先应用全局 + 分厂商/通用规则掩码，再执行自检兜底
 	jsonText = report.SanitizeContent("", "", "", jsonText)
 	// 导出前脱敏自检：命中未脱敏敏感内容则阻断导出（规划方案 §5.2 P1-6）
 	if err := report.ValidateExportContent(jsonText); err != nil {
+		logger.Error("InspectionService", runID, "按语言导出巡检报告 JSON 被 DLP 合规校验阻断: locale=%s, err=%v", locale, err)
 		return "", err
 	}
+	logger.Info("InspectionService", runID, "按语言导出巡检报告 JSON 完成: locale=%s, rows=%d, bytes=%d", locale, len(results), len(jsonText))
 	return jsonText, nil
 }
 
@@ -589,7 +655,13 @@ func (s *InspectionService) ListDSLRules(category string) ([]*inspection.DSLRule
 // ExportDSLRules 导出所有 DSL 巡检规则为 JSON 文本
 func (s *InspectionService) ExportDSLRules() (string, error) {
 	interp := inspection.GetGlobalDSLInterpreter()
-	return interp.ExportRulesJSON()
+	jsonText, err := interp.ExportRulesJSON()
+	if err != nil {
+		logger.Error("InspectionService", "-", "导出 DSL 巡检规则失败: %v", err)
+		return "", err
+	}
+	logger.Info("InspectionService", "-", "导出 DSL 巡检规则完成: bytes=%d", len(jsonText))
+	return jsonText, nil
 }
 
 // ImportDSLRules 导入 DSL 巡检规则 JSON 文本
@@ -597,13 +669,15 @@ func (s *InspectionService) ImportDSLRules(jsonData string) (int, error) {
 	interp := inspection.GetGlobalDSLInterpreter()
 	count, err := interp.ImportRulesJSON([]byte(jsonData))
 	if err != nil {
+		logger.Error("InspectionService", "-", "导入 DSL 巡检规则失败: %v", err)
 		return count, err
 	}
 	// P2-8：持久化导入规则，重启后由 main 启动流程自动恢复
 	if path := inspection.DefaultImportedRulesPath(config.GetPathManager().GetStorageRoot()); path != "" {
 		if saveErr := inspection.SaveImportedRules(path); saveErr != nil {
-			logger.Warn("Inspection", "-", "导入规则持久化失败（本次运行仍生效）: %v", saveErr)
+			logger.Warn("InspectionService", "-", "导入规则持久化失败（本次运行仍生效）: %v", saveErr)
 		}
 	}
+	logger.Info("InspectionService", "-", "导入 DSL 巡检规则成功: count=%d", count)
 	return count, nil
 }

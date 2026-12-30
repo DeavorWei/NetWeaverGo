@@ -380,7 +380,7 @@ func EnsureBOMWatchlistSeeds(db *gorm.DB) error {
 		Columns:   []clause.Column{{Name: "item"}},
 		DoNothing: true,
 	}).Create(&seeds).Error; txErr != nil {
-		logger.Warn("CEAS", "-", "初始化 BOM 观察清单种子失败: %v", txErr)
+		logger.Error("CEAS", "-", "初始化 BOM 观察清单种子失败: %v", txErr)
 		return txErr
 	}
 

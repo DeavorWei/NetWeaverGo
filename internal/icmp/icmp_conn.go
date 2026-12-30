@@ -22,6 +22,7 @@ func (m *connManager) getOrCreate() (*icmp.PacketConn, error) {
 	}
 	c, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 	if err != nil {
+		logger.Error("ICMP", "-", "创建 ICMP raw socket 连接失败: %v", err)
 		return nil, fmt.Errorf("failed to listen on ip4:icmp: %w", err)
 	}
 	m.conn = c

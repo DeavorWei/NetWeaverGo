@@ -2,8 +2,11 @@ package connutil
 
 import (
 	"fmt"
+	"net"
+	"strings"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/telnetutil"
 )
 
@@ -36,7 +39,14 @@ func (a *TelnetConnectionAdapter) Close() error {
 // SendCommand 只发送命令，不读取响应（与 SSHConnectionAdapter 行为一致）。
 // 响应由 StreamEngine 通过 Read 消费。
 func (a *TelnetConnectionAdapter) SendCommand(cmd string) (string, error) {
-	_, err := fmt.Fprintf(a.client, "%s\r\n", cmd)
+	n, err := fmt.Fprintf(a.client, "%s\r\n", cmd)
+	if err != nil {
+		hostIP := strings.Trim(strings.TrimSpace(a.client.RemoteAddr()), "[]")
+		if host, _, splitErr := net.SplitHostPort(hostIP); splitErr == nil && host != "" {
+			hostIP = host
+		}
+		logger.Error("Telnet", hostIP, "SendCommand 写入失败: bytes=%d err=%v", n, err)
+	}
 	return "", err
 }
 

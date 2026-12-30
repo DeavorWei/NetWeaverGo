@@ -50,6 +50,10 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
+import { createModuleLogger } from "@/utils/logger";
+import { isLoggedError } from "@/shared/api/invoke";
+
+const log = createModuleLogger("FileOperationButtons");
 import { ExternalLink, FolderOpen } from "@lucide/vue";
 import { Button, Tooltip } from "@/shared/components/ui";
 import { toast } from "@/shared/composables/useToast";
@@ -93,9 +97,11 @@ const handleOpenFile = async () => {
     });
 
     if (result && !result.success) {
+      log.warn(`打开文件返回失败: runId=${props.runId}, fileType=${props.fileType}, msg=${result.message}`);
       toast.error(result.message || "打开文件失败");
     }
   } catch (error: unknown) {
+    if (!isLoggedError(error)) log.error(`打开文件失败: runId=${props.runId}, fileType=${props.fileType}`, error);
     toast.error(`打开${fileTypeText.value}失败: ${String(error)}`);
   }
 };
@@ -110,9 +116,11 @@ const handleOpenFolder = async () => {
     });
 
     if (result && !result.success) {
+      log.warn(`打开文件夹返回失败: runId=${props.runId}, fileType=${props.fileType}, msg=${result.message}`);
       toast.error(result.message || "打开文件夹失败");
     }
   } catch (error: unknown) {
+    if (!isLoggedError(error)) log.error(`打开文件夹失败: runId=${props.runId}, fileType=${props.fileType}`, error);
     toast.error(`打开文件夹失败: ${String(error)}`);
   }
 };

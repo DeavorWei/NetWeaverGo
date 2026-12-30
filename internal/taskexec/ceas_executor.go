@@ -50,7 +50,8 @@ func (e *CEASExecutor) Kind() string {
 
 // Run 执行CEAS硬件清单阶段
 func (e *CEASExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
-	logger.Info("CEASExecutor", ctx.RunID(), "开始执行CEAS硬件采集阶段: stage=%s, units=%d, concurrency=%d", stage.Name, len(stage.Units), stage.Concurrency)
+	stageStart := time.Now()
+	logger.Info("CEASExecutor", ctx.RunID(), "开始执行CEAS硬件采集阶段: stage=%s, name=%s, units=%d, concurrency=%d", stage.ID, stage.Name, len(stage.Units), stage.Concurrency)
 
 	concurrency := stage.Concurrency
 	if concurrency <= 0 {
@@ -129,7 +130,8 @@ loop:
 	}
 
 	wg.Wait()
-	logger.Info("CEASExecutor", ctx.RunID(), "CEAS stage completed: success=%d, failed=%d, cancelled=%d", completedCount, failedCount, cancelledCount)
+	logger.Info("CEASExecutor", ctx.RunID(), "CEAS 硬件采集阶段完成: stage=%s, success=%d, failed=%d, cancelled=%d, elapsed=%s",
+		stage.ID, completedCount, failedCount, cancelledCount, time.Since(stageStart).Round(time.Millisecond))
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
@@ -164,9 +166,11 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	defer func() { _ = runtimeLogger.Close(scope) }()
 	logSession := runtimeLogger.Session(scope)
 
+	taskID := ctx.RunID()
 	device, err := e.repo.FindByIP(deviceIP)
 	if err != nil {
 		errMsg := fmt.Sprintf("device not found: %v", err)
+		logger.Error("CEASExecutor", taskID, "查找设备失败: unit=%s, device=%s, err=%v", unit.ID, deviceIP, err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入CEAS设备不存在状态", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordDeviceMissing, fmt.Sprintf("CEAS采集设备不存在: %v", err), 0, 0)
 		return fmt.Errorf("device not found: %w", err)
@@ -176,6 +180,7 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, logSession, ctx.RunID(), "", nil)
 	if optErr != nil {
 		errMsg := optErr.Error()
+		logger.Error("CEASExecutor", taskID, "构建设备连接配置失败: unit=%s, device=%s, err=%v", unit.ID, deviceIP, optErr)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "连接路由配置错误", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
 		return optErr
@@ -197,6 +202,8 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	if settings != nil && settings.ConnectTimeout != "" {
 		if d, err := time.ParseDuration(settings.ConnectTimeout); err == nil {
 			connTimeout = d
+		} else {
+			logger.Warn("CEASExecutor", taskID, "ConnectTimeout 配置无效，使用默认值: device=%s, value=%q, err=%v", deviceIP, settings.ConnectTimeout, err)
 		}
 	}
 
@@ -208,6 +215,7 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during connect", intPtrLocal(0))
 		}
 		errMsg := fmt.Sprintf("连接失败: %v", err)
+		logger.Error("CEASExecutor", taskID, "连接设备失败: unit=%s, device=%s, err=%v", unit.ID, deviceIP, err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入连接失败状态", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
 		return fmt.Errorf("连接失败: %w", err)
@@ -235,6 +243,9 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during collect elabel fallback", intPtrLocal(0))
 		} else {
 			// 尝试 fallback 2: 提权至 diagnose 视图执行 (对应 eDeskPro viewname=diagnose)
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("CEASExecutor", taskID, "display elabel 回退至 diagnose 视图执行: device=%s, unit=%s", deviceIP, unit.ID)
+			}
 			_, _ = exec.ExecuteCommandSync(ctx.Context(), "system-view", 10*time.Second)
 			_, _ = exec.ExecuteCommandSync(ctx.Context(), "diagnose", 10*time.Second)
 			if diagOutput, diagErr := exec.ExecuteCommandSync(ctx.Context(), "display elabel", cmdTimeout); diagErr == nil && !strings.Contains(diagOutput, "Unrecognized command") && len(diagOutput) > 30 {
@@ -253,28 +264,37 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during collect elabel", intPtrLocal(0))
 		}
 		errMsg := fmt.Sprintf("执行电子标签命令失败: %v", err)
+		logger.Error("CEASExecutor", taskID, "执行电子标签命令失败: unit=%s, device=%s, cmd=%s, err=%v", unit.ID, deviceIP, elabelCmd, err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入命令失败状态", nil)
 		return fmt.Errorf("执行电子标签命令失败: %w", err)
 	}
 
 	// 2. 采集 ESN
 	emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeStepStarted, EventLevelInfo, "正在采集设备序列号(display esn)...")
-	esnOutput, _ := exec.ExecuteCommandSync(ctx.Context(), "display esn", 30*time.Second)
+	esnOutput, esnErr := exec.ExecuteCommandSync(ctx.Context(), "display esn", 30*time.Second)
+	if esnErr != nil {
+		logger.Warn("CEASExecutor", taskID, "采集 display esn 失败: unit=%s, device=%s, err=%v", unit.ID, deviceIP, esnErr)
+	}
 
 	// 3. 产物持久化（原始回显文本保存）
-	taskID := ctx.RunID()
 	elabelPath := e.pathManager.GetCEASRawFilePath(taskID, deviceIP, "display_elabel")
-	if err := os.MkdirAll(filepath.Dir(elabelPath), 0755); err == nil {
-		_ = os.WriteFile(elabelPath, []byte(elabelOutput), 0644)
+	if mkErr := os.MkdirAll(filepath.Dir(elabelPath), 0755); mkErr != nil {
+		logger.Warn("CEASExecutor", taskID, "创建 elabel 产物目录失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, elabelPath, mkErr)
+	} else if wrErr := os.WriteFile(elabelPath, []byte(elabelOutput), 0644); wrErr != nil {
+		logger.Warn("CEASExecutor", taskID, "写入 elabel 产物文件失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, elabelPath, wrErr)
+	} else {
+		_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASCmdEcho), fmt.Sprintf("%s:display_elabel", deviceIP), elabelPath)
 	}
-	_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASCmdEcho), fmt.Sprintf("%s:display_elabel", deviceIP), elabelPath)
 
 	if strings.TrimSpace(esnOutput) != "" {
 		esnPath := e.pathManager.GetCEASRawFilePath(taskID, deviceIP, "display_esn")
-		if err := os.MkdirAll(filepath.Dir(esnPath), 0755); err == nil {
-			_ = os.WriteFile(esnPath, []byte(esnOutput), 0644)
+		if mkErr := os.MkdirAll(filepath.Dir(esnPath), 0755); mkErr != nil {
+			logger.Warn("CEASExecutor", taskID, "创建 esn 产物目录失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, esnPath, mkErr)
+		} else if wrErr := os.WriteFile(esnPath, []byte(esnOutput), 0644); wrErr != nil {
+			logger.Warn("CEASExecutor", taskID, "写入 esn 产物文件失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, esnPath, wrErr)
+		} else {
+			_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASCmdEcho), fmt.Sprintf("%s:display_esn", deviceIP), esnPath)
 		}
-		_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASCmdEcho), fmt.Sprintf("%s:display_esn", deviceIP), esnPath)
 	}
 
 	// 4. 解析 elabel 与提取 ESN
@@ -288,6 +308,7 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 	metrics.Default.Inc(taskID, "ceas.node_count", int64(len(tree.AllNodes)))
 	if len(tree.AllNodes) == 0 {
 		metrics.Default.Inc(taskID, "ceas.parse_fail", 1)
+		logger.Warn("CEASExecutor", taskID, "elabel 解析未提取到任何硬件节点: device=%s, unit=%s, outputLen=%d", deviceIP, unit.ID, len(elabelOutput))
 	}
 	esn := ceas.ExtractESN(device.Vendor, modelToUse, elabelOutput, esnOutput)
 	if esn != "" {
@@ -298,12 +319,17 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 
 	// 4.1 产物持久化：ceas_data (硬件树 JSON) 与 ceas_baseinfo (设备基础信息)
 	treeJSON, errTree := json.Marshal(tree)
-	if errTree == nil {
+	if errTree != nil {
+		logger.Warn("CEASExecutor", taskID, "序列化 ceas_data JSON 失败: device=%s, unit=%s, err=%v", deviceIP, unit.ID, errTree)
+	} else {
 		dataPath := e.pathManager.GetCEASRawFilePath(taskID, deviceIP, "ceas_data")
-		if err := os.MkdirAll(filepath.Dir(dataPath), 0755); err == nil {
-			_ = os.WriteFile(dataPath, treeJSON, 0644)
+		if mkErr := os.MkdirAll(filepath.Dir(dataPath), 0755); mkErr != nil {
+			logger.Warn("CEASExecutor", taskID, "创建 ceas_data 产物目录失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, dataPath, mkErr)
+		} else if wrErr := os.WriteFile(dataPath, treeJSON, 0644); wrErr != nil {
+			logger.Warn("CEASExecutor", taskID, "写入 ceas_data 产物文件失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, dataPath, wrErr)
+		} else {
+			_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASData), fmt.Sprintf("%s:ceas_data", deviceIP), dataPath)
 		}
-		_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASData), fmt.Sprintf("%s:ceas_data", deviceIP), dataPath)
 	}
 
 	baseInfo := map[string]interface{}{
@@ -317,19 +343,27 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 		"collected_at": time.Now().Format(time.RFC3339),
 	}
 	baseInfoJSON, errBase := json.Marshal(baseInfo)
-	if errBase == nil {
+	if errBase != nil {
+		logger.Warn("CEASExecutor", taskID, "序列化 ceas_baseinfo JSON 失败: device=%s, unit=%s, err=%v", deviceIP, unit.ID, errBase)
+	} else {
 		baseInfoPath := e.pathManager.GetCEASRawFilePath(taskID, deviceIP, "ceas_baseinfo")
-		if err := os.MkdirAll(filepath.Dir(baseInfoPath), 0755); err == nil {
-			_ = os.WriteFile(baseInfoPath, baseInfoJSON, 0644)
+		if mkErr := os.MkdirAll(filepath.Dir(baseInfoPath), 0755); mkErr != nil {
+			logger.Warn("CEASExecutor", taskID, "创建 ceas_baseinfo 产物目录失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, baseInfoPath, mkErr)
+		} else if wrErr := os.WriteFile(baseInfoPath, baseInfoJSON, 0644); wrErr != nil {
+			logger.Warn("CEASExecutor", taskID, "写入 ceas_baseinfo 产物文件失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, baseInfoPath, wrErr)
+		} else {
+			_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASBaseInfo), fmt.Sprintf("%s:ceas_baseinfo", deviceIP), baseInfoPath)
 		}
-		_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASBaseInfo), fmt.Sprintf("%s:ceas_baseinfo", deviceIP), baseInfoPath)
 	}
 
 	// 5. 写入 task_ceas_nodes 数据库表（事务隔离，按设备IP清理历史，避免多轮采集节点膨胀）
 	if e.db != nil {
 		dbNodes := make([]models.TaskCEASNode, 0, len(tree.AllNodes))
 		for _, n := range tree.AllNodes {
-			attrsJSON, _ := json.Marshal(n.Attrs)
+			attrsJSON, mErr := json.Marshal(n.Attrs)
+			if mErr != nil {
+				logger.Warn("CEASExecutor", taskID, "序列化节点属性失败: device=%s, nodeID=%s, err=%v", deviceIP, n.ID, mErr)
+			}
 			dbNodes = append(dbNodes, models.TaskCEASNode{
 				TaskRunID:    taskID,
 				DeviceIP:     deviceIP,
@@ -362,29 +396,40 @@ func (e *CEASExecutor) executeCEASUnit(ctx RuntimeContext, stageID string, unit 
 			return nil
 		})
 		if errTx != nil {
-			logger.Error("CEASExecutor", taskID, "写入 TaskCEASNode 数据库事务失败: %v", errTx)
+			logger.Error("CEASExecutor", taskID, "写入 TaskCEASNode 数据库事务失败: device=%s, unit=%s, err=%v", deviceIP, unit.ID, errTx)
 		}
 
 		// 回写资产与运行设备 ESN
 		if esn != "" {
 			if err := e.db.Model(&models.DeviceAsset{}).Where("ip = ?", deviceIP).Update("esn", esn).Error; err != nil {
-				logger.Warn("CEASExecutor", taskID, "更新设备资产 ESN 失败: %v", err)
+				logger.Warn("CEASExecutor", taskID, "更新设备资产 ESN 失败: device=%s, unit=%s, err=%v", deviceIP, unit.ID, err)
 			}
-			_ = e.db.Model(&TaskRunDevice{}).Where("task_run_id = ? AND device_ip = ?", taskID, deviceIP).Update("esn", esn).Error
+			if err := e.db.Model(&TaskRunDevice{}).Where("task_run_id = ? AND device_ip = ?", taskID, deviceIP).Update("esn", esn).Error; err != nil {
+				logger.Warn("CEASExecutor", taskID, "更新运行设备 ESN 失败: device=%s, unit=%s, err=%v", deviceIP, unit.ID, err)
+			}
 		}
 
 		// 6. BOM 白名单比对与预警产物
 		var watchlist []models.BOMWatchlistItem
-		if err := e.db.Where("enabled = ?", true).Find(&watchlist).Error; err == nil && len(watchlist) > 0 {
+		if err := e.db.Where("enabled = ?", true).Find(&watchlist).Error; err != nil {
+			logger.Warn("CEASExecutor", taskID, "查询 BOMWatchlistItem 失败: device=%s, unit=%s, err=%v", deviceIP, unit.ID, err)
+		} else if len(watchlist) > 0 {
 			alerts := ceas.GetInvolvedSlots(tree, watchlist)
 			if len(alerts) > 0 {
 				logger.Warn("CEASExecutor", taskID, "设备 %s 命中 %d 条 BOM 批次预警", deviceIP, len(alerts))
-				alertsJSON, _ := json.Marshal(alerts)
-				alertsPath := e.pathManager.GetCEASRawFilePath(taskID, deviceIP, "bom_alerts")
-				if err := os.MkdirAll(filepath.Dir(alertsPath), 0755); err == nil {
-					_ = os.WriteFile(alertsPath, alertsJSON, 0644)
+				alertsJSON, mErr := json.Marshal(alerts)
+				if mErr != nil {
+					logger.Warn("CEASExecutor", taskID, "序列化 bom_alerts JSON 失败: device=%s, unit=%s, err=%v", deviceIP, unit.ID, mErr)
+				} else {
+					alertsPath := e.pathManager.GetCEASRawFilePath(taskID, deviceIP, "bom_alerts")
+					if mkErr := os.MkdirAll(filepath.Dir(alertsPath), 0755); mkErr != nil {
+						logger.Warn("CEASExecutor", taskID, "创建 bom_alerts 产物目录失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, alertsPath, mkErr)
+					} else if wrErr := os.WriteFile(alertsPath, alertsJSON, 0644); wrErr != nil {
+						logger.Warn("CEASExecutor", taskID, "写入 bom_alerts 产物文件失败: device=%s, unit=%s, path=%s, err=%v", deviceIP, unit.ID, alertsPath, wrErr)
+					} else {
+						_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASAlerts), fmt.Sprintf("%s:bom_alerts", deviceIP), alertsPath)
+					}
 				}
-				_ = e.createArtifactWithResult(taskID, stageID, unit.ID, string(ArtifactTypeCEASAlerts), fmt.Sprintf("%s:bom_alerts", deviceIP), alertsPath)
 			}
 		}
 	}

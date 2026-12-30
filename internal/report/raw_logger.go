@@ -81,7 +81,7 @@ func (l *RawLogger) Write(p []byte) (int, error) {
 			break
 		}
 		line := l.lineBuf[:idx+1]
-		sanitized := logger.SanitizeText(string(line))
+		sanitized := SanitizeContent("", "", "", string(line))
 		if _, err := l.writer.WriteString(sanitized); err != nil {
 			return 0, err
 		}
@@ -90,7 +90,10 @@ func (l *RawLogger) Write(p []byte) (int, error) {
 
 	// 内存安全兜底：如果单行无换行超过 64KB，强制脱敏并冲刷
 	if len(l.lineBuf) > maxLineBufferSize {
-		sanitized := logger.SanitizeText(string(l.lineBuf))
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("LogStore", "-", "原始日志单行超过 64KB 触发强制冲刷: path=%s bytes=%d", l.path, len(l.lineBuf))
+		}
+		sanitized := SanitizeContent("", "", "", string(l.lineBuf))
 		if _, err := l.writer.WriteString(sanitized); err != nil {
 			return 0, err
 		}
@@ -107,15 +110,20 @@ func (l *RawLogger) WriteMarker(format string, args ...interface{}) {
 	}
 
 	formatted := fmt.Sprintf(format, args...)
-	sanitized := logger.SanitizeText(formatted)
+	sanitized := SanitizeContent("", "", "", formatted)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.writer == nil {
 		return
 	}
-	_, _ = l.writer.WriteString(sanitized)
-	_ = l.writer.Flush()
+	if _, err := l.writer.WriteString(sanitized); err != nil {
+		logger.Warn("LogStore", "-", "写入原始日志标记失败: path=%s err=%v", l.path, err)
+		return
+	}
+	if err := l.writer.Flush(); err != nil {
+		logger.Warn("LogStore", "-", "刷新原始日志标记失败: path=%s err=%v", l.path, err)
+	}
 }
 
 // Path 返回日志路径。
@@ -137,8 +145,10 @@ func (l *RawLogger) Close() error {
 
 	// 冲刷残留 lineBuf
 	if len(l.lineBuf) > 0 && l.writer != nil {
-		sanitized := logger.SanitizeText(string(l.lineBuf))
-		_, _ = l.writer.WriteString(sanitized)
+		sanitized := SanitizeContent("", "", "", string(l.lineBuf))
+		if _, err := l.writer.WriteString(sanitized); err != nil {
+			logger.Warn("LogStore", "-", "关闭原始日志时冲刷残留缓冲失败: path=%s err=%v", l.path, err)
+		}
 		l.lineBuf = nil
 	}
 

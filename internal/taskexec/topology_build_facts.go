@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/normalize"
 	"gorm.io/gorm"
 )
@@ -199,7 +200,9 @@ func (b *TopologyBuilder) createFactSnapshot(input *TopologyBuildInput) Topology
 	snapshot.FactHash = hex.EncodeToString(hash.Sum(nil))
 
 	// 序列化构建配置
-	if cfgBytes, err := json.Marshal(input.BuildConfig); err == nil {
+	if cfgBytes, err := json.Marshal(input.BuildConfig); err != nil {
+		logger.Warn("TopologyBuilder", input.RunID, "序列化构建配置快照失败: %v", err)
+	} else {
 		snapshot.BuildConfigSnapshot = string(cfgBytes)
 	}
 
@@ -254,10 +257,13 @@ func (b *TopologyBuilder) normalizeFacts(input *TopologyBuildInput) *NormalizedF
 		}
 	}
 
+	var droppedLLDP, droppedFDB, droppedARP, droppedIf int
+
 	// 标准化 LLDP 邻居
 	for _, l := range input.LLDPNeighbors {
 		localIf := normalize.NormalizeInterfaceName(l.LocalInterface)
 		if localIf == "" {
+			droppedLLDP++
 			continue
 		}
 		n.LLDPNeighbors = append(n.LLDPNeighbors, NormalizedLLDPNeighbor{
@@ -277,10 +283,12 @@ func (b *TopologyBuilder) normalizeFacts(input *TopologyBuildInput) *NormalizedF
 	for _, f := range input.FDBEntries {
 		mac := normalizeMACAddress(f.MACAddress)
 		if mac == "" {
+			droppedFDB++
 			continue
 		}
 		ifName := normalize.NormalizeInterfaceName(f.Interface)
 		if ifName == "" {
+			droppedFDB++
 			continue
 		}
 		n.FDBEntries = append(n.FDBEntries, NormalizedFDBEntry{
@@ -298,6 +306,7 @@ func (b *TopologyBuilder) normalizeFacts(input *TopologyBuildInput) *NormalizedF
 	for _, a := range input.ARPEntries {
 		mac := normalizeMACAddress(a.MACAddress)
 		if mac == "" {
+			droppedARP++
 			continue
 		}
 		n.ARPEntries = append(n.ARPEntries, NormalizedARPEntry{
@@ -331,6 +340,7 @@ func (b *TopologyBuilder) normalizeFacts(input *TopologyBuildInput) *NormalizedF
 	for _, i := range input.Interfaces {
 		ifName := normalize.NormalizeInterfaceName(i.InterfaceName)
 		if ifName == "" {
+			droppedIf++
 			continue
 		}
 		key := i.DeviceIP + "|" + ifName
@@ -341,6 +351,11 @@ func (b *TopologyBuilder) normalizeFacts(input *TopologyBuildInput) *NormalizedF
 			IsAggregate:   i.IsAggregate,
 			AggregateID:   i.AggregateID,
 		}
+	}
+
+	if droppedLLDP > 0 || droppedFDB > 0 || droppedARP > 0 || droppedIf > 0 {
+		logger.Warn("TopologyBuilder", input.RunID, "事实标准化丢弃无效记录: lldp=%d, fdb=%d, arp=%d, if=%d",
+			droppedLLDP, droppedFDB, droppedARP, droppedIf)
 	}
 
 	// 建立 ARP MAC -> Device 映射（使用预计算索引，O(N) 复杂度）

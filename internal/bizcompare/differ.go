@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -32,6 +33,13 @@ func (d *Differ) CompareSnapshots(taskID uint, before, after *DeviceSnapshot) []
 
 	// P1-3：任一阶段设备级采集失败时不产出差异项，避免"失败 vs 成功"制造整片假差异
 	if before.Failed() || after.Failed() {
+		deviceIP := ""
+		if before != nil {
+			deviceIP = before.DeviceIP
+		} else if after != nil {
+			deviceIP = after.DeviceIP
+		}
+		logger.Warn("BizCompare", deviceIP, "跳过业务快照比对(存在采集失败阶段): taskID=%d beforeFailed=%t afterFailed=%t", taskID, before.Failed(), after.Failed())
 		return nil
 	}
 
@@ -43,6 +51,9 @@ func (d *Differ) CompareSnapshots(taskID uint, before, after *DeviceSnapshot) []
 	} else if after != nil {
 		deviceIP = after.DeviceIP
 		domain = after.Domain
+	}
+	if before == nil || after == nil {
+		logger.Warn("BizCompare", deviceIP, "业务快照比对缺少单侧快照: taskID=%d beforeNil=%t afterNil=%t", taskID, before == nil, after == nil)
 	}
 
 	beforeItems := make(map[string]SnapshotItem)
@@ -115,6 +126,7 @@ func (d *Differ) CompareSnapshots(taskID uint, before, after *DeviceSnapshot) []
 		}
 	}
 
+	logger.Info("BizCompare", deviceIP, "业务快照比对完成: taskID=%d beforeItems=%d afterItems=%d diffs=%d", taskID, len(beforeItems), len(afterItems), len(diffs))
 	return diffs
 }
 

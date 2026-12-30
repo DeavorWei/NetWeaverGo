@@ -143,10 +143,18 @@ func (s *TaskExecutionService) GetTopologyGraph(runID string) (*models.TopologyG
 		var rawOutputCount int64
 		var parseFailedCount int64
 		var parseSuccessCount int64
-		_ = s.db.Model(&TaskParsedLLDPNeighbor{}).Where("task_run_id = ?", runID).Count(&lldpCount).Error
-		_ = s.db.Model(&TaskRawOutput{}).Where("task_run_id = ?", runID).Count(&rawOutputCount).Error
-		_ = s.db.Model(&TaskRawOutput{}).Where("task_run_id = ? AND parse_status = ?", runID, "failed").Count(&parseFailedCount).Error
-		_ = s.db.Model(&TaskRawOutput{}).Where("task_run_id = ? AND parse_status = ?", runID, "success").Count(&parseSuccessCount).Error
+		if err := s.db.Model(&TaskParsedLLDPNeighbor{}).Where("task_run_id = ?", runID).Count(&lldpCount).Error; err != nil {
+			logger.Warn("TaskExec", runID, "统计 LLDP 邻居数量失败: %v", err)
+		}
+		if err := s.db.Model(&TaskRawOutput{}).Where("task_run_id = ?", runID).Count(&rawOutputCount).Error; err != nil {
+			logger.Warn("TaskExec", runID, "统计原始输出数量失败: %v", err)
+		}
+		if err := s.db.Model(&TaskRawOutput{}).Where("task_run_id = ? AND parse_status IN ?", runID, []string{"parse_failed", "failed"}).Count(&parseFailedCount).Error; err != nil {
+			logger.Warn("TaskExec", runID, "统计解析失败输出数量失败: %v", err)
+		}
+		if err := s.db.Model(&TaskRawOutput{}).Where("task_run_id = ? AND parse_status = ?", runID, "success").Count(&parseSuccessCount).Error; err != nil {
+			logger.Warn("TaskExec", runID, "统计解析成功输出数量失败: %v", err)
+		}
 		logger.Warn("TaskExec", runID, "拓扑图未生成边: lldpNeighbors=%d, rawOutputs=%d, parseSuccess=%d, parseFailed=%d",
 			lldpCount, rawOutputCount, parseSuccessCount, parseFailedCount)
 	}
@@ -206,7 +214,9 @@ func (s *TaskExecutionService) GetTopologyEdgeExplain(runID, edgeID string) (*mo
 			runID,
 			edgeDetail.ADevice.ID, edgeDetail.AIf,
 			edgeDetail.BDevice.ID, edgeDetail.BIf,
-		).Find(&relatedCandidates).Error; err == nil {
+		).Find(&relatedCandidates).Error; err != nil {
+			logger.Warn("TaskExec", runID, "查询拓扑边关联候选失败: edgeID=%s, err=%v", edgeID, err)
+		} else {
 			for _, c := range relatedCandidates {
 				candidates = append(candidates, models.TopologyCandidateView{
 					CandidateID:    c.CandidateID,
@@ -231,7 +241,9 @@ func (s *TaskExecutionService) GetTopologyEdgeExplain(runID, edgeID string) (*mo
 	// 获取决策轨迹
 	if edgeDetail.TraceID != "" {
 		var trace TopologyDecisionTrace
-		if err := s.db.Where("task_run_id = ? AND trace_id = ?", runID, edgeDetail.TraceID).First(&trace).Error; err == nil {
+		if err := s.db.Where("task_run_id = ? AND trace_id = ?", runID, edgeDetail.TraceID).First(&trace).Error; err != nil {
+			logger.Warn("TaskExec", runID, "查询拓扑边决策轨迹失败: edgeID=%s, traceID=%s, err=%v", edgeID, edgeDetail.TraceID, err)
+		} else {
 			view.DecisionTrace = &models.TopologyDecisionTraceView{
 				TraceID:              trace.TraceID,
 				DecisionType:         trace.DecisionType,

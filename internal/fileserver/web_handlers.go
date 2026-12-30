@@ -10,6 +10,7 @@ import (
 	urlpath "path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
@@ -22,6 +23,7 @@ func (s *WebServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	if !s.running {
 		s.mu.RUnlock()
+		logger.Debug("FileServer:HTTP", s.getClientIP(r), "服务未运行 (503): %s %s", r.Method, r.URL.Path)
 		http.Error(w, "Server not running", http.StatusServiceUnavailable)
 		return
 	}
@@ -51,6 +53,7 @@ func (s *WebServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 	case http.MethodOptions:
 		s.handleOptions(w, r)
 	default:
+		logger.Debug("FileServer:HTTP", clientIP, "不支持的 HTTP 方法 (405): %s %s", r.Method, reqPath)
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -59,7 +62,6 @@ func (s *WebServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 func (s *WebServer) handleGet(w http.ResponseWriter, r *http.Request, config *models.FileServerConfig, clientIP, path string) {
 	// 检查读取权限
 	if !config.AllowGet {
-		logger.Warn("FileServer:HTTP", clientIP, "拒绝 GET 请求: 权限不足")
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolHTTP,
@@ -83,8 +85,10 @@ func (s *WebServer) handleGet(w http.ResponseWriter, r *http.Request, config *mo
 	info, err := os.Stat(safePath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			logger.Debug("FileServer:HTTP", clientIP, "资源不存在 (404): %s", path)
 			http.Error(w, "Not found", http.StatusNotFound)
 		} else {
+			logger.Error("FileServer:HTTP", clientIP, "Stat 文件失败 (500): %s, err: %v", path, err)
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 		}
 		return
@@ -97,34 +101,31 @@ func (s *WebServer) handleGet(w http.ResponseWriter, r *http.Request, config *mo
 		return
 	}
 
-	// 提供文件下载
-	logger.Info("FileServer:HTTP", clientIP, "下载文件: %s", path)
-	s.manager.emitLog(LogEvent{
-		Level:    LogLevelInfo,
-		Protocol: ProtocolHTTP,
-		ClientIP: clientIP,
-		Action:   ActionDownload,
-		Message:  fmt.Sprintf("下载文件 %s", path),
-		File:     path,
-	})
-
 	// 设置响应头
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(safePath)))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", info.Size()))
 
 	// 发送文件
+	startTime := time.Now()
 	http.ServeFile(w, r, safePath)
+	elapsed := time.Since(startTime).Round(time.Millisecond)
+	s.manager.emitLog(LogEvent{
+		Level:    LogLevelInfo,
+		Protocol: ProtocolHTTP,
+		ClientIP: clientIP,
+		Action:   ActionDownload,
+		Message:  fmt.Sprintf("下载文件 %s (size=%d elapsed=%v)", path, info.Size(), elapsed),
+		File:     path,
+	})
 }
 
 // handleDirectoryBrowse 处理目录浏览
 func (s *WebServer) handleDirectoryBrowse(w http.ResponseWriter, r *http.Request, config *models.FileServerConfig, clientIP, safePath, urlPath string) {
-	logger.Debug("FileServer:HTTP", clientIP, "浏览目录: %s", urlPath)
-
 	// 检查是否存在 index.html
 	indexPath := filepath.Join(safePath, "index.html")
 	if indexInfo, err := os.Stat(indexPath); err == nil && !indexInfo.IsDir() {
-		logger.Info("FileServer:HTTP", clientIP, "返回 index.html: %s", urlPath)
+		logger.Debug("FileServer:HTTP", clientIP, "返回 index.html: %s", urlPath)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelInfo,
 			Protocol: ProtocolHTTP,
@@ -150,6 +151,7 @@ func (s *WebServer) handleDirectoryBrowse(w http.ResponseWriter, r *http.Request
 	for _, entry := range entries {
 		info, err := entry.Info()
 		if err != nil {
+			logger.Warn("FileServer:HTTP", clientIP, "读取目录项信息失败: %s/%s, err: %v", urlPath, entry.Name(), err)
 			continue
 		}
 		files = append(files, fileInfoItem{
@@ -160,15 +162,7 @@ func (s *WebServer) handleDirectoryBrowse(w http.ResponseWriter, r *http.Request
 		})
 	}
 
-	logger.Info("FileServer:HTTP", clientIP, "目录浏览: %s (%d 个项目)", urlPath, len(files))
-	s.manager.emitLog(LogEvent{
-		Level:    LogLevelInfo,
-		Protocol: ProtocolHTTP,
-		ClientIP: clientIP,
-		Action:   ActionBrowse,
-		Message:  fmt.Sprintf("浏览目录 %s (%d 个项目)", urlPath, len(files)),
-		File:     urlPath,
-	})
+	logger.Debug("FileServer:HTTP", clientIP, "目录浏览: %s (%d 个项目)", urlPath, len(files))
 
 	// 返回 HTML 格式的目录列表，传入权限配置
 	s.renderDirectoryListing(w, urlPath, files, config)
@@ -178,7 +172,6 @@ func (s *WebServer) handleDirectoryBrowse(w http.ResponseWriter, r *http.Request
 func (s *WebServer) handleUpload(w http.ResponseWriter, r *http.Request, config *models.FileServerConfig, clientIP, path string) {
 	// 检查写入权限
 	if !config.AllowPut {
-		logger.Warn("FileServer:HTTP", clientIP, "拒绝上传: 权限不足")
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolHTTP,
@@ -220,6 +213,7 @@ func (s *WebServer) handleUpload(w http.ResponseWriter, r *http.Request, config 
 	}
 
 	// 限制上传大小，先写临时文件，全部写入成功后再原子替换，失败清理残缺文件
+	startTime := time.Now()
 	limitedBody := http.MaxBytesReader(w, r.Body, maxHTTPUploadBytes)
 	tmpFile, err := os.CreateTemp(dir, ".upload-*.tmp")
 	if err != nil {
@@ -261,30 +255,31 @@ func (s *WebServer) handleUpload(w http.ResponseWriter, r *http.Request, config 
 		return
 	}
 	committed = true
+	elapsed := time.Since(startTime).Round(time.Millisecond)
 
-	logger.Info("FileServer:HTTP", clientIP, "上传文件成功: %s (%d bytes)", path, size)
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolHTTP,
 		ClientIP: clientIP,
 		Action:   ActionUpload,
-		Message:  fmt.Sprintf("上传文件 %s (%d bytes)", path, size),
+		Message:  fmt.Sprintf("上传文件 %s (size=%d elapsed=%v)", path, size, elapsed),
 		File:     path,
 	})
 
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	if err := json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"message": "File uploaded successfully",
 		"size":    size,
-	})
+	}); err != nil {
+		logger.Debug("FileServer:HTTP", clientIP, "写入上传响应 JSON 失败: %s, err: %v", path, err)
+	}
 }
 
 // handleDelete 处理文件删除（DELETE）
 func (s *WebServer) handleDelete(w http.ResponseWriter, r *http.Request, config *models.FileServerConfig, clientIP, path string) {
 	// 检查删除权限
 	if !config.AllowDel {
-		logger.Warn("FileServer:HTTP", clientIP, "拒绝删除: 权限不足")
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolHTTP,
@@ -307,7 +302,6 @@ func (s *WebServer) handleDelete(w http.ResponseWriter, r *http.Request, config 
 	// 严禁删除根目录本身
 	homeDirAbs, err := resolveCanonicalRoot(config.HomeDir)
 	if err != nil || isSamePath(homeDirAbs, safePath) {
-		logger.Warn("FileServer:HTTP", clientIP, "拒绝删除根目录: %s", path)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolHTTP,
@@ -327,7 +321,6 @@ func (s *WebServer) handleDelete(w http.ResponseWriter, r *http.Request, config 
 		return
 	}
 
-	logger.Info("FileServer:HTTP", clientIP, "删除成功: %s", path)
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolHTTP,
@@ -338,10 +331,12 @@ func (s *WebServer) handleDelete(w http.ResponseWriter, r *http.Request, config 
 	})
 
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	if err := json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"message": "File deleted successfully",
-	})
+	}); err != nil {
+		logger.Debug("FileServer:HTTP", clientIP, "写入删除响应 JSON 失败: %s, err: %v", path, err)
+	}
 }
 
 // handleOptions 处理 OPTIONS 请求（CORS 预检）

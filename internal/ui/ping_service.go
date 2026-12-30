@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,7 +158,7 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 	// 1. 前置参数处理（无需锁，减少锁持有时间）
 	ips, err := s.resolveTargets(req.Targets, req.DeviceIDs)
 	if err != nil {
-		logger.Error("PingService", "-", "解析目标失败: %v", err)
+		logger.Warn("PingService", "-", "批量 Ping 目标解析失败: %v", err)
 		return nil, err
 	}
 
@@ -171,13 +172,13 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 	}
 
 	if len(ips) == 0 {
-		logger.Error("PingService", "-", "未提供有效的 IP 地址")
+		logger.Warn("PingService", "-", "批量 Ping 校验失败：未提供有效的 IP 地址")
 		return nil, fmt.Errorf("未提供有效的 IP 地址")
 	}
 
 	// Limit maximum IPs
 	if len(ips) > 10000 {
-		logger.Error("PingService", "-", "IP 数量超过限制: %d (最大 10000)", len(ips))
+		logger.Warn("PingService", "-", "批量 Ping 校验失败：IP 数量超过限制 %d (最大 10000)", len(ips))
 		return nil, fmt.Errorf("IP 数量超过限制 (最大 10000): 当前 %d 个", len(ips))
 	}
 
@@ -200,7 +201,7 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 
 	// Validate data size limits
 	if config.DataSize > MaxAllowedDataSize {
-		logger.Error("PingService", "-", "数据包大小超过 Windows API 限制: dataSize=%d (最大 %d)",
+		logger.Warn("PingService", "-", "数据包大小超过 Windows API 限制: dataSize=%d (最大 %d)",
 			config.DataSize, MaxAllowedDataSize)
 		return nil, fmt.Errorf("数据包大小超过 Windows API 限制 (最大 %d): 当前 %d",
 			MaxAllowedDataSize, config.DataSize)
@@ -249,8 +250,12 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 	logger.Info("PingService", "-", "批量 Ping 已启动: totalIPs=%d", len(ips))
 
 	// 3. 后台执行（传入局部 engine，后台协程内不再无锁读 s.engine）
+	startedAt := time.Now()
 	go func(eng *icmp.BatchPingEngine, taskCtx context.Context, taskCancel context.CancelFunc, seq uint64) {
 		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("PingService", "-", "批量 Ping 后台协程发生 panic: %v\n%s", r, string(debug.Stack()))
+			}
 			taskCancel()
 			s.engineMu.Lock()
 			if s.runSeq == seq {
@@ -354,6 +359,7 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 
 		// 最终结果深拷贝后合并 DNS，避免修改共享进度对象
 		var finalProgress *icmp.BatchPingProgress
+		onlineCount, offlineCount := 0, 0
 		if progress != nil {
 			finalProgress = progress.Clone()
 			if hostNameMap != nil {
@@ -363,10 +369,18 @@ func (s *PingService) StartBatchPing(req PingRequest) (*icmp.BatchPingProgress, 
 					}
 				}
 			}
+			for _, res := range finalProgress.Results {
+				if res.Status == "online" || res.Alive {
+					onlineCount++
+				} else {
+					offlineCount++
+				}
+			}
 			s.setProgress(finalProgress)
 			s.emitProgress(finalProgress)
 		}
-		logger.Info("PingService", "-", "批量 Ping 后台执行完成")
+		logger.Info("PingService", "-", "批量 Ping 后台执行完成: total=%d, online=%d, offline=%d, durationMs=%d",
+			len(ips), onlineCount, offlineCount, time.Since(startedAt).Milliseconds())
 
 		// P1-10：批量 Ping 结果接入智能 Ping 诊断引擎（逐主机质量诊断）
 		s.setSmartPingReports(s.analyzeWithSmartPing(finalProgress, "default"))
@@ -512,6 +526,7 @@ func (s *PingService) IsRunning() bool {
 func (s *PingService) ExportPingResultCSV() (*PingCSVResult, error) {
 	progress := s.GetPingProgress()
 	if progress == nil || len(progress.Results) == 0 {
+		logger.Warn("PingService", "-", "导出 Ping CSV 失败：没有可导出的结果")
 		return nil, fmt.Errorf("没有可导出的结果")
 	}
 
@@ -529,6 +544,7 @@ func (s *PingService) ExportPingResultCSV() (*PingCSVResult, error) {
 		"TTL", "最后成功时间", "最后失败时间", "错误信息",
 	}
 	if err := writer.Write(header); err != nil {
+		logger.Error("PingService", "-", "导出 Ping CSV 写入表头失败: %v", err)
 		return nil, err
 	}
 
@@ -560,12 +576,14 @@ func (s *PingService) ExportPingResultCSV() (*PingCSVResult, error) {
 			report.SanitizeCSVCell(result.ErrorMsg),
 		}
 		if err := writer.Write(row); err != nil {
+			logger.Error("PingService", result.IP, "导出 Ping CSV 写入数据行失败: %v", err)
 			return nil, err
 		}
 	}
 
 	writer.Flush()
 	if err := writer.Error(); err != nil {
+		logger.Error("PingService", "-", "导出 Ping CSV 刷新缓冲区失败: %v", err)
 		return nil, err
 	}
 
@@ -573,6 +591,7 @@ func (s *PingService) ExportPingResultCSV() (*PingCSVResult, error) {
 	timestamp := time.Now().Format("20060102_150405")
 	fileName := fmt.Sprintf("ping_result_%s.csv", timestamp)
 
+	logger.Info("PingService", "-", "导出 Ping CSV 完成: file=%s, rows=%d", fileName, len(progress.Results))
 	return &PingCSVResult{
 		FileName: fileName,
 		Content:  buf.String(),
@@ -643,6 +662,7 @@ func (s *PingService) GetDeviceIPsForPing(deviceIDs []uint) ([]string, error) {
 	for _, id := range deviceIDs {
 		device, err := s.repo.FindByID(id)
 		if err != nil {
+			logger.Warn("PingService", "-", "获取 Ping 目标设备失败，跳过: id=%d, err=%v", id, err)
 			continue
 		}
 		if device.IP != "" {
@@ -744,7 +764,7 @@ func (s *PingService) expandCIDR(cidr string) ([]string, error) {
 
 	// Warn for large ranges
 	if addrCount > 4096 {
-		// Still allow but could log warning
+		logger.Warn("PingService", "-", "展开较大 CIDR 网段: cidr=%s, addrCount=%d", cidr, addrCount)
 	}
 
 	var ips []string

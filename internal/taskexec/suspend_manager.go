@@ -85,6 +85,7 @@ func (m *SuspendManager) Resolve(requestID string, action executor.ErrorAction) 
 	m.mu.Unlock()
 
 	if !found || req == nil {
+		logger.Warn("SuspendManager", "-", "挂起请求不存在或已被处理: requestID=%s", requestID)
 		return false
 	}
 
@@ -93,6 +94,7 @@ func (m *SuspendManager) Resolve(requestID string, action executor.ErrorAction) 
 		logger.Info("SuspendManager", req.RunID, "已决议挂起请求 %s: action=%v", requestID, action)
 		return true
 	default:
+		logger.Warn("SuspendManager", req.RunID, "挂起请求决策通道已满或已有决策: requestID=%s, action=%v", requestID, action)
 		return false
 	}
 }
@@ -154,7 +156,7 @@ func (m *SuspendManager) WaitDecision(ctx context.Context, req *SuspendRequest, 
 	case act := <-req.decision:
 		return act
 	case <-time.After(timeout):
-		logger.Warn("SuspendManager", req.RunID, "挂起请求 %s 等待决策超时 (5分钟)，自动中止", req.ID)
+		logger.Warn("SuspendManager", req.RunID, "挂起请求 %s (device=%s) 等待决策超时 (%s)，自动中止", req.ID, req.DeviceIP, timeout)
 		return executor.ActionAbortTimeout
 	case <-ctx.Done():
 		logger.Warn("SuspendManager", req.RunID, "挂起请求 %s 上下文已取消", req.ID)

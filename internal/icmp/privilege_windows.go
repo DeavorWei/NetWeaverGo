@@ -73,6 +73,7 @@ func IsAdmin() bool {
 func RequestElevation() error {
 	exe, err := os.Executable()
 	if err != nil {
+		logger.Error("ICMP", "-", "UAC 提权获取可执行文件路径失败: %v", err)
 		return fmt.Errorf("获取可执行文件路径失败: %w", err)
 	}
 
@@ -92,6 +93,7 @@ func RequestElevation() error {
 
 	// ShellExecuteW 返回值 > 32 表示成功
 	if ret <= 32 {
+		logger.Error("ICMP", "-", "UAC 提权请求失败: code=%d err=%v", ret, lastErr)
 		return fmt.Errorf("UAC 提权请求失败 (code=%d, err=%v)", ret, lastErr)
 	}
 

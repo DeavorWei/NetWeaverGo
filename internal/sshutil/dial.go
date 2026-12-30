@@ -52,7 +52,7 @@ func buildJumpSSHClientConfig(jump *JumpHostConfig, fallbackTimeout time.Duratio
 	}
 	cfg := &ssh.ClientConfig{
 		User:            jump.Username,
-		Auth:            buildAuthMethods(jump.Password),
+		Auth:            buildAuthMethodsForHost(jump.IP, jump.Password),
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         timeout,
 	}
@@ -72,9 +72,11 @@ func DialTCPViaJumpHost(ctx context.Context, jump *JumpHostConfig, target string
 		return nil, nil, err
 	}
 
-	logger.Verbose("SSH", target, "正在通过跳板机 %s 建立 TCP 隧道", jumpTarget)
+	targetIP := extractHostIP(target)
+	logger.Debug("SSH", targetIP, "正在通过跳板机 %s 建立 TCP 隧道 -> %s", jumpTarget, target)
 	jumpClient, _, err := DialWithProxy(ctx, jumpTarget, jumpSSHCfg, jump.ProxyAddr)
 	if err != nil {
+		logger.Warn("SSH", targetIP, "连接跳板机 %s 失败: %v", jumpTarget, err)
 		return nil, nil, fmt.Errorf("连接跳板机 %s 失败: %w", jumpTarget, err)
 	}
 
@@ -188,13 +190,15 @@ func DialWithProxy(ctx context.Context, target string, sshConfig *ssh.ClientConf
 	var conn net.Conn
 	var err error
 
+	targetIP := extractHostIP(target)
 	if proxyAddr != "" {
 		cleanedProxy := strings.TrimPrefix(proxyAddr, "socks5://")
 		cleanedProxy = strings.TrimPrefix(cleanedProxy, "socks5h://")
-		logger.Verbose("SSH", target, "使用 SOCKS5 代理 %s 进行拨号", cleanedProxy)
+		logger.Debug("SSH", targetIP, "使用 SOCKS5 代理 %s 拨号 -> %s", cleanedProxy, target)
 		forwardDialer := &net.Dialer{Timeout: timeout}
 		dialer, pErr := proxy.SOCKS5("tcp", cleanedProxy, nil, forwardDialer)
 		if pErr != nil {
+			logger.Warn("SSH", targetIP, "创建 SOCKS5 代理拨号器失败: proxy=%s err=%v", cleanedProxy, pErr)
 			return nil, nil, fmt.Errorf("创建 SOCKS5 代理拨号器失败: %w", pErr)
 		}
 
@@ -204,12 +208,15 @@ func DialWithProxy(ctx context.Context, target string, sshConfig *ssh.ClientConf
 			conn, err = dialer.Dial("tcp", target)
 		}
 		if err != nil {
+			logger.Warn("SSH", targetIP, "SOCKS5 代理连接 %s 失败: %v", target, err)
 			return nil, nil, fmt.Errorf("SOCKS5 代理连接 %s 失败: %w", target, err)
 		}
 	} else {
+		logger.Verbose("SSH", targetIP, "直连 TCP 拨号 -> %s (timeout=%v)", target, timeout)
 		d := net.Dialer{Timeout: timeout}
 		conn, err = d.DialContext(ctx, "tcp", target)
 		if err != nil {
+			logger.Debug("SSH", targetIP, "TCP 拨号 %s 失败: %v", target, err)
 			return nil, nil, fmt.Errorf("TCP 拨号 %s 失败: %w", target, err)
 		}
 	}

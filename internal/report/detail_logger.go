@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // DetailLogger 记录规范化后的命令回显。
@@ -256,8 +254,8 @@ func (l *DetailLogger) writeLineLocked(message string) error {
 		return nil
 	}
 
-	// 统一脱敏处理：设备回显中的敏感信息脱敏
-	normalized = logger.Sanitize(normalized)
+	// 统一脱敏处理：设备回显中的敏感信息脱敏（全局规则 + 分厂商通用规则）
+	normalized = SanitizeContent("", "", "", normalized)
 
 	// 输出行不再添加时间戳，保持原始内容
 	if _, err := l.writer.WriteString(normalized + "\n"); err != nil {

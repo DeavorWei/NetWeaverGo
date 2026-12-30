@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // CheckSeverity 脱敏违规严重度
@@ -106,6 +108,7 @@ func CheckContentSanitizedDetailed(content string) (bool, []CheckViolation) {
 					Snippet:  trimmed,
 				})
 				if len(violations) >= 20 {
+					logger.Warn("VendorSanitizer", "-", "导出脱敏自检违规数量达到上限(20)，已截断后续检测")
 					return false, violations
 				}
 			}
@@ -144,6 +147,7 @@ func ValidateExportContent(content string) error {
 
 	if len(criticals) > 0 {
 		// 仅暴露命中行号与规则名称，避免在错误弹窗或日志中回显明文敏感片段
+		logger.Error("VendorSanitizer", "-", "导出安全阻断: 检测到 %d 处 CRITICAL 未脱敏数据 (首处: line=%d rule=%s)", len(criticals), criticals[0].Line, criticals[0].Name)
 		return fmt.Errorf("导出安全阻断: 检测到 %d 处 CRITICAL 级未脱敏敏感数据 (首处命中: 第 %d 行 [%s])，禁止导出",
 			len(criticals), criticals[0].Line, criticals[0].Name)
 	}

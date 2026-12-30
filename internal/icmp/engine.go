@@ -3,8 +3,8 @@ package icmp
 import (
 	"context"
 	"fmt"
-	"log"
 	"net"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -51,8 +51,8 @@ func safeCallback(fn func(*BatchPingProgress), progress *BatchPingProgress) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			// 记录 panic 信息，便于排查问题
-			log.Printf("Ping progress callback panic recovered: %v", r)
+			// 记录 panic 信息与堆栈，便于排查问题
+			logger.Error("BatchPing", "-", "Ping 进度回调 panic 恢复: %v\n%s", r, string(debug.Stack()))
 		}
 	}()
 	fn(progress)
@@ -337,7 +337,7 @@ func (e *BatchPingEngine) pingHostWithOptions(ctx context.Context, ip net.IP, in
 
 		// Critical fix: Handle nil pingResult (should not happen, but safety check)
 		if pingResult == nil {
-			logger.Debug("BatchPing", ipStr, "第 %d 次 ping 返回 nil 结果", i+1)
+			logger.Warn("BatchPing", ipStr, "第 %d 次 ping 返回 nil 结果", i+1)
 			failedCount++
 			lastFailedAt = time.Now().UnixMilli()
 			lastError = "Ping returned nil result"

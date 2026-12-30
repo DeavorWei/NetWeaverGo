@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
@@ -229,8 +230,12 @@ func (b *TopologyBuilder) materializeEdges(candidates []*TopologyEdgeCandidate, 
 			bDeviceMAC = c.BDeviceMACs[0] // 主MAC
 			if len(c.BDeviceMACs) > 1 {
 				// 多MAC序列化为JSON数组
-				macsJSON, _ := json.Marshal(c.BDeviceMACs)
-				bDeviceMACsJSON = string(macsJSON)
+				macsJSON, err := json.Marshal(c.BDeviceMACs)
+				if err != nil {
+					logger.Warn("TopologyBuilder", runID, "序列化 BDeviceMACs 失败: candidate=%s, err=%v", c.CandidateID, err)
+				} else {
+					bDeviceMACsJSON = string(macsJSON)
+				}
 			}
 		} else {
 			// 从Evidence中提取MAC（兼容旧逻辑）
@@ -284,7 +289,7 @@ func (b *TopologyBuilder) materializeEdges(candidates []*TopologyEdgeCandidate, 
 
 // persistResults 持久化结果（事务保护，防止部分清理/写入导致拓扑快照不一致）
 func (b *TopologyBuilder) persistResults(runID string, edges []TaskTopologyEdge, candidates []*TopologyEdgeCandidate, traces []TopologyDecisionTrace, snapshot TopologyFactSnapshot) error {
-	return b.db.Transaction(func(tx *gorm.DB) error {
+	err := b.db.Transaction(func(tx *gorm.DB) error {
 		// 清理旧数据
 		if err := tx.Where("task_run_id = ?", runID).Delete(&TaskTopologyEdge{}).Error; err != nil {
 			return err
@@ -340,6 +345,11 @@ func (b *TopologyBuilder) persistResults(runID string, edges []TaskTopologyEdge,
 
 		return nil
 	})
+	if err != nil {
+		logger.Error("TopologyBuilder", runID, "持久化拓扑构建结果事务失败: edges=%d, candidates=%d, traces=%d, err=%v",
+			len(edges), len(candidates), len(traces), err)
+	}
+	return err
 }
 
 // 辅助方法
@@ -361,10 +371,12 @@ func (b *TopologyBuilder) buildCandidateKey(aDevice, aLogicalIf, aIf, bDevice, b
 }
 
 func (b *TopologyBuilder) serializeScoreBreakdown(score ScoreBreakdown) string {
-	if bytes, err := json.Marshal(score); err == nil {
-		return string(bytes)
+	bytes, err := json.Marshal(score)
+	if err != nil {
+		logger.Warn("TopologyBuilder", "-", "序列化 ScoreBreakdown 失败: %v", err)
+		return "{}"
 	}
-	return "{}"
+	return string(bytes)
 }
 
 // EnsureDBTables 确保数据库表存在

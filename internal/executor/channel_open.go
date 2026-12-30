@@ -57,6 +57,7 @@ func (ch *CLIChannel) Open(ctx context.Context, cfg OpenConfig) error {
 		timeout = 30 * time.Second
 	}
 
+	openStart := time.Now()
 	ch.transport.Start()
 
 	totalTimer := time.NewTimer(timeout)
@@ -72,7 +73,7 @@ func (ch *CLIChannel) Open(ctx context.Context, cfg OpenConfig) error {
 		defer stopAndDrainTimer(wakeupTimer)
 	}
 
-	initPrompt, err := ch.awaitInitialPrompt(ctx, totalTimer.C, wakeupCh, &wakeupSent)
+	initPrompt, err := ch.awaitInitialPrompt(ctx, totalTimer.C, wakeupCh, &wakeupSent, openStart)
 	if err != nil {
 		return err
 	}
@@ -85,10 +86,12 @@ func (ch *CLIChannel) Open(ctx context.Context, cfg OpenConfig) error {
 	// so trailing spaces or banner residue from Phase A can NEVER trigger a fake warmup.
 	if err := ch.transport.WriteCommand(""); err != nil {
 		ch.markTaintedLocked("open_warmup_write_failed")
+		logger.Error("CLIChannel", ch.logTarget(), "CLI通道打开失败: phase=warmup_write vendor=%s elapsed=%v err=%v",
+			ch.vendor, time.Since(openStart), err)
 		return fmt.Errorf("%w: 发送预热空行失败: %v", ErrTransportIO, err)
 	}
 
-	calibratedPrompt, err := ch.awaitCalibrationPrompt(ctx, totalTimer.C)
+	calibratedPrompt, err := ch.awaitCalibrationPrompt(ctx, totalTimer.C, openStart)
 	if err != nil {
 		return err
 	}
@@ -99,8 +102,12 @@ func (ch *CLIChannel) Open(ctx context.Context, cfg OpenConfig) error {
 		closed := ch.transport == nil || ch.transport.IsClosed()
 		ch.stateMu.Unlock()
 		if closed {
+			logger.Error("CLIChannel", ch.logTarget(), "CLI通道打开失败: phase=finalize vendor=%s elapsed=%v err=%v",
+				ch.vendor, time.Since(openStart), ErrTransportClosed)
 			return ErrTransportClosed
 		}
+		logger.Error("CLIChannel", ch.logTarget(), "CLI通道打开失败: phase=finalize vendor=%s elapsed=%v reason=%s",
+			ch.vendor, time.Since(openStart), reason)
 		return fmt.Errorf("%w: %s", ErrSessionTainted, reason)
 	}
 	ch.recognizer.Calibrate(calibratedPrompt)
@@ -110,8 +117,8 @@ func (ch *CLIChannel) Open(ctx context.Context, cfg OpenConfig) error {
 	hostID := ch.recognizer.HostIdentity()
 	view := ch.currentView
 	ch.stateMu.Unlock()
-	logger.Debug("CLIChannel", ch.logTarget(), "Open Phase B 校准完成: prompt=%q host=%q view=%s",
-		calibratedPrompt, hostID, view)
+	logger.Info("CLIChannel", ch.logTarget(), "CLI通道校准就绪: vendor=%s prompt=%q host=%q view=%s elapsed=%v",
+		ch.vendor, calibratedPrompt, hostID, view, time.Since(openStart))
 	return nil
 }
 
@@ -120,17 +127,25 @@ func (ch *CLIChannel) awaitInitialPrompt(
 	deadlineCh <-chan time.Time,
 	wakeupCh <-chan time.Time,
 	wakeupSent *bool,
+	openStart time.Time,
 ) (string, error) {
 	replayer := terminal.NewReplayer(ch.ptyWidth)
+	logOpenErr := func(err error) {
+		logger.Error("CLIChannel", ch.logTarget(), "CLI通道打开失败: phase=initial_prompt vendor=%s elapsed=%v activeLine=%q err=%v",
+			ch.vendor, time.Since(openStart), truncateStringDebug(sanitizeCmdForLog(ch.vendor, replayer.ActiveLine()), 200), err)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			ch.markTaintedLocked("open_canceled")
+			logOpenErr(ctx.Err())
 			return "", ctx.Err()
 
 		case <-deadlineCh:
 			ch.markTaintedLocked("open_timeout")
-			return "", fmt.Errorf("%w: 等待初始提示符超时", ErrCommandTotalTimeout)
+			err := fmt.Errorf("%w: 等待初始提示符超时", ErrCommandTotalTimeout)
+			logOpenErr(err)
+			return "", err
 
 		case <-wakeupCh:
 			wakeupCh = nil
@@ -139,17 +154,21 @@ func (ch *CLIChannel) awaitInitialPrompt(
 				logger.Debug("CLIChannel", ch.logTarget(), "初始等待无提示符，发送唤醒空行")
 				if err := ch.transport.WriteCommand(""); err != nil {
 					ch.markTaintedLocked("open_wakeup_write_failed")
-					return "", fmt.Errorf("%w: 发送唤醒空行失败: %v", ErrTransportIO, err)
+					err = fmt.Errorf("%w: 发送唤醒空行失败: %v", ErrTransportIO, err)
+					logOpenErr(err)
+					return "", err
 				}
 			}
 
 		case <-ch.transport.Done():
 			ch.markTaintedLocked("open_transport_closed")
+			logOpenErr(ErrTransportClosed)
 			return "", ErrTransportClosed
 
 		case chunk, ok := <-ch.transport.ReadCh():
 			if !ok {
 				ch.markTaintedLocked("open_stream_closed")
+				logOpenErr(ErrTransportClosed)
 				return "", ErrTransportClosed
 			}
 			if len(chunk.Data) > 0 {
@@ -167,10 +186,14 @@ func (ch *CLIChannel) awaitInitialPrompt(
 			}
 			if chunk.Err != nil {
 				ch.markTaintedLocked("open_read_error")
+				var err error
 				if chunk.Err == io.EOF {
-					return "", fmt.Errorf("%w: %v", ErrTransportClosed, chunk.Err)
+					err = fmt.Errorf("%w: %v", ErrTransportClosed, chunk.Err)
+				} else {
+					err = fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
 				}
-				return "", fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
+				logOpenErr(err)
+				return "", err
 			}
 		}
 	}
@@ -179,25 +202,35 @@ func (ch *CLIChannel) awaitInitialPrompt(
 func (ch *CLIChannel) awaitCalibrationPrompt(
 	ctx context.Context,
 	deadlineCh <-chan time.Time,
+	openStart time.Time,
 ) (string, error) {
 	replayer := terminal.NewReplayer(ch.ptyWidth)
+	logOpenErr := func(err error) {
+		logger.Error("CLIChannel", ch.logTarget(), "CLI通道打开失败: phase=calibration_prompt vendor=%s elapsed=%v activeLine=%q err=%v",
+			ch.vendor, time.Since(openStart), truncateStringDebug(sanitizeCmdForLog(ch.vendor, replayer.ActiveLine()), 200), err)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			ch.markTaintedLocked("open_warmup_canceled")
+			logOpenErr(ctx.Err())
 			return "", ctx.Err()
 
 		case <-deadlineCh:
 			ch.markTaintedLocked("open_warmup_timeout")
-			return "", fmt.Errorf("%w: 等待预热校准提示符超时", ErrCommandTotalTimeout)
+			err := fmt.Errorf("%w: 等待预热校准提示符超时", ErrCommandTotalTimeout)
+			logOpenErr(err)
+			return "", err
 
 		case <-ch.transport.Done():
 			ch.markTaintedLocked("open_warmup_closed")
+			logOpenErr(ErrTransportClosed)
 			return "", ErrTransportClosed
 
 		case chunk, ok := <-ch.transport.ReadCh():
 			if !ok {
 				ch.markTaintedLocked("open_warmup_stream_closed")
+				logOpenErr(ErrTransportClosed)
 				return "", ErrTransportClosed
 			}
 			if len(chunk.Data) > 0 {
@@ -215,10 +248,14 @@ func (ch *CLIChannel) awaitCalibrationPrompt(
 			}
 			if chunk.Err != nil {
 				ch.markTaintedLocked("open_warmup_read_error")
+				var err error
 				if chunk.Err == io.EOF {
-					return "", fmt.Errorf("%w: %v", ErrTransportClosed, chunk.Err)
+					err = fmt.Errorf("%w: %v", ErrTransportClosed, chunk.Err)
+				} else {
+					err = fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
 				}
-				return "", fmt.Errorf("%w: %v", ErrTransportIO, chunk.Err)
+				logOpenErr(err)
+				return "", err
 			}
 		}
 	}

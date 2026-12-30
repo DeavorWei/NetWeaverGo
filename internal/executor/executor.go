@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/config"
@@ -132,6 +133,10 @@ func NewDeviceExecutor(ip string, port int, user, pass string, opts ExecutorOpti
 	if pm != nil {
 		policy = pm.Resolve("*", vendor, deviceType)
 	}
+	if pm == nil || policy == nil {
+		logger.Warn("Executor", ip, "匹配策略未命中或策略管理器未就绪: vendor=%s deviceType=%s pmNil=%v policyNil=%v",
+			vendor, deviceType, pm == nil, policy == nil)
+	}
 	streamMatcher := matcher.NewStreamMatcherWithPolicy(policy)
 	if profile != nil {
 		streamMatcher.ConfigureFromProfile(
@@ -158,6 +163,10 @@ func NewDeviceExecutor(ip string, port int, user, pass string, opts ExecutorOpti
 		shadowEnabled = *opts.ShadowMode
 	}
 	streamMatcher.EnableShadowMode(shadowEnabled)
+
+	logger.Debug("Executor", ip, "执行器初始化完成: protocol=%s port=%d vendor=%s deviceType=%s width=%d charset=%s shadowMode=%v errorMode=%s preCmds=%d hasProxy=%v hasJump=%v",
+		opts.Protocol, port, vendor, deviceType, terminalWidth, charset, shadowEnabled, strings.ToLower(strings.TrimSpace(opts.ErrorMode)),
+		len(opts.PreCommands), strings.TrimSpace(opts.ProxyAddr) != "", opts.JumpHost != nil)
 
 	return &DeviceExecutor{
 		IP:                ip,
@@ -208,7 +217,8 @@ func (e *DeviceExecutor) Connect(ctx context.Context, timeout time.Duration) err
 	if protocol == "" {
 		protocol = connutil.ProtocolSSH
 	}
-	logger.Debug("Executor", e.IP, "准备建立连接 (Protocol: %s, Timeout: %v)", protocol, timeout)
+	logger.Debug("Executor", e.IP, "准备建立连接 (Protocol: %s, Port: %d, Timeout: %v)", protocol, e.Port, timeout)
+	connectStart := time.Now()
 
 	// 构建连接配置
 	cfg := connutil.ConnectionConfig{
@@ -270,7 +280,8 @@ func (e *DeviceExecutor) Connect(ctx context.Context, timeout time.Duration) err
 		e.Client = sshAdapter.Unwrap()
 	}
 
-	logger.Debug("Executor", e.IP, "连接初始化成功 (Protocol: %s)", protocol)
+	logger.Info("Executor", e.IP, "设备连接建立成功: protocol=%s port=%d vendor=%s elapsed=%v",
+		protocol, e.Port, e.vendor, time.Since(connectStart))
 	return nil
 }
 
@@ -328,6 +339,7 @@ func (e *DeviceExecutor) ensureChannel(ptyWidth int, vendor string) *CLIChannel 
 	}
 
 	tr := connutil.NewStreamTransport(e.conn, bufferSize)
+	var detailWriteErrWarned atomic.Bool
 	ch := NewCLIChannel(CLIChannelConfig{
 		Transport:           tr,
 		Matcher:             e.Matcher,
@@ -339,7 +351,9 @@ func (e *DeviceExecutor) ensureChannel(ptyWidth int, vendor string) *CLIChannel 
 		OnNormalizedLines: func(lines []string) {
 			if e.logSession != nil && len(lines) > 0 {
 				if err := e.logSession.Detail.WriteNormalizedLines(lines); err != nil {
-					logger.Warn("Executor", e.IP, "写入规范化日志失败: %v", err)
+					if detailWriteErrWarned.CompareAndSwap(false, true) {
+						logger.Warn("Executor", e.IP, "写入规范化日志失败 (本会话后续不再重复告警): %v", err)
+					}
 				}
 			}
 		},
@@ -353,7 +367,9 @@ func (e *DeviceExecutor) ensureChannel(ptyWidth int, vendor string) *CLIChannel 
 	e.sessionMu.Unlock()
 
 	if oldCh != nil {
-		_ = oldCh.Close()
+		if err := oldCh.Close(); err != nil {
+			logger.Warn("Executor", e.IP, "关闭旧CLI通道失败: %v", err)
+		}
 	}
 	return ch
 }
@@ -374,6 +390,7 @@ func (e *DeviceExecutor) effectiveDecisionHandler() DecisionHandler {
 
 // Close 断开所有的流和连接
 func (e *DeviceExecutor) Close() {
+	logger.Info("Executor", e.IP, "关闭设备执行器连接")
 	// P0-4：关闭前输出影子对比差异率汇总
 	e.logShadowMetrics()
 
@@ -386,16 +403,22 @@ func (e *DeviceExecutor) Close() {
 	e.sessionMu.Unlock()
 
 	if ch != nil {
-		_ = ch.Close()
+		if err := ch.Close(); err != nil {
+			logger.Warn("Executor", e.IP, "关闭CLI通道失败: %v", err)
+		}
 		return
 	}
 	if tr != nil {
-		_ = tr.Close()
+		if err := tr.Close(); err != nil {
+			logger.Warn("Executor", e.IP, "关闭传输泵失败: %v", err)
+		}
 		return
 	}
 	// 优先通过统一连接接口关闭
 	if e.conn != nil {
-		e.conn.Close()
+		if err := e.conn.Close(); err != nil {
+			logger.Warn("Executor", e.IP, "关闭设备连接失败: %v", err)
+		}
 		return
 	}
 	// 向后兼容：直接关闭 SSH 客户端

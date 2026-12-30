@@ -194,7 +194,9 @@ func (p *ProgressTracker) handleEvent(evt ExecutorEvent) {
 		summary.ExecCmds = evt.CmdIndex
 		summary.ErrorMsg = evt.Message // 借用记录当前命令
 		logMessage = fmt.Sprintf("[CMD] %s [%d/%d]", evt.Message, evt.CmdIndex, evt.TotalCmd)
-		logger.Info("Report", evt.IP, "正在执行: %s [%d/%d]", summary.ErrorMsg, summary.ExecCmds, summary.TotalCmds)
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("Report", evt.IP, "正在执行: %s [%d/%d]", summary.ErrorMsg, summary.ExecCmds, summary.TotalCmds)
+		}
 	case EventDeviceSuccess:
 		summary.Status = "Success"
 		summary.ExecCmds = summary.TotalCmds
@@ -219,7 +221,7 @@ func (p *ProgressTracker) handleEvent(evt ExecutorEvent) {
 		summary.Status = "Warning"
 		summary.ErrorMsg = "Skip: " + evt.Message
 		logMessage = fmt.Sprintf("[SKIP] %s", evt.Message)
-		logger.Info("Report", evt.IP, "跳过节点: %s", evt.Message)
+		logger.Warn("Report", evt.IP, "跳过节点: %s", evt.Message)
 	case EventDeviceAbort:
 		summary.Status = "Aborted"
 		summary.ErrorMsg = "Aborted: " + evt.Message
@@ -229,6 +231,7 @@ func (p *ProgressTracker) handleEvent(evt ExecutorEvent) {
 		logMessage = fmt.Sprintf("[ABORT] %s", evt.Message)
 		logger.Error("Report", evt.IP, "设备任务被终止: %s", evt.Message)
 	default:
+		logger.Warn("Report", evt.IP, "收到未知执行事件类型: type=%v", evt.Type)
 		logMessage = fmt.Sprintf("[UNKNOWN] %s", evt.Message)
 	}
 
@@ -312,6 +315,7 @@ func (p *ProgressTracker) WriteDecisionLog(ip string, message string) {
 	defer p.mu.Unlock()
 
 	if p.logStore == nil {
+		logger.Warn("Report", ip, "写入决策日志失败: logStore 未初始化")
 		return
 	}
 
@@ -338,6 +342,7 @@ func (p *ProgressTracker) EnsureDeviceLogSession(ip string, totalCmd int, enable
 	}
 
 	if p.logStore == nil {
+		logger.Warn("Report", ip, "初始化设备日志会话失败: logStore 未初始化")
 		return nil
 	}
 
@@ -457,6 +462,7 @@ func neutralizeCSVFormula(cell string) string {
 func (p *ProgressTracker) ExportCSV() (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	start := time.Now()
 
 	var outputDir string
 	if p.logStore != nil && p.logStore.StorageDir() != "" {
@@ -485,6 +491,7 @@ func (p *ProgressTracker) ExportCSV() (string, error) {
 
 	// 写入 UTF-8 BOM，以防止在中文系统的 Excel 中被默认以 ANSI/GBK 格式打开导致乱码
 	if _, err := file.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		logger.Error("Report", "-", "写入 CSV BOM 失败: path=%s err=%v", reportPath, err)
 		return "", fmt.Errorf("写入 CSV BOM 失败: %w", err)
 	}
 
@@ -492,6 +499,7 @@ func (p *ProgressTracker) ExportCSV() (string, error) {
 
 	// 写入表头
 	if err := writer.Write([]string{"Target IP", "Final Status", "Commands Executed", "Total Commands", "Message/Error"}); err != nil {
+		logger.Error("Report", "-", "写入 CSV 表头失败: path=%s err=%v", reportPath, err)
 		return "", fmt.Errorf("写入 CSV 表头失败: %w", err)
 	}
 
@@ -512,16 +520,18 @@ func (p *ProgressTracker) ExportCSV() (string, error) {
 			fmt.Sprintf("%d", s.TotalCmds),
 			neutralizeCSVFormula(cleanedMsg),
 		}); err != nil {
+			logger.Error("Report", s.IP, "写入 CSV 记录失败: path=%s err=%v", reportPath, err)
 			return "", fmt.Errorf("写入 CSV 记录失败: %w", err)
 		}
 	}
 
 	writer.Flush()
 	if err := writer.Error(); err != nil {
+		logger.Error("Report", "-", "刷新 CSV 报告失败: path=%s err=%v", reportPath, err)
 		return "", fmt.Errorf("刷新 CSV 报告失败: %w", err)
 	}
 
-	logger.Info("Report", "-", "\n[结算报表已生成] -> %s", reportPath)
+	logger.Info("Report", "-", "[结算报表已生成] path=%s devices=%d elapsed=%s", reportPath, len(ips), time.Since(start))
 	return reportPath, nil
 }
 
@@ -817,7 +827,11 @@ func (p *ProgressTracker) BuildExecutionDevices(maxLogTail int) []ExecutionDevic
 		}
 
 		if p.logStore != nil {
-			device.LogTail, _ = p.logStore.GetDetailLastLogs(ip, maxLogTail)
+			if tail, err := p.logStore.GetDetailLastLogs(ip, maxLogTail); err != nil {
+				logger.Warn("Report", ip, "读取设备详细日志尾部失败: maxLines=%d err=%v", maxLogTail, err)
+			} else {
+				device.LogTail = tail
+			}
 			paths := p.logStore.GetDeviceLogPaths(ip)
 			device.SummaryLogPath = paths.SummaryPath
 			device.DetailLogPath = paths.DetailPath

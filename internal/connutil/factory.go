@@ -89,6 +89,7 @@ func (f *DefaultConnectionFactory) Connect(ctx context.Context, cfg ConnectionCo
 	case ProtocolTelnet:
 		return f.connectTelnet(ctx, cfg)
 	default:
+		logger.Error("ConnFactory", cfg.IP, "不支持的连接协议: protocol=%q port=%d", protocol, cfg.Port)
 		return nil, NewConnectionError(protocol, cfg.IP, cfg.Port, "connect",
 			fmt.Sprintf("不支持的协议: %s", protocol), ErrUnsupportedProtocol)
 	}
@@ -131,11 +132,12 @@ func (f *DefaultConnectionFactory) connectSSH(ctx context.Context, cfg Connectio
 
 	client, err := sshutil.NewSSHClient(ctx, sshCfg)
 	if err != nil {
+		logger.Error("ConnFactory", cfg.IP, "SSH 建连失败: port=%d user=%s viaJump=%v err=%v", port, cfg.Username, cfg.JumpHost != nil, err)
 		return nil, NewConnectionError(ProtocolSSH, cfg.IP, port, "connect",
 			"SSH 连接失败", err)
 	}
 
-	logger.Debug("ConnFactory", cfg.IP, "SSH 连接建立成功 -> %s:%d", cfg.IP, port)
+	logger.Debug("ConnFactory", cfg.IP, "SSH 连接建立成功: addr=%s:%d user=%s viaJump=%v", cfg.IP, port, cfg.Username, cfg.JumpHost != nil)
 	return NewSSHConnectionAdapter(client), nil
 }
 
@@ -174,10 +176,11 @@ func (f *DefaultConnectionFactory) connectTelnet(ctx context.Context, cfg Connec
 
 	client, err := telnetutil.NewClient(ctx, telnetCfg)
 	if err != nil {
+		logger.Error("ConnFactory", cfg.IP, "Telnet 建连失败: port=%d user=%s viaJump=%v err=%v", port, cfg.Username, cfg.JumpHost != nil, err)
 		return nil, NewConnectionError(ProtocolTelnet, cfg.IP, port, "connect",
 			"Telnet 连接失败", err)
 	}
 
-	logger.Debug("ConnFactory", cfg.IP, "Telnet 连接建立成功 -> %s:%d", cfg.IP, port)
+	logger.Debug("ConnFactory", cfg.IP, "Telnet 连接建立成功: addr=%s:%d user=%s viaJump=%v", cfg.IP, port, cfg.Username, cfg.JumpHost != nil)
 	return NewTelnetConnectionAdapter(client), nil
 }

@@ -43,7 +43,7 @@ func GetCredentialCrypto() *CredentialCrypto {
 		key, err := loadOrGenerateKey()
 		if err != nil {
 			globalCryptoErr = err
-			logger.Error("SNMP", "-", "加密密钥初始化失败: %v", err)
+			logger.Error("SNMP-Crypto", "-", "加密密钥初始化失败: %v", err)
 			return
 		}
 		globalCrypto = NewCredentialCrypto(key)
@@ -187,7 +187,7 @@ func writeKeyFile(path string, key []byte) error {
 // 要求 key 必须为 32 字节，否则返回 nil
 func NewCredentialCrypto(key []byte) *CredentialCrypto {
 	if len(key) != 32 {
-		logger.Error("SNMP", "-", "加密密钥长度无效 (期望 32, 实际 %d)", len(key))
+		logger.Error("SNMP-Crypto", "-", "加密密钥长度无效 (期望 32, 实际 %d)", len(key))
 		return nil
 	}
 
@@ -248,6 +248,7 @@ func (c *CredentialCrypto) DecryptCredential(ciphertext string) (string, error) 
 	// Base64 解码
 	data, err := base64.StdEncoding.DecodeString(dataStr)
 	if err != nil {
+		logger.Error("SNMP-Crypto", "-", "DecryptCredential Base64 解码失败: %v", err)
 		return "", fmt.Errorf("Base64 解码失败: %w", err)
 	}
 
@@ -257,16 +258,19 @@ func (c *CredentialCrypto) DecryptCredential(ciphertext string) (string, error) 
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
+		logger.Error("SNMP-Crypto", "-", "DecryptCredential 创建 AES cipher 失败: %v", err)
 		return "", fmt.Errorf("创建 AES cipher 失败: %w", err)
 	}
 
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
+		logger.Error("SNMP-Crypto", "-", "DecryptCredential 创建 GCM mode 失败: %v", err)
 		return "", fmt.Errorf("创建 GCM mode 失败: %w", err)
 	}
 
 	nonceSize := gcm.NonceSize()
 	if len(data) < nonceSize {
+		logger.Error("SNMP-Crypto", "-", "DecryptCredential 密文长度不足: len=%d min=%d", len(data), nonceSize)
 		return "", errors.New("密文长度不足，缺少 nonce")
 	}
 
@@ -276,6 +280,7 @@ func (c *CredentialCrypto) DecryptCredential(ciphertext string) (string, error) 
 	// 解密并验证 authentication tag
 	plaintext, err := gcm.Open(nil, nonce, encryptedData, nil)
 	if err != nil {
+		logger.Error("SNMP-Crypto", "-", "DecryptCredential 解密失败（密钥不匹配或数据损坏）: %v", err)
 		return "", fmt.Errorf("解密失败（密钥不匹配或数据损坏）: %w", err)
 	}
 
@@ -312,9 +317,11 @@ func IsEncrypted(s string) bool {
 func (c *CredentialCrypto) RotateKey() ([]byte, error) {
 	newKey := make([]byte, 32)
 	if _, err := rand.Read(newKey); err != nil {
+		logger.Error("SNMP-Crypto", "-", "RotateKey 生成新密钥失败: %v", err)
 		return nil, fmt.Errorf("生成新密钥失败: %w", err)
 	}
 
+	logger.Info("SNMP-Crypto", "-", "已生成轮换新密钥（待应用层重加密后更新）")
 	// 返回新密钥的 Base64 编码，供存储到环境变量或配置文件
 	return newKey, nil
 }
@@ -323,11 +330,13 @@ func (c *CredentialCrypto) RotateKey() ([]byte, error) {
 // 使用写锁保证并发安全
 func (c *CredentialCrypto) SetKey(newKey []byte) error {
 	if len(newKey) != 32 {
+		logger.Error("SNMP-Crypto", "-", "SetKey 拒绝无效密钥长度: %d", len(newKey))
 		return fmt.Errorf("密钥长度必须为 32 bytes")
 	}
 	c.mu.Lock()
 	c.key = newKey
 	c.mu.Unlock()
+	logger.Info("SNMP-Crypto", "-", "已更新 SNMP 凭据加密密钥")
 	return nil
 }
 

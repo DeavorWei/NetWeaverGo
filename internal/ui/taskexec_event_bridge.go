@@ -113,6 +113,11 @@ func (b *TaskExecutionEventBridge) handleEvent(event *taskexec.TaskEvent) {
 	pub := b.publisher
 	b.mu.RUnlock()
 	if pub == nil {
+		if event.Type == taskexec.EventTypeRunStarted ||
+			event.Type == taskexec.EventTypeRunFinished ||
+			event.Type == taskexec.EventTypeRunAborted {
+			logger.Warn("TaskExecEventBridge", event.RunID, "事件发布器未初始化，丢弃生命周期事件: type=%s", event.Type)
+		}
 		return
 	}
 
@@ -209,8 +214,11 @@ func (b *TaskExecutionEventBridge) SubscribeRun(runID string) {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.runIDs[runID] = struct{}{}
+	b.mu.Unlock()
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("TaskExecEventBridge", runID, "已添加任务事件订阅")
+	}
 }
 
 // UnsubscribeRun 取消订阅特定run的事件
@@ -219,8 +227,11 @@ func (b *TaskExecutionEventBridge) UnsubscribeRun(runID string) {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	delete(b.runIDs, runID)
+	b.mu.Unlock()
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("TaskExecEventBridge", runID, "已移除任务事件订阅")
+	}
 }
 
 func (b *TaskExecutionEventBridge) shouldEmit(runID string) bool {

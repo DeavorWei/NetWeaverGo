@@ -1,6 +1,11 @@
 package icmp
 
-import "net"
+import (
+	"net"
+	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
+)
 
 type BackendType int
 
@@ -44,10 +49,18 @@ func GetBackendName() string {
 // errorBackend 是当后端初始化失败时的降级后端
 // 所有操作都会返回错误，用于程序无法获取管理员权限等场景
 type errorBackend struct {
-	err string
+	err     string
+	logOnce sync.Once
+}
+
+func (b *errorBackend) warnOnce() {
+	b.logOnce.Do(func() {
+		logger.Warn("ICMP", "-", "ICMP 后端处于降级错误模式: %s", b.err)
+	})
 }
 
 func (b *errorBackend) pingOne(ip net.IP, timeout uint32, dataSize uint16) (*PingResult, error) {
+	b.warnOnce()
 	return &PingResult{
 		IP:     ip.String(),
 		Status: "Error",
@@ -56,6 +69,7 @@ func (b *errorBackend) pingOne(ip net.IP, timeout uint32, dataSize uint16) (*Pin
 }
 
 func (b *errorBackend) pingOneWithTTL(ip net.IP, timeout uint32, dataSize uint16, ttl uint8) (*PingResult, error) {
+	b.warnOnce()
 	return &PingResult{
 		IP:     ip.String(),
 		Status: "Error",

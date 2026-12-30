@@ -74,6 +74,9 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   // 清理函数列表
   let cleanupFns: (() => void)[] = []
 
+  // 在途快照刷新请求去重
+  const inFlightRefresh = new Map<string, Promise<ExecutionSnapshot | null>>()
+
   // ================== 计算属性 ==================
   
   // 当前快照
@@ -170,6 +173,7 @@ export const useTaskexecStore = defineStore('taskexec', () => {
         return normalized
       }
       default:
+        logger.warn(`忽略未知的 SnapshotDeltaOp 类型: type=${opType}`, 'TaskExecStore')
         return null
     }
   }
@@ -317,7 +321,10 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   }
 
   function applySnapshotDelta(rawDelta: SnapshotDelta | BindingSnapshotDelta): boolean {
-    if (!rawDelta?.runId) return false
+    if (!rawDelta?.runId) {
+      logger.warn('收到缺少 runId 的 SnapshotDelta 载荷，已忽略', 'TaskExecStore')
+      return false
+    }
     const delta = normalizeSnapshotDelta(rawDelta)
     const current = snapshots.value[delta.runId]
     const currentSeq = current?.lastRunSeq ?? current?.revision ?? 0
@@ -342,14 +349,14 @@ export const useTaskexecStore = defineStore('taskexec', () => {
     if (!current) {
       // 没有当前快照，主动拉取全量
       logger.warn(`No current snapshot for runId=${delta.runId}, refreshing...`, 'TaskExecStore')
-      refreshSnapshot(delta.runId).catch(err => logger.error('刷新快照失败', 'TaskExecStore', err))
+      refreshSnapshot(delta.runId).catch(err => logger.error(`刷新快照失败: runId=${delta.runId}`, 'TaskExecStore', err))
       return false
     }
 
     // 检测到 gap 时，主动刷新全量快照
     if ((delta.baseSeq ?? 0) !== currentSeq) {
-      logger.warn(`Delta gap detected: current=${currentSeq}, base=${delta.baseSeq}, seq=${delta.seq}, refreshing...`, 'TaskExecStore')
-      refreshSnapshot(delta.runId).catch(err => logger.error('刷新快照失败', 'TaskExecStore', err))
+      logger.warn(`Delta gap detected: runId=${delta.runId}, current=${currentSeq}, base=${delta.baseSeq}, seq=${delta.seq}, refreshing...`, 'TaskExecStore')
+      refreshSnapshot(delta.runId).catch(err => logger.error(`刷新快照失败: runId=${delta.runId}`, 'TaskExecStore', err))
       return false
     }
 
@@ -420,7 +427,10 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   // ================== 事件监听 ==================
 
   function handleSnapshotBatch(batch: TaskSnapshotBatchEvent) {
-    if (!batch) return
+    if (!batch || !batch.runId) {
+      logger.warn('收到无效的 task:snapshot-batch 载荷，已忽略', 'TaskExecStore')
+      return
+    }
 
     if (Array.isArray(batch.events) && batch.events.length > 0) {
       const mapped = batch.events.map(item => toTaskEvent(batch.runId, item))
@@ -440,29 +450,46 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   }
 
   function handleLifecycleEvent(ev: TaskLifecycleEvent) {
-    if (!ev?.runId) return
+    if (!ev?.runId) {
+      logger.warn('收到缺少 runId 的 task:lifecycle 载荷，已忽略', 'TaskExecStore')
+      return
+    }
 
     switch (ev.status) {
       case 'run_started':
       case 'run_finished':
-      case 'run_aborted':
+        logger.info(`任务生命周期变更: runId=${ev.runId}, status=${ev.status}, seq=${ev.seq}`, 'TaskExecStore')
         addEventLog({
           id: `lifecycle:${ev.runId}:${ev.seq}`,
           runId: ev.runId,
           type: ev.status,
-          level: ev.status === 'run_aborted' ? 'warn' : 'info',
+          level: 'info',
+          message: ev.message,
+          timestamp: ev.timestamp,
+        })
+        break
+      case 'run_aborted':
+        logger.warn(`任务生命周期中止: runId=${ev.runId}, status=${ev.status}, message=${ev.message}`, 'TaskExecStore')
+        addEventLog({
+          id: `lifecycle:${ev.runId}:${ev.seq}`,
+          runId: ev.runId,
+          type: ev.status,
+          level: 'warn',
           message: ev.message,
           timestamp: ev.timestamp,
         })
         break
       default:
-        logger.debug(`Ignored unknown lifecycle status: ${ev.status}`, 'TaskExecStore')
+        logger.warn(`收到未知的任务生命周期状态: runId=${ev.runId}, status=${ev.status}`, 'TaskExecStore')
         break
     }
   }
 
   function handleScheduleEvent(ev: TaskScheduleEvent) {
-    if (!ev?.type) return
+    if (!ev?.type) {
+      logger.warn('收到缺少 type 的 task:schedule 载荷，已忽略', 'TaskExecStore')
+      return
+    }
 
     const level: TaskEvent['level'] =
       ev.type === 'schedule_failed'
@@ -470,6 +497,14 @@ export const useTaskexecStore = defineStore('taskexec', () => {
         : ev.type === 'schedule_skipped'
           ? 'warn'
           : 'info'
+
+    if (ev.type === 'schedule_failed') {
+      logger.error(`调度失败: taskGroupId=${ev.taskGroupId}, message=${ev.message}`, 'TaskExecStore')
+    } else if (ev.type === 'schedule_skipped') {
+      logger.warn(`调度跳过: taskGroupId=${ev.taskGroupId}, message=${ev.message}`, 'TaskExecStore')
+    } else {
+      logger.info(`调度事件: type=${ev.type}, taskGroupId=${ev.taskGroupId}`, 'TaskExecStore')
+    }
 
     addEventLog({
       id: `schedule:${ev.taskGroupId}:${ev.seq}`,
@@ -496,8 +531,8 @@ export const useTaskexecStore = defineStore('taskexec', () => {
     cleanupFns.forEach(fn => {
       try {
         fn()
-      } catch {
-        logger.warn('清理事件监听器时发生警告', 'TaskExecStore')
+      } catch (err) {
+        logger.warn('清理事件监听器时发生警告', 'TaskExecStore', err)
       }
     })
     cleanupFns = []
@@ -506,16 +541,27 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   // ================== API 调用 ==================
   
   async function refreshSnapshot(runId: string): Promise<ExecutionSnapshot | null> {
-    try {
-      const snapshot = await TaskExecutionAPI.getTaskSnapshot(runId)
-      if (snapshot) {
-        updateSnapshot(runId, snapshot)
-      }
-      return snapshot
-    } catch (err) {
-      logger.error('Failed to refresh snapshot', 'TaskExecStore', err)
-      return null
+    if (!runId) return null
+    const existing = inFlightRefresh.get(runId)
+    if (existing) {
+      return existing
     }
+    const promise = (async () => {
+      try {
+        const snapshot = await TaskExecutionAPI.getTaskSnapshot(runId)
+        if (snapshot) {
+          updateSnapshot(runId, snapshot)
+        }
+        return snapshot
+      } catch (err) {
+        logger.error(`Failed to refresh snapshot: runId=${runId}`, 'TaskExecStore', err)
+        return null
+      } finally {
+        inFlightRefresh.delete(runId)
+      }
+    })()
+    inFlightRefresh.set(runId, promise)
+    return promise
   }
   
   async function loadRunHistory(limit: number = 50): Promise<RunSummary[]> {
@@ -524,7 +570,7 @@ export const useTaskexecStore = defineStore('taskexec', () => {
       setRunHistory(runs)
       return runs
     } catch (err) {
-      logger.error('Failed to load run history', 'TaskExecStore', err)
+      logger.error(`Failed to load run history: limit=${limit}`, 'TaskExecStore', err)
       return []
     }
   }
@@ -532,9 +578,10 @@ export const useTaskexecStore = defineStore('taskexec', () => {
   async function cancelTask(runId: string): Promise<boolean> {
     try {
       await TaskExecutionAPI.cancelTask(runId)
+      logger.info(`已取消任务: runId=${runId}`, 'TaskExecStore')
       return true
     } catch (err) {
-      logger.error('Failed to cancel task', 'TaskExecStore', err)
+      logger.error(`Failed to cancel task: runId=${runId}`, 'TaskExecStore', err)
       return false
     }
   }

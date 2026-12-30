@@ -252,6 +252,7 @@ async function loadDevices() {
     totalPages.value = result?.totalPages || 1;
   } catch (err) {
     logger.error("加载设备列表失败", "Devices", err);
+    toast.error("加载设备列表失败");
     data.value = [];
     total.value = 0;
     totalPages.value = 1;
@@ -419,6 +420,7 @@ function resetSSHHostKey() {
       editModalRef.value?.setError("");
       try {
         await DeviceAPI.resetDeviceSSHHostKey(deviceId);
+        logger.info(`重置设备 SSH 主机密钥: deviceId=${deviceId}, ip=${ip}`, "Devices");
         toast.success(`设备 ${ip} 的 SSH 主机密钥已重置`);
       } catch (err: unknown) {
         logger.error("重置 SSH 主机密钥失败", "Devices", err);
@@ -441,6 +443,7 @@ function openDeleteConfirm(device: Device) {
     onConfirm: async () => {
       try {
         await DeviceAPI.deleteDevice(device.id);
+        logger.info(`删除设备: deviceId=${device.id}, ip=${device.ip}`, "Devices");
         toast.success("设备删除成功");
         loadDevices();
       } catch (err: unknown) {
@@ -554,6 +557,7 @@ function openBatchResetSSHKeyConfirm() {
           await DeviceAPI.resetDeviceSSHHostKey(id);
         }
         toast.success(`成功重置 ${ids.length} 台设备的主机SSH密钥`);
+        logger.info(`批量重置设备 SSH 主机密钥: count=${ids.length}`, "Devices");
         clearSelection();
       } catch (err: unknown) {
         logger.error("批量重置主机SSH密钥失败", "Devices", err);
@@ -573,6 +577,7 @@ function openBatchDeleteConfirm() {
       try {
         const ids = Array.from(selectedIds.value);
         await DeviceAPI.deleteDevices(ids);
+        logger.info(`批量删除设备: count=${ids.length}`, "Devices");
         toast.success(`成功删除 ${ids.length} 台设备`);
         clearSelection();
         loadDevices();

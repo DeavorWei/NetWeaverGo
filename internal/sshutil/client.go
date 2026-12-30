@@ -139,21 +139,25 @@ func startSessionWatchdog(ctx context.Context, timeout time.Duration, client *ss
 
 // NewSSHClient 建立SSH连接并请求交互式 Shell 终端
 func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
-	logger.Verbose("SSH", cfg.IP, "开始初始化带 Shell 的 SSH 连接 -> %s:%d", cfg.IP, cfg.Port)
 	if cfg.Port == 0 {
 		cfg.Port = config.DefaultSSHPort
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = config.GetRuntimeManager().GetConnectionTimeout()
 	}
+	startTime := time.Now()
+	target := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
+	logger.Debug("SSH", cfg.IP, "开始初始化带 Shell 的 SSH 连接: target=%s user=%s timeout=%v", target, cfg.Username, cfg.Timeout)
+
 	hostKeyCallback, err := buildHostKeyCallback(cfg)
 	if err != nil {
+		logger.Error("SSH", cfg.IP, "初始化主机密钥校验失败: target=%s elapsed=%v err=%v", target, time.Since(startTime).Round(time.Millisecond), err)
 		return nil, fmt.Errorf("初始化主机密钥校验失败: %w", err)
 	}
 
 	sshConfig := &ssh.ClientConfig{
 		User:            cfg.Username,
-		Auth:            buildAuthMethods(cfg.Password),
+		Auth:            buildAuthMethodsForHost(cfg.IP, cfg.Password),
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         cfg.Timeout,
 	}
@@ -164,7 +168,6 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 	// 记录SSH配置信息（用于调试）
 	logSSHConfig(cfg.IP, sshConfig, cfg)
 
-	target := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
 	var (
 		client     *ssh.Client
 		conn       net.Conn
@@ -193,6 +196,8 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 	if err != nil {
 		stopWatch()
 		cleanupClients()
+		logger.Error("SSH", cfg.IP, "SSH 建连失败 stage=NewSession: target=%s elapsed=%v canceled=%v err=%v",
+			target, time.Since(startTime).Round(time.Millisecond), canceled.Load(), err)
 		if canceled.Load() && ctx.Err() != nil {
 			return nil, fmt.Errorf("会话创建已取消: %w", ctx.Err())
 		}
@@ -216,6 +221,8 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 		stopWatch()
 		_ = session.Close()
 		cleanupClients()
+		logger.Error("SSH", cfg.IP, "SSH 建连失败 stage=RequestPty: target=%s term=%s %dx%d elapsed=%v canceled=%v err=%v",
+			target, ptyConfig.TermType, ptyConfig.Width, ptyConfig.Height, time.Since(startTime).Round(time.Millisecond), canceled.Load(), err)
 		if canceled.Load() && ctx.Err() != nil {
 			return nil, fmt.Errorf("挂载伪终端(PTY)已取消: %w", ctx.Err())
 		}
@@ -228,6 +235,8 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 		stopWatch()
 		_ = session.Close()
 		cleanupClients()
+		logger.Error("SSH", cfg.IP, "SSH 建连失败 stage=StdinPipe: target=%s elapsed=%v err=%v",
+			target, time.Since(startTime).Round(time.Millisecond), err)
 		return nil, err
 	}
 	stdout, err := session.StdoutPipe()
@@ -235,6 +244,8 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 		stopWatch()
 		_ = session.Close()
 		cleanupClients()
+		logger.Error("SSH", cfg.IP, "SSH 建连失败 stage=StdoutPipe: target=%s elapsed=%v err=%v",
+			target, time.Since(startTime).Round(time.Millisecond), err)
 		return nil, err
 	}
 	stderr, err := session.StderrPipe()
@@ -242,14 +253,17 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 		stopWatch()
 		_ = session.Close()
 		cleanupClients()
+		logger.Error("SSH", cfg.IP, "SSH 建连失败 stage=StderrPipe: target=%s elapsed=%v err=%v",
+			target, time.Since(startTime).Round(time.Millisecond), err)
 		return nil, err
 	}
 
 	if err := session.Shell(); err != nil {
 		stopWatch()
-		logger.Debug("SSH", cfg.IP, "目标 %s Shell启动失败: %v", target, err)
 		_ = session.Close()
 		cleanupClients()
+		logger.Error("SSH", cfg.IP, "SSH 建连失败 stage=Shell: target=%s elapsed=%v canceled=%v err=%v",
+			target, time.Since(startTime).Round(time.Millisecond), canceled.Load(), err)
 		if canceled.Load() && ctx.Err() != nil {
 			return nil, fmt.Errorf("Shell启动已取消: %w", ctx.Err())
 		}
@@ -284,7 +298,8 @@ func NewSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 	// 初始化读取上下文，用于控制读取中断
 	readCtx, readCancel := context.WithCancel(context.Background())
 
-	logger.Debug("SSH", cfg.IP, "目标 %s SSH全特性挂载(PTY/Shell)成功", target)
+	logger.Info("SSH", cfg.IP, "SSH 连接建立成功: target=%s user=%s viaJump=%v elapsed=%v",
+		target, cfg.Username, cfg.JumpHost != nil, time.Since(startTime).Round(time.Millisecond))
 	return &SSHClient{
 		Client:         client,
 		Session:        session,
@@ -339,7 +354,6 @@ func (c *SSHClient) SendCommand(cmd string) error {
 		return fmt.Errorf("SSH 连接已关闭")
 	}
 
-	logger.Verbose("SSH", c.IP, "向底层隧道投递命令行包含回车: %q", cmd)
 	if c.Stdin == nil {
 		return fmt.Errorf("SSHClient not fully initialized for terminal sending (Stdin is nil)")
 	}
@@ -348,11 +362,12 @@ func (c *SSHClient) SendCommand(cmd string) error {
 	}
 	// 恢复标准 \n。之前改为 \r\n 导致部分交换机将其解析为两下回车，严重干扰 Prompt 匹配缓冲流。
 	payload := fmt.Sprintf("%s\n", cmd)
+	startTime := time.Now()
 	n, err := fmt.Fprint(c.Stdin, payload)
 	if err != nil {
-		logger.Error("SSH", c.IP, "SendCommand 写入失败: cmd=%q, bytes=%d, err=%v", cmd, n, err)
-	} else {
-		logger.Debug("SSH", c.IP, "SendCommand 写入成功: cmd=%q, payload=%q, bytes=%d", cmd, payload, n)
+		logger.Error("SSH", c.IP, "SendCommand 写入失败: bytes=%d elapsed=%v err=%v", n, time.Since(startTime).Round(time.Millisecond), err)
+	} else if logger.IsVerboseEnabled() {
+		logger.Verbose("SSH", c.IP, "SendCommand 写入成功: bytes=%d elapsed=%v", n, time.Since(startTime).Round(time.Millisecond))
 	}
 	return err
 }
@@ -450,6 +465,11 @@ func (c *SSHClient) Close() error {
 		if c.transcriptSink != nil {
 			c.transcriptSink.WriteMarker("\n========== SESSION END %s ==========\n", time.Now().Format(time.RFC3339))
 		}
+		if err != nil {
+			logger.Warn("SSH", c.IP, "关闭 SSH 连接时出现错误: %v", err)
+		} else {
+			logger.Debug("SSH", c.IP, "SSH 连接已关闭: port=%d", c.Port)
+		}
 	})
 	return err
 }
@@ -496,21 +516,25 @@ func (c *SSHClient) CancelRead() {
 // NewRawSSHClient 建立一个最基础的SSH连接，不请求任何 Session, PTY, 或 Shell。
 // 专供 SFTP 或其他只要求纯净底层子系统通道的应用（例如华为交换机的 sftp 子系统不能在包含 shell 的连接中打开）。
 func NewRawSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
-	logger.Verbose("SSH", cfg.IP, "开始初始化 Raw SSH 连接 -> %s:%d", cfg.IP, cfg.Port)
 	if cfg.Port == 0 {
 		cfg.Port = config.DefaultSSHPort
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = config.GetRuntimeManager().GetConnectionTimeout()
 	}
+	startTime := time.Now()
+	target := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
+	logger.Debug("SSH", cfg.IP, "开始初始化 Raw SSH 连接: target=%s user=%s timeout=%v", target, cfg.Username, cfg.Timeout)
+
 	hostKeyCallback, err := buildHostKeyCallback(cfg)
 	if err != nil {
+		logger.Error("SSH", cfg.IP, "初始化主机密钥校验失败: target=%s elapsed=%v err=%v", target, time.Since(startTime).Round(time.Millisecond), err)
 		return nil, fmt.Errorf("初始化主机密钥校验失败: %w", err)
 	}
 
 	sshConfig := &ssh.ClientConfig{
 		User:            cfg.Username,
-		Auth:            buildAuthMethods(cfg.Password),
+		Auth:            buildAuthMethodsForHost(cfg.IP, cfg.Password),
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         cfg.Timeout,
 	}
@@ -521,7 +545,6 @@ func NewRawSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 	// 记录SSH配置信息（用于调试）
 	logSSHConfig(cfg.IP, sshConfig, cfg)
 
-	target := net.JoinHostPort(cfg.IP, strconv.Itoa(cfg.Port))
 	var (
 		client     *ssh.Client
 		conn       net.Conn
@@ -536,6 +559,9 @@ func NewRawSSHClient(ctx context.Context, cfg Config) (*SSHClient, error) {
 		logSSHHandshakeError(cfg.IP, err, sshConfig, cfg)
 		return nil, err
 	}
+
+	logger.Info("SSH", cfg.IP, "Raw SSH 连接建立成功: target=%s user=%s viaJump=%v elapsed=%v",
+		target, cfg.Username, cfg.JumpHost != nil, time.Since(startTime).Round(time.Millisecond))
 
 	return &SSHClient{
 		Client:     client, // 仅带有底层client，没有挂载任何终端特性 Session

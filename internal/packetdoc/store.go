@@ -14,8 +14,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // 检索默认与上限配置。
@@ -87,15 +90,20 @@ func (s *Store) ensureLoaded() error {
 }
 
 func (s *Store) load() error {
+	start := time.Now()
 	if s.fsys == nil {
-		return errors.New("packetdoc: 资产文件系统未初始化")
+		err := errors.New("packetdoc: 资产文件系统未初始化")
+		logger.Error("PacketDoc", "-", "加载协议文档失败: %v", err)
+		return err
 	}
 	raw, err := fs.ReadFile(s.fsys, path.Join(assetsDir, "protocol_docs.json.gz"))
 	if err != nil {
+		logger.Error("PacketDoc", "-", "读取协议文档资产失败: %v", err)
 		return fmt.Errorf("packetdoc: 读取文档资产失败: %w", err)
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
+		logger.Error("PacketDoc", "-", "解压协议文档资产失败: %v", err)
 		return fmt.Errorf("packetdoc: 解压文档资产失败: %w", err)
 	}
 	defer zr.Close()
@@ -103,6 +111,7 @@ func (s *Store) load() error {
 	decoder.DisallowUnknownFields()
 	var bundle DocBundle
 	if err := decoder.Decode(&bundle); err != nil {
+		logger.Error("PacketDoc", "-", "解析协议文档 JSON 失败: %v", err)
 		return fmt.Errorf("packetdoc: 解析文档资产失败: %w", err)
 	}
 	if bundle.Docs == nil {
@@ -112,13 +121,26 @@ func (s *Store) load() error {
 	s.docs = bundle.Docs
 	s.byLower = make(map[string]*ProtocolDoc, len(bundle.Docs))
 	s.texts = make(map[string]string, len(bundle.Docs))
+	nilCount := 0
+	collisionCount := 0
 	for key, doc := range bundle.Docs {
 		if doc == nil {
+			nilCount++
 			continue
 		}
-		s.byLower[strings.ToLower(key)] = doc
+		lowerKey := strings.ToLower(key)
+		if _, exists := s.byLower[lowerKey]; exists {
+			collisionCount++
+			logger.Warn("PacketDoc", "-", "协议文档 key 大小写冲突: key=%q lower=%q", key, lowerKey)
+		}
+		s.byLower[lowerKey] = doc
 		s.texts[key] = docText(doc)
 	}
+	if nilCount > 0 {
+		logger.Warn("PacketDoc", "-", "协议文档资产包含空条目: nilCount=%d", nilCount)
+	}
+	logger.Info("PacketDoc", "-", "协议文档资产加载完成: docs=%d navRoots=%d compressedBytes=%d nilCount=%d collisions=%d elapsedMs=%d",
+		len(s.texts), len(s.index.Nav), len(raw), nilCount, collisionCount, time.Since(start).Milliseconds())
 	return nil
 }
 
@@ -160,7 +182,13 @@ func (s *Store) GetDoc(key string) (*ProtocolDoc, error) {
 		return cloneProtocolDoc(doc), nil
 	}
 	if doc, ok := s.byLower[strings.ToLower(key)]; ok && doc != nil {
+		if logger.IsVerboseEnabled() {
+			logger.Verbose("PacketDoc", "-", "协议文档大小写不敏感命中: key=%q", key)
+		}
 		return cloneProtocolDoc(doc), nil
+	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("PacketDoc", "-", "未找到协议文档: key=%q", key)
 	}
 	return nil, fmt.Errorf("packetdoc: 未找到文档 %q", key)
 }
@@ -187,6 +215,7 @@ func cloneProtocolDoc(doc *ProtocolDoc) *ProtocolDoc {
 // Search 按标题/摘要/章节标题/正文进行大小写无关检索。
 // 文档资产加载失败时返回错误，调用方不再把失败误当作空结果。
 func (s *Store) Search(query string, limit int) ([]DocSearchResult, error) {
+	start := time.Now()
 	if err := s.ensureLoaded(); err != nil {
 		return nil, err
 	}
@@ -254,6 +283,7 @@ func (s *Store) Search(query string, limit int) ([]DocSearchResult, error) {
 		}
 		return hits[i].key < hits[j].key
 	})
+	totalHits := len(hits)
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
@@ -267,6 +297,10 @@ func (s *Store) Search(query string, limit int) ([]DocSearchResult, error) {
 			Snippet:  h.snippet,
 		})
 	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("PacketDoc", "-", "协议文档检索完成: queryLen=%d limit=%d totalHits=%d returned=%d elapsedMs=%d",
+			len(q), limit, totalHits, len(results), time.Since(start).Milliseconds())
+	}
 	return results, nil
 }
 
@@ -277,14 +311,17 @@ func (s *Store) GetFigureDataURI(relPath string) (string, error) {
 	}
 	clean, err := validateFigureRelPath(relPath)
 	if err != nil {
+		logger.Warn("PacketDoc", "-", "拒绝非法配图路径: path=%q err=%v", relPath, err)
 		return "", err
 	}
 	data, err := fs.ReadFile(s.fsys, path.Join(assetsDir, figuresDirName, clean))
 	if err != nil {
+		logger.Warn("PacketDoc", "-", "读取内嵌配图失败: path=%q err=%v", clean, err)
 		return "", fmt.Errorf("packetdoc: 读取配图失败: %w", err)
 	}
 	mime, err := figureMime(clean)
 	if err != nil {
+		logger.Warn("PacketDoc", "-", "不支持的配图 MIME 类型: path=%q err=%v", clean, err)
 		return "", err
 	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil

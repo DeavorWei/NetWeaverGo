@@ -141,6 +141,7 @@ func sanitizeVersionToken(v string) string {
 func rotatePreUpgradeBackups(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		logger.Warn("Config", "-", "读取升级前备份目录失败: dir=%s, err=%v", dir, err)
 		return
 	}
 
@@ -159,6 +160,7 @@ func rotatePreUpgradeBackups(dir string) {
 		}
 		info, infoErr := e.Info()
 		if infoErr != nil {
+			logger.Warn("Config", "-", "读取升级前备份文件信息失败: path=%s, err=%v", filepath.Join(dir, name), infoErr)
 			continue
 		}
 		mains = append(mains, backupFile{name: name, modTime: info.ModTime()})
@@ -169,10 +171,16 @@ func rotatePreUpgradeBackups(dir string) {
 	}
 
 	sort.Slice(mains, func(i, j int) bool { return mains[i].modTime.After(mains[j].modTime) })
+	pruned := 0
 	for _, stale := range mains[preUpgradeBackupKeep:] {
 		// WAL/SHM 文件名为 <主库文件>-wal / -shm（含 .db 后缀）
 		for _, suffix := range []string{"", "-wal", "-shm"} {
-			_ = os.Remove(filepath.Join(dir, stale.name+suffix))
+			target := filepath.Join(dir, stale.name+suffix)
+			if rmErr := os.Remove(target); rmErr != nil && !os.IsNotExist(rmErr) {
+				logger.Warn("Config", "-", "清理过期备份文件失败: path=%s, err=%v", target, rmErr)
+			}
 		}
+		pruned++
 	}
+	logger.Debug("Config", "-", "升级前备份轮转完成: dir=%s, pruned=%d, kept=%d", dir, pruned, preUpgradeBackupKeep)
 }

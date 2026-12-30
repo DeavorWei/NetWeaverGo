@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // RewriteRecord 一条正则语法改写留痕（P2-1：改写必须可追溯，禁止静默改写）
@@ -151,6 +153,8 @@ func CleanAndCompileRegex(raw string) (string, *regexp.Regexp, bool, error) {
 			reasons = append(reasons, "lookbehind-removed")
 			recordRewrite(original, rewritten, strings.Join(reasons, ","))
 			return rewritten, re2, true, nil
+		} else if logger.IsVerboseEnabled() {
+			logger.Verbose("XmlCfgCompat", "-", "后行断言改写后仍无法编译: err=%v original=%q rewritten=%q", err2, original, rewritten)
 		}
 	}
 

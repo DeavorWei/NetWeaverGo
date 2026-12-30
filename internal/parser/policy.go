@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/parser/xmlcfg"
 )
 
@@ -34,7 +35,11 @@ func (e *ConfigPolicyExecutor) Execute(text string, node *xmlcfg.ParseNode) ([]m
 			continue
 		}
 		cleanPat, re, _, err := xmlcfg.CleanAndCompileRegex(f.Regex)
-		if err != nil || re == nil {
+		if err != nil {
+			logger.Warn("ParserPolicy", "-", "ConfigPolicy 字段正则编译失败(已跳过): node=%s field=%s err=%v", node.Name, f.Name, err)
+			continue
+		}
+		if re == nil {
 			continue
 		}
 
@@ -87,8 +92,12 @@ func (e *TableLinePolicyExecutor) Execute(text string, node *xmlcfg.ParseNode) (
 	}
 
 	_, re, _, err := xmlcfg.CleanAndCompileRegex(node.TableLinePolicy.Regex)
-	if err != nil || re == nil {
+	if err != nil {
+		logger.Warn("ParserPolicy", "-", "TableLinePolicy 主正则编译失败: node=%s err=%v", node.Name, err)
 		return nil, err
+	}
+	if re == nil {
+		return nil, nil
 	}
 
 	subexpNames := re.SubexpNames()
@@ -101,7 +110,9 @@ func (e *TableLinePolicyExecutor) Execute(text string, node *xmlcfg.ParseNode) (
 	fieldRegexes := make([]*regexp.Regexp, len(node.TableLinePolicy.Fields))
 	for i, f := range node.TableLinePolicy.Fields {
 		if f.Regex != "" {
-			if _, fieldRe, _, fErr := xmlcfg.CleanAndCompileRegex(f.Regex); fErr == nil && fieldRe != nil {
+			if _, fieldRe, _, fErr := xmlcfg.CleanAndCompileRegex(f.Regex); fErr != nil {
+				logger.Warn("ParserPolicy", "-", "TableLinePolicy 字段正则编译失败(已跳过): node=%s field=%s err=%v", node.Name, f.Name, fErr)
+			} else if fieldRe != nil {
 				fieldRegexes[i] = fieldRe
 			}
 		}
@@ -187,7 +198,9 @@ func buildFieldPipeline(fields []xmlcfg.FieldNode) *OperatorPipeline {
 				fieldName = f.Name
 			}
 			re, rErr := regexp.Compile(f.StrExtract.Regex)
-			if rErr == nil {
+			if rErr != nil {
+				logger.Warn("ParserPolicy", "-", "StrExtract 算子正则编译失败(已跳过): field=%s err=%v", fieldName, rErr)
+			} else {
 				gid := 0
 				if f.StrExtract.GroupId != "" {
 					gid = ParseOperatorOrder(f.StrExtract.GroupId, 0)
@@ -216,7 +229,9 @@ func buildFieldPipeline(fields []xmlcfg.FieldNode) *OperatorPipeline {
 				names = strings.Split(f.Name, ",")
 			}
 			re, rErr := regexp.Compile(f.ReplaceAll.Regex)
-			if rErr == nil {
+			if rErr != nil {
+				logger.Warn("ParserPolicy", "-", "ReplaceAll 算子正则编译失败(已跳过): field=%s err=%v", f.Name, rErr)
+			} else {
 				pipeline.Add(&ReplaceAllOperator{Names: names, Regex: re, Replacement: f.ReplaceAll.Replacement})
 			}
 		}

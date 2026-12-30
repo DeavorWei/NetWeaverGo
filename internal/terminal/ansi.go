@@ -1,6 +1,10 @@
 package terminal
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
+)
 
 // CommandType ANSI 命令类型
 type CommandType int
@@ -120,6 +124,9 @@ type ANSIParser struct {
 	currentParam int
 	// unknownCount 未支持的序列计数
 	unknownCount int
+	// capWarnedOSC/capWarnedCSI 每实例仅告警一次，防止热路径日志风暴
+	capWarnedOSC bool
+	capWarnedCSI bool
 }
 
 // NewANSIParser 创建新的 ANSI 解析器
@@ -185,6 +192,10 @@ func (p *ANSIParser) Parse(data string) []Token {
 			p.buffer = append(p.buffer, byte(r))
 			// 防止异常设备输出永不闭合的 OSC 序列导致内存无限增长
 			if len(p.buffer) > 4096 {
+				if !p.capWarnedOSC {
+					p.capWarnedOSC = true
+					logger.Warn("Terminal", "-", "OSC 控制序列超过 4096 字节上限，已丢弃（每实例仅提示一次）")
+				}
 				tokens = append(tokens, Token{
 					IsText: false,
 					Cmd:    ANSICommand{Type: CmdUnknown, Raw: ""},
@@ -209,6 +220,10 @@ func (p *ANSIParser) Parse(data string) []Token {
 		case stateCSI:
 			p.buffer = append(p.buffer, byte(r))
 			if len(p.buffer) > 4096 {
+				if !p.capWarnedCSI {
+					p.capWarnedCSI = true
+					logger.Warn("Terminal", "-", "CSI 控制序列超过 4096 字节上限，已丢弃（每实例仅提示一次）")
+				}
 				tokens = append(tokens, Token{
 					IsText: false,
 					Cmd:    ANSICommand{Type: CmdUnknown, Raw: ""},

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
@@ -31,7 +32,12 @@ var (
 func GetDefaultRegistry() *RuleRegistry {
 	defaultRegistryOnce.Do(func() {
 		defaultRegistry = NewRuleRegistry()
-		defaultRegistry.RegisterBatch(GetBuiltinAlarmRules())
+		builtins := GetBuiltinAlarmRules()
+		errs := defaultRegistry.RegisterBatch(builtins)
+		if len(errs) > 0 {
+			logger.Error("Alarm", "-", "初始化内置告警规则注册表存在失败项: total=%d failed=%d firstErr=%v", len(builtins), len(errs), errs[0])
+		}
+		logger.Info("Alarm", "-", "内置告警规则注册表初始化完成: total=%d registered=%d failed=%d", len(builtins), len(defaultRegistry.allRules), len(errs))
 	})
 	return defaultRegistry
 }
@@ -51,6 +57,7 @@ func (r *RuleRegistry) Register(rule models.AlarmRule) error {
 
 	re, err := regexp.Compile(rule.Pattern)
 	if err != nil {
+		logger.Error("Alarm", "-", "编译告警规则正则失败: family=%s alarm=%s err=%v", rule.Family, rule.AlarmName, err)
 		return err
 	}
 
@@ -289,22 +296,28 @@ func GetBuiltinAlarmRules() []models.AlarmRule {
 // EnsureAlarmSeeds 初始化内置告警规则种子入库（按族与名称逐项幂等补齐）
 func EnsureAlarmSeeds(db *gorm.DB) error {
 	if db == nil {
+		logger.Warn("Alarm", "-", "跳过初始化告警规则种子: db 为 nil")
 		return nil
 	}
 	seeds := GetBuiltinAlarmRules()
+	inserted := 0
 	for i := range seeds {
 		var count int64
 		if err := db.Model(&models.AlarmRule{}).
 			Where("family = ? AND alarm_name = ?", seeds[i].Family, seeds[i].AlarmName).
 			Count(&count).Error; err != nil {
+			logger.Error("Alarm", "-", "查询告警规则种子失败: family=%s alarm=%s err=%v", seeds[i].Family, seeds[i].AlarmName, err)
 			return err
 		}
 		if count > 0 {
 			continue
 		}
 		if err := db.Create(&seeds[i]).Error; err != nil {
+			logger.Error("Alarm", "-", "写入告警规则种子失败: family=%s alarm=%s err=%v", seeds[i].Family, seeds[i].AlarmName, err)
 			return err
 		}
+		inserted++
 	}
+	logger.Info("Alarm", "-", "告警规则种子初始化完成: inserted=%d total=%d", inserted, len(seeds))
 	return nil
 }

@@ -657,12 +657,11 @@ import TaskEditModal from "../components/task/TaskEditModal.vue";
 import StageProgress from "../components/task/StageProgress.vue";
 import MetricsSummaryCard from "../components/MetricsSummaryCard.vue";
 import type { StageSnapshot, UnitSnapshot } from "../types/taskexec";
-import { getLogger } from '@/utils/logger'
+import { createModuleLogger } from '@/utils/logger'
+import { isLoggedError } from '@/shared/api/invoke'
 
-// 创建模块专用logger，用于调试日志写入frontend.log
-const log = getLogger().createModuleLogger('TaskExecution')
-// 保留logger变量以兼容其他代码
-const logger = getLogger()
+// 创建模块专用logger，统一日志入口
+const log = createModuleLogger('TaskExecution')
 
 const router = useRouter();
 const route = useRoute();
@@ -861,23 +860,11 @@ function isDeviceExecutionUnit(unit: UnitSnapshot): boolean {
   }
 
   // 拓扑任务特殊处理：只显示 device_collect 阶段的设备单元
-  const taskType = executionView.value.taskType;
-  log.debug(`[isDeviceExecutionUnit] taskType=${taskType}, unit.stageId=${unit.stageId}, unit.targetKey=${unit.targetKey}, executionStages count=${executionStages.value.length}`);
-
-  if (taskType === "topology") {
+  if (executionView.value.taskType === "topology") {
     const stage = executionStages.value.find((s) => s.id === unit.stageId);
-    log.debug(`[isDeviceExecutionUnit] Topology task - stage found=${!!stage}, stage.kind=${stage?.kind}, stage.id=${stage?.id}`);
-
     if (stage && normalizeString(stage.kind) !== "device_collect") {
-      log.debug(`[isDeviceExecutionUnit] Filtering out unit - stage.kind=${stage.kind}, unit.targetKey=${unit.targetKey}`);
       return false;
     }
-
-    if (!stage) {
-      log.debug(`[isDeviceExecutionUnit] WARNING: No stage found for unit.stageId=${unit.stageId}, Available stage IDs=${executionStages.value.map(s => s.id).join(",")}`);
-    }
-  } else {
-    log.debug(`[isDeviceExecutionUnit] Non-topology task, skipping stage filter`);
   }
 
   return true;
@@ -907,40 +894,12 @@ function deviceUnitPriority(
 }
 
 const deviceCardUnits = computed<UnitSnapshot[]>(() => {
-  const taskType = executionView.value.taskType;
   const stages = executionStages.value;
-  const units = executionUnits.value;
-
-  log.debug(`[deviceCardUnits] computed START - taskType=${taskType}, stages=${stages.length}, units=${units.length}`);
-
-  if (stages.length > 0) {
-    const stageDetails = stages.map((s, idx) => `[${idx}] id=${s.id}, kind=${s.kind}, name=${s.name}`).join("; ");
-    log.debug(`[deviceCardUnits] Stage details: ${stageDetails}`);
-  }
-
-  if (units.length > 0) {
-    const unitDetails = units.slice(0, 5).map((u, idx) => `[${idx}] id=${u.id}, stageId=${u.stageId}, kind=${u.kind}, targetKey=${u.targetKey}`).join("; ");
-    log.debug(`[deviceCardUnits] Unit details (first 5): ${unitDetails}`);
-  }
-
   const stageOrderMap = new Map<string, number>(
     stages.map((stage) => [stage.id, stage.order]),
   );
   const groups = new Map<string, UnitSnapshot[]>();
 
-  let filteredCount = 0;
-  let passedCount = 0;
-  for (const unit of units) {
-    if (!isDeviceExecutionUnit(unit)) {
-      filteredCount++;
-      continue;
-    }
-    passedCount++;
-  }
-
-  log.debug(`[deviceCardUnits] computed END - filtered out=${filteredCount}, passed=${passedCount}`);
-  
-  // Reset iteration
   for (const unit of executionUnits.value) {
     if (!isDeviceExecutionUnit(unit)) {
       continue;
@@ -1176,7 +1135,7 @@ watch(
     if (!normalized || normalized === normalizeString(previousRunId)) {
       return;
     }
-    logger.debug(`检测到路由 runId 参数，切换到执行视图: runId=${normalized}`, 'TaskExecution');
+    log.debug(`检测到路由 runId 参数，切换到执行视图: runId=${normalized}`);
     void syncExecutionView();
   },
 );
@@ -1187,9 +1146,8 @@ watch(
     if (!refreshToken || refreshToken === previousToken) {
       return;
     }
-    logger.debug(
+    log.debug(
       `检测到路由刷新信号，重新加载任务列表，token=${refreshToken}`,
-      'TaskExecution',
     );
     void loadTasks("route-refresh");
   },
@@ -1294,9 +1252,8 @@ function refreshTaskList() {
 }
 
 function resetExecutionViewState(reason: string) {
-  logger.debug(
+  log.debug(
     `重置执行视图状态，reason=${reason}, active=${executionView.value.active}, runId=${executionView.value.runId}`,
-    'TaskExecution',
   );
   executionView.value.active = false;
   executionView.value.runId = "";
@@ -1320,7 +1277,7 @@ async function loadTasks(reason: string = "manual") {
   loadError.value = "";
   void preloadEditReferences(`tasks:${reason}`);
   try {
-    logger.debug(`开始加载任务列表，reason=${reason}`, 'TaskExecution');
+    log.debug(`开始加载任务列表，reason=${reason}`);
     const result = await TaskGroupAPI.listTaskGroups();
     if (!Array.isArray(result)) {
       throw new Error("任务列表接口返回非数组数据");
@@ -1328,13 +1285,14 @@ async function loadTasks(reason: string = "manual") {
     tasks.value = result
       .filter(Boolean)
       .map((item) => normalizeTaskListEntry(item));
-    logger.debug(
+    log.debug(
       `任务列表加载完成，count=${tasks.value.length}, reason=${reason}`,
-      'TaskExecution',
     );
   } catch (err: any) {
     const message = err?.message || String(err);
-    logger.error('加载任务列表失败', 'TaskExecution', err);
+    if (!isLoggedError(err)) {
+      log.error('加载任务列表失败', err);
+    }
     loadError.value = message;
     tasks.value = [];
   } finally {
@@ -1347,7 +1305,7 @@ async function syncExecutionView() {
     void fetchPendingSuspendRequests();
     const requestedRunId = normalizeString(route.query.runId);
     const running = await TaskExecutionAPI.listRunningTasks();
-    logger.debug(`同步执行视图: running=${running.length}, requestedRunId=${requestedRunId || '-'}`, 'TaskExecution');
+    log.debug(`同步执行视图: running=${running.length}, requestedRunId=${requestedRunId || '-'}`);
 
     if (!running.length) {
       // 没有运行中的任务，优先检查路由 deep link 指定的 runId，其次检查当前任务是否已完成
@@ -1372,9 +1330,8 @@ async function syncExecutionView() {
           ];
           if (terminalStatuses.includes(snapshot.status) || requestedRunId) {
             // 任务已完成（终态）或通过 deep link 指定查看，保留在执行详情页面
-            logger.debug(
+            log.debug(
               `保留执行视图以查看结果，runId=${snapshot.runId}, status=${snapshot.status}`,
-              'TaskExecution',
             );
             taskexecStore.updateSnapshot(snapshot.runId, snapshot);
             taskexecStore.setCurrentRunId(snapshot.runId);
@@ -1435,12 +1392,13 @@ async function syncExecutionView() {
       snapshot.runKind === "topology" ? "topology" : (snapshot.runKind === "inspection" ? "inspection" : (snapshot.runKind === "ceas" ? "ceas" : "normal"));
     // 中途进入运行中任务页面时自动启动轮询兜底，确保进度与挂起审批持续刷新
     startSnapshotPolling();
-    logger.debug(
+    log.debug(
       `已切换到执行视图，runId=${snapshot.runId}, taskName=${snapshot.taskName}, runKind=${snapshot.runKind}`,
-      'TaskExecution',
     );
   } catch (err) {
-    logger.error('同步执行视图失败', 'TaskExecution', err);
+    if (!isLoggedError(err)) {
+      log.error('同步执行视图失败', err);
+    }
     resetExecutionViewState("sync-error");
   }
 }
@@ -1488,7 +1446,7 @@ async function handleSnapshotTimeout() {
     return;
   }
 
-  logger.warn('快照超时，重置UI状态', 'TaskExecution');
+  log.warn('快照超时，重置UI状态');
   awaitingSnapshot.value = false;
   triggerToast("任务执行超时，请检查设备连接配置", "error");
   executionView.value.active = false;
@@ -1531,6 +1489,7 @@ async function executeTask(task: TaskGroupListView) {
 
   try {
     const runId = await TaskGroupAPI.startTaskGroup(task.id);
+    log.info(`启动任务成功: taskId=${task.id}, name=${task.name}, runId=${runId}`);
     executionView.value.runId = runId;
     taskexecStore.setCurrentRunId(runId);
     startSnapshotPolling();
@@ -1538,7 +1497,9 @@ async function executeTask(task: TaskGroupListView) {
     await taskexecStore.loadRunHistory(50);
     await loadTasks("task-started");
   } catch (err: any) {
-    logger.error('执行任务失败', 'TaskExecution', err);
+    if (!isLoggedError(err)) {
+      log.error('执行任务失败', err);
+    }
     triggerToast(`执行失败: ${err?.message || err}`, "error");
     awaitingSnapshot.value = false;
     executionView.value.active = false;
@@ -1549,14 +1510,17 @@ async function executeTask(task: TaskGroupListView) {
 
 
 
-// 监听快照变化
+// 监听快照变化（仅在 runId 或 status 跃迁时记录日志，避免 delta 风暴）
+let lastObservedRunId = ''
+let lastObservedStatus = ''
 watch(executionSnapshot, (snapshot) => {
   if (snapshot) {
-    log.debug(`[executionSnapshot watch] triggered - runKind=${snapshot.runKind}, runId=${snapshot.runId}, stages=${snapshot.stages?.length || 0}, units=${snapshot.units?.length || 0}`);
-
-    if (snapshot.stages && snapshot.stages.length > 0) {
-      const stageDetails = snapshot.stages.map((s, idx) => `[${idx}] id=${s.id}, kind=${s.kind}, name=${s.name}`).join("; ");
-      log.debug(`[executionSnapshot watch] Stage details: ${stageDetails}`);
+    if (snapshot.runId !== lastObservedRunId || snapshot.status !== lastObservedStatus) {
+      lastObservedRunId = snapshot.runId
+      lastObservedStatus = snapshot.status
+      log.debug(
+        `快照状态跃迁: runId=${snapshot.runId}, status=${snapshot.status}, runKind=${snapshot.runKind}, stages=${snapshot.stages?.length || 0}, units=${snapshot.units?.length || 0}`,
+      )
     }
 
     awaitingSnapshot.value = false;
@@ -1565,7 +1529,6 @@ watch(executionSnapshot, (snapshot) => {
     executionView.value.runId = snapshot.runId;
     const newTaskType =
       snapshot.runKind === "topology" ? "topology" : (snapshot.runKind === "inspection" ? "inspection" : (snapshot.runKind === "ceas" ? "ceas" : "normal"));
-    log.debug(`[executionSnapshot watch] Setting taskType=${newTaskType} (was: ${executionView.value.taskType})`);
     executionView.value.taskType = newTaskType;
     if (snapshot.taskName) {
       executionView.value.taskName = snapshot.taskName;
@@ -1593,6 +1556,9 @@ async function handleConfirmDelete() {
     triggerToast("任务已删除", "success");
     void loadTasks();
   } catch (err: any) {
+    if (!isLoggedError(err)) {
+      log.error(`删除任务失败: taskId=${target.id}`, err);
+    }
     triggerToast(`删除失败: ${err?.message || err}`, "error");
   } finally {
     deleteConfirm.value.loading = false;
@@ -1607,7 +1573,7 @@ function handleCancelDelete() {
 // 关闭执行视图：仅解绑当前 run，不删除快照缓存
 function closeExecutionView() {
   if (isRunning.value || awaitingSnapshot.value) return;
-  logger.debug('用户关闭执行视图', 'TaskExecution');
+  log.debug('用户关闭执行视图');
   resetExecutionViewState("close-execution-view");
   void loadTasks("close-execution-view");
 }
@@ -1632,6 +1598,7 @@ async function handleResetSSHAndRetry(retry: boolean) {
         DeviceAPI.resetDeviceSSHHostKey(dev.id)
       );
       await Promise.all(resetPromises);
+      log.info(`重置 SSH 主机密钥完成: count=${targetDevices.length}, retry=${retry}`);
       triggerToast(`成功重置了 ${targetDevices.length} 台设备的主机密钥`);
     }
 
@@ -1666,6 +1633,9 @@ async function handleResetSSHAndRetry(retry: boolean) {
       }
     }
   } catch (err: any) {
+    if (!isLoggedError(err)) {
+      log.error('重置 SSH 主机密钥或重试失败', err);
+    }
     const msg = err?.message || String(err);
     triggerToast(`处理失败: ${msg}`, "error");
   } finally {
@@ -1685,7 +1655,9 @@ async function fetchPendingSuspendRequests() {
       pendingSuspendRequests.value = valid;
     }
   } catch (err) {
-    logger.error('获取挂起请求失败', 'TaskExecution', err);
+    if (!isLoggedError(err)) {
+      log.error('获取挂起请求失败', err);
+    }
   }
 }
 
@@ -1694,16 +1666,21 @@ async function handleResolveSuspend(requestId: string, action: "continue" | "abo
     suspendDialog.value.submittingId = requestId;
     const ok = await TaskExecutionAPI.submitSuspendDecision(requestId, action);
     if (ok) {
+      log.info(`提交挂起决策成功: requestId=${requestId}, action=${action}`);
       triggerToast(action === "continue" ? "已批准设备继续执行" : "已终止该设备执行");
       await fetchPendingSuspendRequests();
       if (pendingSuspendRequests.value.length === 0) {
         suspendDialog.value.show = false;
       }
     } else {
+      log.warn(`挂起决策未生效: requestId=${requestId}, action=${action}`);
       triggerToast("决议提交未生效，请求可能已超时或已决议", "error");
       await fetchPendingSuspendRequests();
     }
   } catch (err: any) {
+    if (!isLoggedError(err)) {
+      log.error(`提交挂起决策失败: requestId=${requestId}, action=${action}`, err);
+    }
     triggerToast("提交决议失败: " + (err?.message || err), "error");
   } finally {
     suspendDialog.value.submittingId = "";
@@ -1723,12 +1700,14 @@ async function handleBatchResolveSuspend(action: "continue" | "abort") {
       action,
     );
     if (resolvedCount > 0) {
+      log.info(`批量提交挂起决策成功: action=${action}, requested=${requestIds.length}, resolved=${resolvedCount}`);
       triggerToast(
         action === "continue"
           ? `已一键通过 ${resolvedCount} 台设备继续执行`
           : `已一键拒绝并终止 ${resolvedCount} 台设备执行`,
       );
     } else {
+      log.warn(`批量挂起决策未生效: action=${action}, requested=${requestIds.length}`);
       triggerToast("批量决议未生效，请求可能已超时或已决议", "error");
     }
     await fetchPendingSuspendRequests();
@@ -1736,6 +1715,9 @@ async function handleBatchResolveSuspend(action: "continue" | "abort") {
       suspendDialog.value.show = false;
     }
   } catch (err: unknown) {
+    if (!isLoggedError(err)) {
+      log.error(`批量提交挂起决策失败: action=${action}, count=${requestIds.length}`, err);
+    }
     const message = err instanceof Error ? err.message : String(err);
     triggerToast("批量提交决议失败: " + message, "error");
   } finally {
@@ -1754,9 +1736,13 @@ async function handleOpenOutputFolder() {
   try {
     const result = await ExecutionHistoryAPI.openRunOutputFolder({ runId });
     if (result && !result.success) {
+      log.warn(`打开回显文件夹返回失败: runId=${runId}, message=${result.message || 'unknown'}`);
       triggerToast(result.message || "打开回显文件夹失败", "error");
     }
   } catch (err: unknown) {
+    if (!isLoggedError(err)) {
+      log.error(`打开回显文件夹失败: runId=${runId}`, err);
+    }
     const message = err instanceof Error ? err.message : String(err);
     triggerToast(`打开回显文件夹失败: ${message}`, "error");
   } finally {
@@ -1770,15 +1756,21 @@ async function stopExecution(): Promise<boolean> {
   }
 
   if (executionView.value.runId) {
+    const runId = executionView.value.runId;
     try {
-      const ok = await taskexecStore.cancelTask(executionView.value.runId);
+      const ok = await taskexecStore.cancelTask(runId);
       if (ok) {
+        log.info(`已发送任务停止信号: runId=${runId}`);
         triggerToast("已发送停止信号");
         return true;
       }
+      log.warn(`任务停止信号返回失败: runId=${runId}`);
       triggerToast("停止失败", "error");
       return false;
     } catch (err: any) {
+      if (!isLoggedError(err)) {
+        log.error(`停止任务失败: runId=${runId}`, err);
+      }
       triggerToast(`停止失败: ${err?.message || err}`, "error");
       return false;
     }
@@ -1923,6 +1915,9 @@ async function openTaskDetail(task: TaskGroupListView) {
   try {
     detailModal.value.detail = await TaskGroupAPI.getTaskGroupDetail(task.id);
   } catch (err: any) {
+    if (!isLoggedError(err)) {
+      log.error(`加载任务详情失败: taskId=${task.id}`, err);
+    }
     detailModal.value.show = false;
     triggerToast(`加载任务详情失败: ${err?.message || err}`, "error");
   } finally {
@@ -1950,6 +1945,9 @@ async function openTaskEdit(task: TaskGroupListView) {
       status: task.latestRunStatus || task.status || "pending",
     };
   } catch (err: any) {
+    if (!isLoggedError(err)) {
+      log.error(`加载任务编辑数据失败: taskId=${task.id}`, err);
+    }
     editModal.value.show = false;
     triggerToast(`加载编辑数据失败: ${err?.message || err}`, "error");
   } finally {
@@ -2002,6 +2000,9 @@ async function saveTaskEdit(payload: SaveTaskGroupRequest) {
       detailModal.value.loading = false;
     }
   } catch (err: any) {
+    if (!isLoggedError(err)) {
+      log.error(`保存任务编辑失败: taskId=${taskId}`, err);
+    }
     triggerToast(`保存失败: ${err?.message || err}`, "error");
     await loadTasks();
 
@@ -2014,7 +2015,9 @@ async function saveTaskEdit(payload: SaveTaskGroupRequest) {
           taskId,
         );
       } catch (detailErr) {
-        logger.error('刷新任务详情失败', 'TaskExecution', detailErr);
+        if (!isLoggedError(detailErr)) {
+          log.error(`刷新任务详情失败: taskId=${taskId}`, detailErr);
+        }
       }
     }
   } finally {

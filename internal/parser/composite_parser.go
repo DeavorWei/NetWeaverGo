@@ -77,6 +77,7 @@ func ValidateCommandKey(key string) error {
 // 避免在 ParserManager 全局单例上取区间差值导致多任务指标串扰。
 func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]string, ParseOutcome, error) {
 	if err := ValidateCommandKey(commandKey); err != nil {
+		logger.Warn("CompositeParser", "-", "commandKey 校验拒绝: vendor=%s commandKey=%q err=%v", p.vendor, commandKey, err)
 		return nil, ParseOutcome{}, err
 	}
 
@@ -85,15 +86,20 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 		results    []map[string]string
 		err        error
 		isFallback bool
+		usedEngine string
+		mode       = EngineModeAuto
 	)
 	defer func() {
+		durationMs := time.Since(start).Milliseconds()
 		if p.metricsRecorder != nil {
-			durationMs := time.Since(start).Milliseconds()
 			p.metricsRecorder(err == nil, isFallback, durationMs)
+		}
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("CompositeParser", "-", "解析完成: vendor=%s commandKey=%s mode=%s engine=%s fallback=%v rows=%d rawLen=%d elapsedMs=%d err=%v",
+				p.vendor, commandKey, mode, usedEngine, isFallback, len(results), len(rawText), durationMs, err)
 		}
 	}()
 
-	mode := EngineModeAuto
 	if p.modeProvider != nil {
 		if m := p.modeProvider(); m != "" {
 			mode = m
@@ -106,22 +112,30 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 		if _, found := p.xmlconfig.ResolveConfig(p.vendor, commandKey); found {
 			xmlResults, xmlErr := p.xmlconfig.ParseWithVendor(p.vendor, commandKey, rawText)
 			if xmlErr == nil && len(xmlResults) > 0 {
-				return xmlResults, ParseOutcome{
-					Engine:     string(EngineXmlConfig),
+				results = xmlResults
+				usedEngine = string(EngineXmlConfig)
+				return results, ParseOutcome{
+					Engine:     usedEngine,
 					Fallback:   false,
 					DurationMs: time.Since(start).Milliseconds(),
 				}, nil
 			}
 			isFallback = true
-			logger.Debug("CompositeParser", "-", "XmlConfig 命中但未产出，回退模板引擎: vendor=%s commandKey=%s err=%v", p.vendor, commandKey, xmlErr)
+			if xmlErr != nil {
+				logger.Warn("CompositeParser", "-", "XmlConfig 解析报错，回退模板引擎: vendor=%s commandKey=%s err=%v", p.vendor, commandKey, xmlErr)
+			} else {
+				logger.Debug("CompositeParser", "-", "XmlConfig 命中但未产出，回退模板引擎: vendor=%s commandKey=%s", p.vendor, commandKey)
+			}
 		}
 	}
 
 	tpl, ok := p.templates[commandKey]
 	if !ok {
 		err = fmt.Errorf("未找到模板: vendor=%s commandKey=%s: %w", p.vendor, commandKey, ErrTemplateNotFound)
+		logger.Debug("CompositeParser", "-", "未找到解析模板: vendor=%s commandKey=%s mode=%s", p.vendor, commandKey, mode)
 		return nil, ParseOutcome{}, err
 	}
+	usedEngine = string(tpl.Engine)
 	buildOutcome := func() ParseOutcome {
 		return ParseOutcome{
 			Engine:     string(tpl.Engine),
@@ -136,12 +150,15 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 		if tpl.Engine == EngineTree {
 			if tpl.CompiledPattern != nil {
 				isFallback = true
+				logger.Debug("CompositeParser", "-", "legacy_only 模式强制从 tree 降级到 regex: vendor=%s commandKey=%s", p.vendor, commandKey)
 				results, err = p.regex.ParseWithTemplate(tpl, rawText)
 			} else if len(tpl.CompiledCaptureRules) > 0 {
 				isFallback = true
+				logger.Debug("CompositeParser", "-", "legacy_only 模式强制从 tree 降级到 aggregate: vendor=%s commandKey=%s", p.vendor, commandKey)
 				results, err = p.aggregate.ParseWithTemplate(tpl, rawText)
 			} else {
 				err = fmt.Errorf("EngineMode 为 legacy_only，但模板 %s 仅提供 tree 引擎且无 legacy 降级规则: %w", commandKey, ErrUnsupportedEngine)
+				logger.Warn("CompositeParser", "-", "legacy_only 模式拒绝执行无降级规则的 tree 模板: vendor=%s commandKey=%s", p.vendor, commandKey)
 				return nil, buildOutcome(), err
 			}
 		} else if tpl.Engine == EngineRegex {
@@ -150,6 +167,7 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 			results, err = p.aggregate.ParseWithTemplate(tpl, rawText)
 		} else {
 			err = fmt.Errorf("不支持的模板引擎: %s: %w", tpl.Engine, ErrUnsupportedEngine)
+			logger.Warn("CompositeParser", "-", "legacy_only 模式遇到不支持的引擎: vendor=%s commandKey=%s engine=%s", p.vendor, commandKey, tpl.Engine)
 			return nil, buildOutcome(), err
 		}
 
@@ -159,6 +177,7 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 			results, err = p.tree.ParseWithTemplate(tpl, rawText)
 		} else {
 			err = fmt.Errorf("EngineMode 为 tree_only，但模板 %s 的声明引擎为 %s: %w", commandKey, tpl.Engine, ErrUnsupportedEngine)
+			logger.Warn("CompositeParser", "-", "tree_only 模式拒绝执行非 tree 模板: vendor=%s commandKey=%s engine=%s", p.vendor, commandKey, tpl.Engine)
 			return nil, buildOutcome(), err
 		}
 
@@ -173,15 +192,21 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 			// 若 tree 引擎解析失败或无数据产出，且模板配置了 legacy 备选方案，执行应急 fallback
 			if (err != nil || len(results) == 0) && (tpl.CompiledPattern != nil || len(tpl.CompiledCaptureRules) > 0) {
 				if tpl.CompiledPattern != nil {
+					logger.Warn("CompositeParser", "-", "Tree 引擎未产出有效结果，尝试回退 regex: vendor=%s commandKey=%s treeErr=%v treeRows=%d", p.vendor, commandKey, err, len(results))
 					fallbackRes, fallbackErr := p.regex.ParseWithTemplate(tpl, rawText)
-					if fallbackErr == nil && len(fallbackRes) > 0 {
+					if fallbackErr != nil {
+						logger.Warn("CompositeParser", "-", "Tree->regex 回退解析失败: vendor=%s commandKey=%s err=%v", p.vendor, commandKey, fallbackErr)
+					} else if len(fallbackRes) > 0 {
 						isFallback = true
 						results = fallbackRes
 						err = nil
 					}
 				} else if len(tpl.CompiledCaptureRules) > 0 {
+					logger.Warn("CompositeParser", "-", "Tree 引擎未产出有效结果，尝试回退 aggregate: vendor=%s commandKey=%s treeErr=%v treeRows=%d", p.vendor, commandKey, err, len(results))
 					fallbackRes, fallbackErr := p.aggregate.ParseWithTemplate(tpl, rawText)
-					if fallbackErr == nil && len(fallbackRes) > 0 {
+					if fallbackErr != nil {
+						logger.Warn("CompositeParser", "-", "Tree->aggregate 回退解析失败: vendor=%s commandKey=%s err=%v", p.vendor, commandKey, fallbackErr)
+					} else if len(fallbackRes) > 0 {
 						isFallback = true
 						results = fallbackRes
 						err = nil
@@ -192,6 +217,7 @@ func (p *CompositeParser) ParseDetail(commandKey, rawText string) ([]map[string]
 			results, err = p.xmlconfig.ParseWithVendor(p.vendor, commandKey, rawText)
 		default:
 			err = fmt.Errorf("不支持的模板引擎: %s: %w", tpl.Engine, ErrUnsupportedEngine)
+			logger.Warn("CompositeParser", "-", "遇到不支持的模板引擎: vendor=%s commandKey=%s engine=%s", p.vendor, commandKey, tpl.Engine)
 			return nil, buildOutcome(), err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/NetWeaverGo/core/internal/inspection"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -30,6 +31,7 @@ func evaluateDSLRules(
 ) []models.InspectionResult {
 	interp := inspection.GetGlobalDSLInterpreter()
 	if interp == nil {
+		logger.Warn("InspectionCheckExecutor", runID, "全局 DSL 解释器未初始化，跳过规则判定: device=%s", deviceIP)
 		return nil
 	}
 
@@ -76,6 +78,10 @@ func evaluateDSLRules(
 				ContextVars: contextVars,
 			}))
 		}
+	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("InspectionCheckExecutor", runID, "DSL 规则判定完成: device=%s, commands=%d, rulesEvaluated=%d, vendor=%s",
+			deviceIP, len(seenCmd), len(out), scope.Vendor)
 	}
 	return out
 }

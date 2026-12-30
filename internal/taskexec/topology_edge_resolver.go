@@ -286,6 +286,10 @@ func (b *TopologyBuilder) buildFDBARPCandidates(n *NormalizedFacts) []*TopologyE
 
 		// 如果候选对端过多，跳过
 		if len(candidatePeers) > b.config.MaxInferenceCandidates {
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("TopologyBuilder", deviceIP, "端口 FDB/ARP 候选对端超过上限，跳过推断: if=%s, candidates=%d, limit=%d",
+					localIf, len(candidatePeers), b.config.MaxInferenceCandidates)
+			}
 			continue
 		}
 

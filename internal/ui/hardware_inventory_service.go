@@ -65,7 +65,9 @@ func (s *HardwareInventoryService) ListCEASDevices() ([]CEASDeviceOverviewVO, er
 
 	// 1. 获取所有启用的 BOM Watchlist
 	var watchlist []models.BOMWatchlistItem
-	_ = s.db.Where("enabled = ?", true).Find(&watchlist).Error
+	if err := s.db.Where("enabled = ?", true).Find(&watchlist).Error; err != nil {
+		logger.Warn("HardwareInventoryService", "-", "查询启用的 BOM 观察清单失败，预警统计将为空: %v", err)
+	}
 	watchItemMap := make(map[string]bool, len(watchlist))
 	for _, w := range watchlist {
 		watchItemMap[strings.ToUpper(strings.TrimSpace(w.Item))] = true
@@ -78,10 +80,12 @@ func (s *HardwareInventoryService) ListCEASDevices() ([]CEASDeviceOverviewVO, er
 		LastCollectAt time.Time `gorm:"column:last_collect_at"`
 	}
 	var stats []nodeStat
-	_ = s.db.Model(&models.TaskCEASNode{}).
+	if err := s.db.Model(&models.TaskCEASNode{}).
 		Select("device_ip, count(*) as node_count, max(created_at) as last_collect_at").
 		Group("device_ip").
-		Scan(&stats).Error
+		Scan(&stats).Error; err != nil {
+		logger.Warn("HardwareInventoryService", "-", "统计设备硬件节点数量失败: %v", err)
+	}
 
 	statMap := make(map[string]nodeStat, len(stats))
 	for _, st := range stats {
@@ -93,10 +97,12 @@ func (s *HardwareInventoryService) ListCEASDevices() ([]CEASDeviceOverviewVO, er
 		DeviceIP string `gorm:"column:device_ip"`
 		Item     string `gorm:"column:item"`
 	}
-	_ = s.db.Model(&models.TaskCEASNode{}).
+	if err := s.db.Model(&models.TaskCEASNode{}).
 		Select("device_ip, item").
 		Where("item != ''").
-		Scan(&itemNodes).Error
+		Scan(&itemNodes).Error; err != nil {
+		logger.Warn("HardwareInventoryService", "-", "查询硬件节点物料编码失败，预警计数可能不准确: %v", err)
+	}
 
 	alertCountMap := make(map[string]int)
 	for _, in := range itemNodes {
@@ -155,13 +161,19 @@ func (s *HardwareInventoryService) loadDeviceCEASNodes(deviceIP string) ([]*ceas
 	}
 
 	var device models.DeviceAsset
-	_ = s.db.Where("ip = ?", deviceIP).First(&device).Error
+	if err := s.db.Where("ip = ?", deviceIP).First(&device).Error; err != nil && err != gorm.ErrRecordNotFound {
+		logger.Warn("HardwareInventoryService", deviceIP, "查询设备资产 ESN 失败: %v", err)
+	}
 
 	nodes := make([]*ceas.Node, 0, len(dbNodes))
 	for _, dn := range dbNodes {
 		var attrs map[string]string
 		if dn.AttrsJSON != "" {
-			_ = json.Unmarshal([]byte(dn.AttrsJSON), &attrs)
+			if err := json.Unmarshal([]byte(dn.AttrsJSON), &attrs); err != nil {
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("HardwareInventoryService", deviceIP, "反序列化硬件节点扩展属性失败: nodeID=%s, err=%v", dn.NodeID, err)
+				}
+			}
 		}
 		nodes = append(nodes, &ceas.Node{
 			ID:           dn.NodeID,
@@ -242,6 +254,7 @@ func (s *HardwareInventoryService) GetHardwareNodeChildren(deviceIP string, pare
 	}
 
 	if err := query.Order("level asc, id asc").Find(&dbNodes).Error; err != nil {
+		logger.Error("HardwareInventoryService", deviceIP, "查询硬件子节点失败: parentID=%s, err=%v", parentID, err)
 		return nil, fmt.Errorf("查询子节点失败: %w", err)
 	}
 
@@ -249,7 +262,11 @@ func (s *HardwareInventoryService) GetHardwareNodeChildren(deviceIP string, pare
 	for _, dn := range dbNodes {
 		var attrs map[string]string
 		if dn.AttrsJSON != "" {
-			_ = json.Unmarshal([]byte(dn.AttrsJSON), &attrs)
+			if err := json.Unmarshal([]byte(dn.AttrsJSON), &attrs); err != nil {
+				if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+					logger.Debug("HardwareInventoryService", deviceIP, "反序列化硬件子节点扩展属性失败: nodeID=%s, err=%v", dn.NodeID, err)
+				}
+			}
 		}
 		result = append(result, &ceas.NodeVO{
 			ID:           dn.NodeID,
@@ -278,6 +295,7 @@ func (s *HardwareInventoryService) ListBOMWatchlist() ([]models.BOMWatchlistItem
 	}
 	var items []models.BOMWatchlistItem
 	if err := s.db.Order("severity desc, item asc").Find(&items).Error; err != nil {
+		logger.Error("HardwareInventoryService", "-", "查询 BOM 观察清单失败: %v", err)
 		return nil, fmt.Errorf("查询BOM观察清单失败: %w", err)
 	}
 	return items, nil
@@ -286,10 +304,12 @@ func (s *HardwareInventoryService) ListBOMWatchlist() ([]models.BOMWatchlistItem
 // SaveBOMWatchlistItem 创建或更新 BOM 观察条目
 func (s *HardwareInventoryService) SaveBOMWatchlistItem(item models.BOMWatchlistItem) error {
 	if s.db == nil {
+		logger.Error("HardwareInventoryService", "-", "保存 BOM 观察条目失败：数据库未初始化")
 		return fmt.Errorf("数据库未初始化")
 	}
 	item.Item = strings.ToUpper(strings.TrimSpace(item.Item))
 	if item.Item == "" {
+		logger.Warn("HardwareInventoryService", "-", "保存 BOM 观察条目校验失败：BOM 编码为空")
 		return fmt.Errorf("BOM 编码不能为空")
 	}
 	if item.Severity == "" {
@@ -297,7 +317,7 @@ func (s *HardwareInventoryService) SaveBOMWatchlistItem(item models.BOMWatchlist
 	}
 
 	if item.ID > 0 {
-		return s.db.Model(&models.BOMWatchlistItem{}).Where("id = ?", item.ID).Updates(map[string]interface{}{
+		if err := s.db.Model(&models.BOMWatchlistItem{}).Where("id = ?", item.ID).Updates(map[string]interface{}{
 			"item":        item.Item,
 			"category":    item.Category,
 			"model":       item.Model,
@@ -306,28 +326,50 @@ func (s *HardwareInventoryService) SaveBOMWatchlistItem(item models.BOMWatchlist
 			"enabled":     item.Enabled,
 			"batch_no":    item.BatchNo,
 			"updated_at":  time.Now(),
-		}).Error
+		}).Error; err != nil {
+			logger.Error("HardwareInventoryService", "-", "更新 BOM 观察条目失败: id=%d, item=%s, err=%v", item.ID, item.Item, err)
+			return err
+		}
+		logger.Info("HardwareInventoryService", "-", "更新 BOM 观察条目成功: id=%d, item=%s, severity=%s, enabled=%v", item.ID, item.Item, item.Severity, item.Enabled)
+		return nil
 	}
 
 	item.CreatedAt = time.Now()
 	item.UpdatedAt = time.Now()
-	return s.db.Create(&item).Error
+	if err := s.db.Create(&item).Error; err != nil {
+		logger.Error("HardwareInventoryService", "-", "新增 BOM 观察条目失败: item=%s, err=%v", item.Item, err)
+		return err
+	}
+	logger.Info("HardwareInventoryService", "-", "新增 BOM 观察条目成功: id=%d, item=%s, severity=%s, enabled=%v", item.ID, item.Item, item.Severity, item.Enabled)
+	return nil
 }
 
 // DeleteBOMWatchlistItem 删除 BOM 观察条目
 func (s *HardwareInventoryService) DeleteBOMWatchlistItem(id uint) error {
 	if s.db == nil {
+		logger.Error("HardwareInventoryService", "-", "删除 BOM 观察条目失败：数据库未初始化 (id=%d)", id)
 		return fmt.Errorf("数据库未初始化")
 	}
-	return s.db.Delete(&models.BOMWatchlistItem{}, id).Error
+	if err := s.db.Delete(&models.BOMWatchlistItem{}, id).Error; err != nil {
+		logger.Error("HardwareInventoryService", "-", "删除 BOM 观察条目失败: id=%d, err=%v", id, err)
+		return err
+	}
+	logger.Info("HardwareInventoryService", "-", "删除 BOM 观察条目成功: id=%d", id)
+	return nil
 }
 
 // ToggleBOMWatchlistEnabled 启用/禁用 BOM 观察条目
 func (s *HardwareInventoryService) ToggleBOMWatchlistEnabled(id uint, enabled bool) error {
 	if s.db == nil {
+		logger.Error("HardwareInventoryService", "-", "切换 BOM 观察条目状态失败：数据库未初始化 (id=%d)", id)
 		return fmt.Errorf("数据库未初始化")
 	}
-	return s.db.Model(&models.BOMWatchlistItem{}).Where("id = ?", id).Update("enabled", enabled).Error
+	if err := s.db.Model(&models.BOMWatchlistItem{}).Where("id = ?", id).Update("enabled", enabled).Error; err != nil {
+		logger.Error("HardwareInventoryService", "-", "切换 BOM 观察条目状态失败: id=%d, enabled=%v, err=%v", id, enabled, err)
+		return err
+	}
+	logger.Info("HardwareInventoryService", "-", "切换 BOM 观察条目状态成功: id=%d, enabled=%v", id, enabled)
+	return nil
 }
 
 // ListBOMAlerts 查询 BOM 批次预警命中明细
@@ -431,20 +473,24 @@ func (s *HardwareInventoryService) ExportBOMAlertsCSV(deviceIP string, severity 
 	}
 	csvText, err := ceas.ExportBOMAlertsToCSV(items)
 	if err != nil {
+		logger.Error("HardwareInventoryService", deviceIP, "导出 BOM 预警 CSV 失败: severity=%s, err=%v", severity, err)
 		return "", err
 	}
 	// 导出前脱敏（P0-1）：先应用全局 + 分厂商/通用规则掩码，再执行自检兜底
 	csvText = report.SanitizeContent("", "", "", csvText)
 	// 导出前脱敏自检：命中未脱敏敏感内容则阻断导出（规划方案 §5.2 P1-6）
 	if err := report.ValidateExportContent(csvText); err != nil {
+		logger.Error("HardwareInventoryService", deviceIP, "导出 BOM 预警 CSV 被 DLP 合规校验阻断: severity=%s, err=%v", severity, err)
 		return "", err
 	}
+	logger.Info("HardwareInventoryService", deviceIP, "导出 BOM 预警 CSV 完成: severity=%s, rows=%d, bytes=%d", severity, len(items), len(csvText))
 	return csvText, nil
 }
 
 // ExportHardwareInventoryCSV 导出指定设备的硬件清单为 CSV 文本
 func (s *HardwareInventoryService) ExportHardwareInventoryCSV(deviceIP string) (string, error) {
 	if s.db == nil {
+		logger.Error("HardwareInventoryService", deviceIP, "导出硬件清单 CSV 失败：数据库未初始化")
 		return "", fmt.Errorf("数据库未初始化")
 	}
 
@@ -455,6 +501,7 @@ func (s *HardwareInventoryService) ExportHardwareInventoryCSV(deviceIP string) (
 		query = query.Where("task_run_id = ?", latestRunNode.TaskRunID)
 	}
 	if err := query.Order("level asc, id asc").Find(&nodes).Error; err != nil {
+		logger.Error("HardwareInventoryService", deviceIP, "导出硬件清单查询节点失败: %v", err)
 		return "", fmt.Errorf("查询设备硬件节点失败: %w", err)
 	}
 
@@ -465,6 +512,7 @@ func (s *HardwareInventoryService) ExportHardwareInventoryCSV(deviceIP string) (
 	writer := csv.NewWriter(&buf)
 	headers := []string{"设备IP", "层级", "节点类型", "节点名称", "物理位置(Path)", "所属槽位", "BOM编码", "序列号/条形码", "型号/单板", "物料描述", "生产日期", "厂商", "采集时间"}
 	if err := writer.Write(headers); err != nil {
+		logger.Error("HardwareInventoryService", deviceIP, "导出硬件清单 CSV 写入表头失败: %v", err)
 		return "", err
 	}
 
@@ -485,17 +533,24 @@ func (s *HardwareInventoryService) ExportHardwareInventoryCSV(deviceIP string) (
 			n.CreatedAt.Format("2006-01-02 15:04:05"),
 		}
 		if err := writer.Write(row); err != nil {
+			logger.Error("HardwareInventoryService", deviceIP, "导出硬件清单 CSV 写入数据行失败: %v", err)
 			return "", err
 		}
 	}
 	writer.Flush()
+	if err := writer.Error(); err != nil {
+		logger.Error("HardwareInventoryService", deviceIP, "导出硬件清单 CSV 刷新缓冲区失败: %v", err)
+		return "", err
+	}
 	csvText := buf.String()
 	// 导出前脱敏（P0-1）：先应用全局 + 分厂商/通用规则掩码，再执行自检兜底
 	csvText = report.SanitizeContent("", "", "", csvText)
 	// 导出前脱敏自检：命中未脱敏敏感内容则阻断导出（规划方案 §5.2 P1-6）
 	if err := report.ValidateExportContent(csvText); err != nil {
+		logger.Error("HardwareInventoryService", deviceIP, "导出硬件清单 CSV 被 DLP 合规校验阻断: err=%v", err)
 		return "", err
 	}
+	logger.Info("HardwareInventoryService", deviceIP, "导出硬件清单 CSV 完成: rows=%d, bytes=%d", len(nodes), len(csvText))
 	return csvText, nil
 }
 
@@ -513,10 +568,12 @@ func (s *HardwareInventoryService) TriggerCEASCollect(deviceIPs []string) (strin
 	}
 
 	if len(cleanIPs) == 0 {
+		logger.Warn("HardwareInventoryService", "-", "触发 CEAS 采集任务校验失败：未选择设备")
 		return "", fmt.Errorf("至少需要选择一台设备进行硬件采集")
 	}
 
 	if s.taskexec == nil {
+		logger.Error("HardwareInventoryService", "-", "触发 CEAS 采集任务失败：任务执行服务未初始化")
 		return "", fmt.Errorf("任务执行服务未初始化")
 	}
 

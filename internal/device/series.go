@@ -3,6 +3,8 @@ package device
 import (
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 var (
@@ -94,9 +96,13 @@ func ConvertSeries(model string) string {
 	}
 
 	// 4. 未匹配时兜底返回原始款型基础名（去除板卡/子款型后缀）
+	fallback := raw
 	idx := strings.IndexAny(raw, "-_ /")
 	if idx > 0 {
-		return raw[:idx]
+		fallback = raw[:idx]
 	}
-	return raw
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("Device", "-", "系列归一化未命中规则，回退基础名: model=%q -> series=%q", raw, fallback)
+	}
+	return fallback
 }

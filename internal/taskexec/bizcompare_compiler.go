@@ -61,6 +61,8 @@ func (c *BizCompareTaskCompiler) Compile(ctx context.Context, def *TaskDefinitio
 		scenes := sceneMgr.ListByDomain(config.Domain)
 		if len(scenes) > 0 {
 			scene = scenes[0]
+			logger.Warn("TaskCompiler", "-", "未找到指定业务比对场景，回退到域首个场景: domain=%s, requestedSceneId=%s, fallbackSceneId=%s",
+				config.Domain, config.SceneID, scene.ID)
 		}
 	}
 	if scene == nil {
@@ -73,7 +75,10 @@ func (c *BizCompareTaskCompiler) Compile(ctx context.Context, def *TaskDefinitio
 	}
 
 	devRepo := repository.NewDeviceRepository()
-	devList, _ := devRepo.FindByIPs(deviceIPs)
+	devList, devErr := devRepo.FindByIPs(deviceIPs)
+	if devErr != nil {
+		logger.Warn("TaskCompiler", "-", "业务比对编译查询设备资产失败: task=%s, count=%d, err=%v", def.Name, len(deviceIPs), devErr)
+	}
 	devMap := make(map[string]*models.DeviceAsset, len(devList))
 	for idx := range devList {
 		devMap[devList[idx].IP] = &devList[idx]

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // BrokenRegexInfo 记录 RE2 编译失败的正则
@@ -119,7 +121,11 @@ func LoadAndScanDir(dirPath string) (*LoadResult, error) {
 	res := &LoadResult{}
 
 	err := filepath.WalkDir(dirPath, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+		if walkErr != nil {
+			logger.Warn("XmlCfgLoader", "-", "遍历 XML 规则目录项失败(已跳过): path=%s err=%v", path, walkErr)
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		if !strings.HasSuffix(strings.ToLower(path), ".xml") {
@@ -141,6 +147,12 @@ func LoadAndScanDir(dirPath string) (*LoadResult, error) {
 		ValidateAndCompileConfig(cfg, path, res)
 		return nil
 	})
+	if err != nil {
+		logger.Warn("XmlCfgLoader", "-", "扫描 XML 规则目录失败: dir=%s err=%v", dirPath, err)
+	} else {
+		logger.Info("XmlCfgLoader", "-", "扫描 XML 规则目录完成: dir=%s loaded=%d/%d patterns=%d/%d rewritten=%d broken=%d",
+			dirPath, res.LoadedFiles, res.TotalFiles, res.CompiledPatterns, res.TotalPatterns, res.RewrittenCount, len(res.BrokenList))
+	}
 
 	return res, err
 }

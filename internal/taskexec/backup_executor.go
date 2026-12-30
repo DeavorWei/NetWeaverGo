@@ -51,7 +51,8 @@ func (e *BackupExecutor) Kind() string {
 
 // Run 执行备份阶段
 func (e *BackupExecutor) Run(ctx RuntimeContext, stage *StagePlan) error {
-	logger.Info("BackupExecutor", ctx.RunID(), "开始执行备份阶段: stage=%s, units=%d, concurrency=%d", stage.Name, len(stage.Units), stage.Concurrency)
+	stageStart := time.Now()
+	logger.Info("BackupExecutor", ctx.RunID(), "开始执行备份阶段: stage=%s, name=%s, units=%d, concurrency=%d", stage.ID, stage.Name, len(stage.Units), stage.Concurrency)
 
 	concurrency := stage.Concurrency
 	if concurrency <= 0 {
@@ -134,7 +135,8 @@ loop:
 	}
 
 	wg.Wait()
-	logger.Info("TaskExec", ctx.RunID(), "Backup stage completed: success=%d, failed=%d, cancelled=%d", completedCount, failedCount, cancelledCount)
+	logger.Info("BackupExecutor", ctx.RunID(), "备份阶段完成: stage=%s, success=%d, failed=%d, cancelled=%d, elapsed=%s",
+		stage.ID, completedCount, failedCount, cancelledCount, time.Since(stageStart).Round(time.Millisecond))
 	if ctx.IsCancelled() {
 		return ctx.Context().Err()
 	}
@@ -161,6 +163,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	}
 	if unit.Target.Type != "device_ip" {
 		errMsg := fmt.Sprintf("unsupported target type: %s", unit.Target.Type)
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%s", stageID, unit.ID, deviceIP, "validate_target", errMsg)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集 Unit 失败状态", nil)
 		return fmt.Errorf("%s", errMsg)
 	}
@@ -171,6 +174,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	device, err := e.repo.FindByIP(deviceIP)
 	if err != nil {
 		errMsg := fmt.Sprintf("device not found: %v", err)
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%v", stageID, unit.ID, deviceIP, "find_device", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入采集设备不存在状态", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordDeviceMissing, fmt.Sprintf("采集设备不存在: %v", err), 0, 0)
 		return fmt.Errorf("device not found: %w", err)
@@ -183,6 +187,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	}
 	if strings.ToLower(protocol) == "telnet" {
 		errMsg := fmt.Sprintf("设备 %s 使用 Telnet 协议，不支持配置备份（备份功能依赖 SFTP 文件传输，仅支持 SSH 协议）。请将设备协议更改为 SSH，或手动备份配置", deviceIP)
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%s", stageID, unit.ID, deviceIP, "check_protocol", errMsg)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "Telnet 协议不支持备份", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordDeviceMissing, errMsg, 0, 0)
 		return fmt.Errorf("%s", errMsg)
@@ -190,6 +195,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 
 	if len(unit.Steps) < 2 {
 		errMsg := fmt.Sprintf("备份单元步骤配置不完整: expected>=2, got=%d", len(unit.Steps))
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%s", stageID, unit.ID, deviceIP, "validate_steps", errMsg)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "备份单元步骤配置错误", nil)
 		return fmt.Errorf("%s", errMsg)
 	}
@@ -205,6 +211,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	opts, optErr := buildDeviceExecutorOptions(e.repo, device, settings, nil, ctx.RunID(), "", nil)
 	if optErr != nil {
 		errMsg := optErr.Error()
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%v", stageID, unit.ID, deviceIP, "build_options", optErr)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "连接路由配置错误", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
 		return optErr
@@ -223,6 +230,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during backup connect", intPtrLocal(0))
 		}
 		errMsg := fmt.Sprintf("连接失败: %v", err)
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%v", stageID, unit.ID, deviceIP, "ssh_connect", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入连接失败状态", nil)
 		projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordSessionConnectFailed, errMsg, 0, 0)
 		return fmt.Errorf("连接失败: %w", err)
@@ -234,6 +242,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during backup command", intPtrLocal(0))
 		}
 		errMsg := fmt.Sprintf("执行启动配置命令失败: %v", err)
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%v", stageID, unit.ID, deviceIP, "startup_cmd", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入命令失败状态", nil)
 		return fmt.Errorf("执行启动配置命令失败: %w", err)
 	}
@@ -241,6 +250,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	remotePath := e.extractNextStartupConfigPath(cmdOutput)
 	if remotePath == "" {
 		errMsg := fmt.Sprintf("未能从输出中提取配置文件路径:\n%s", cmdOutput)
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%s", stageID, unit.ID, deviceIP, "extract_path", truncateForError(cmdOutput, 200))
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "提取失败", nil)
 		return fmt.Errorf("未能从输出中提取配置文件路径: %s", truncateForError(cmdOutput, 200))
 	}
@@ -263,8 +273,11 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	// 构建SFTP专用的SSH配置（与DeviceExecutor.Connect()保持一致的策略配置）
 	// 计算SFTP超时：优先使用专用超时，否则使用命令超时的2倍
 	sftpTimeoutSec := 0
-	if v, ok := unit.Steps[1].Params["sftpTimeoutSec"]; ok {
-		fmt.Sscanf(v, "%d", &sftpTimeoutSec)
+	if v, ok := unit.Steps[1].Params["sftpTimeoutSec"]; ok && strings.TrimSpace(v) != "" {
+		if _, parseErr := fmt.Sscanf(strings.TrimSpace(v), "%d", &sftpTimeoutSec); parseErr != nil || sftpTimeoutSec <= 0 {
+			logger.Warn("BackupExecutor", ctx.RunID(), "sftpTimeoutSec 配置无效，使用默认超时: device=%s, value=%q, err=%v", deviceIP, v, parseErr)
+			sftpTimeoutSec = 0
+		}
 	}
 	sftpTimeout := unit.Timeout * 2
 	if sftpTimeoutSec > 0 {
@@ -292,6 +305,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during sftp connect", intPtrLocal(1))
 		}
 		errMsg := fmt.Sprintf("建立SFTP会话失败: %v", err)
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%v", stageID, unit.ID, deviceIP, "sftp_connect", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "SFTP失败", nil)
 		return fmt.Errorf("建立SFTP会话失败: %w", err)
 	}
@@ -302,6 +316,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 			return cancelUnitExecution(ctx, handler, unit.ID, deviceIP, "run cancelled during sftp download", intPtrLocal(1))
 		}
 		errMsg := fmt.Sprintf("SFTP下载文件失败: %v", err)
+		logger.Error("BackupExecutor", ctx.RunID(), "设备备份失败: stage=%s, unit=%s, device=%s, step=%s, err=%v", stageID, unit.ID, deviceIP, "sftp_download", err)
 		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "下载失败", nil)
 		return fmt.Errorf("SFTP下载文件失败: %w", err)
 	}
@@ -317,6 +332,7 @@ func (e *BackupExecutor) executeBackupUnit(ctx RuntimeContext, stageID string, u
 	if err := completeUnitExecution(handler, ctx, unit.ID, string(UnitStatusCompleted), 2, "写入采集完成状态", deviceIP); err != nil {
 		return err
 	}
+	logger.Debug("BackupExecutor", ctx.RunID(), "设备备份完成: stage=%s, unit=%s, device=%s, remotePath=%s", stageID, unit.ID, deviceIP, remotePath)
 	projectTaskexecLifecycleRecord(ctx, runtimeLogger, scope, recordExecutionSucceeded, "备份完成", 2, 2)
 
 	return nil
@@ -334,7 +350,7 @@ func (e *BackupExecutor) createArtifactWithResult(taskRunID, stageID, unitID, ar
 		FilePath:     filePath,
 	}
 	if err := e.db.Create(&artifact).Error; err != nil {
-		logger.Warn("TaskExec", taskRunID, "保存产物记录失败: err=%v, artifact=%+v", err, artifact)
+		logger.Warn("BackupExecutor", taskRunID, "保存产物记录失败: stage=%s, unit=%s, key=%s, err=%v", stageID, unitID, artifactKey, err)
 		return err
 	}
 	return nil

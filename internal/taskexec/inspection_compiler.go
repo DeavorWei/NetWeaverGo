@@ -62,6 +62,7 @@ func (c *InspectionTaskCompiler) Compile(ctx context.Context, def *TaskDefinitio
 	templateID := strings.TrimSpace(config.TemplateID)
 	if templateID == "" {
 		templateID = "tpl-huawei-general"
+		logger.Warn("TaskCompiler", "-", "巡检任务未指定模板，回退默认模板: task=%s, fallbackTemplate=%s", def.Name, templateID)
 	}
 
 	// 1. 获取巡检检查项
@@ -98,7 +99,10 @@ func (c *InspectionTaskCompiler) Compile(ctx context.Context, def *TaskDefinitio
 	}
 
 	devRepo := repository.NewDeviceRepositoryWithDB(c.db)
-	devList, _ := devRepo.FindByIPs(deviceIPs)
+	devList, devErr := devRepo.FindByIPs(deviceIPs)
+	if devErr != nil {
+		logger.Warn("TaskCompiler", "-", "巡检任务编译查询设备资产失败: task=%s, count=%d, err=%v", def.Name, len(deviceIPs), devErr)
+	}
 	devMap := make(map[string]*models.DeviceAsset, len(devList))
 	for idx := range devList {
 		devMap[devList[idx].IP] = &devList[idx]
@@ -214,7 +218,9 @@ func (c *InspectionTaskCompiler) compileThreeStage(
 	deviceMap := make(map[string]*models.DeviceAsset, len(deviceIPs))
 	if c.db != nil {
 		devRepo := repository.NewDeviceRepositoryWithDB(c.db)
-		if devList, err := devRepo.FindByIPs(deviceIPs); err == nil {
+		if devList, err := devRepo.FindByIPs(deviceIPs); err != nil {
+			logger.Warn("TaskCompiler", "-", "巡检三阶段编译查询设备资产失败: count=%d, err=%v", len(deviceIPs), err)
+		} else {
 			for i := range devList {
 				deviceMap[devList[i].IP] = &devList[i]
 			}

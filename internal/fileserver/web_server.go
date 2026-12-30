@@ -83,14 +83,13 @@ func (s *WebServer) Start(config *models.FileServerConfig) error {
 
 	// 使用 safeGo 启动服务器，传入已绑定的 listener
 	safeGo(ProtocolHTTP, "HTTP-Serve", func() {
-		logger.Info("FileServer:HTTP", "-", "HTTP 服务器 goroutine 已启动，开始处理请求...")
+		logger.Debug("FileServer:HTTP", "-", "HTTP 服务器 goroutine 已启动，开始处理请求...")
 		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			s.mu.Lock()
 			if s.httpServer == srv {
 				s.running = false
 			}
 			s.mu.Unlock()
-			logger.Error("FileServer:HTTP", "-", "HTTP 服务器运行错误: %v", err)
 			s.manager.emitLog(LogEvent{
 				Level:    LogLevelError,
 				Protocol: ProtocolHTTP,
@@ -98,16 +97,14 @@ func (s *WebServer) Start(config *models.FileServerConfig) error {
 				Message:  fmt.Sprintf("HTTP 服务器运行错误: %v", err),
 			})
 		}
-		logger.Info("FileServer:HTTP", "-", "HTTP 服务器 goroutine 已退出")
+		logger.Debug("FileServer:HTTP", "-", "HTTP 服务器 goroutine 已退出")
 	})
-
-	logger.Info("FileServer:HTTP", "-", "HTTP 服务器已成功启动，监听端口 %d", config.Port)
 
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolHTTP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("HTTP 服务器已启动，监听端口 %d", config.Port),
+		Message:  fmt.Sprintf("HTTP 服务器已启动，监听 %s", addr),
 	})
 
 	return nil
@@ -149,8 +146,6 @@ func (s *WebServer) Stop() error {
 		logger.Warn("FileServer:HTTP", "-", "等待 HTTP 连接退出超时 (%v)，强制返回", defaultServerStopWaitTimeout)
 	}
 
-	logger.Info("FileServer:HTTP", "-", "HTTP 服务器已停止")
-
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
 		Protocol: ProtocolHTTP,
@@ -169,7 +164,6 @@ func (s *WebServer) Stop() error {
 func (s *WebServer) IsRunning() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	logger.Verbose("FileServer:HTTP", "-", "IsRunning: %v", s.running)
 	return s.running
 }
 
@@ -178,9 +172,6 @@ func (s *WebServer) DisconnectAll() error {
 	logger.Debug("FileServer:HTTP", "-", "DisconnectAll 方法被调用")
 
 	// HTTP 是无状态协议，这里不需要断开连接
-	// 但我们可以记录日志
-	logger.Info("FileServer:HTTP", "-", "所有 HTTP 连接已断开（无状态）")
-
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
 		Protocol: ProtocolHTTP,
@@ -229,8 +220,10 @@ func (s *WebServer) authMiddleware(next http.Handler) http.Handler {
 
 		// 如果配置了用户名和密码，则进行基本认证
 		if config.Username != "" || config.Password != "" {
+			clientIP := s.getClientIP(r)
 			user, pass, ok := r.BasicAuth()
 			if !ok {
+				logger.Debug("FileServer:HTTP", clientIP, "认证缺失 (401): %s %s", r.Method, r.URL.Path)
 				s.requestAuth(w)
 				return
 			}
@@ -240,13 +233,12 @@ func (s *WebServer) authMiddleware(next http.Handler) http.Handler {
 			passMatch := subtle.ConstantTimeCompare([]byte(pass), []byte(config.Password)) == 1
 
 			if !userMatch || !passMatch {
-				logger.Warn("FileServer:HTTP", r.RemoteAddr, "认证失败: 用户名或密码错误")
 				s.manager.emitLog(LogEvent{
 					Level:    LogLevelWarn,
 					Protocol: ProtocolHTTP,
-					ClientIP: s.getClientIP(r),
+					ClientIP: clientIP,
 					Action:   ActionError,
-					Message:  "认证失败: 用户名或密码错误",
+					Message:  fmt.Sprintf("认证失败: 用户名或密码错误 (user: %s)", user),
 				})
 				s.requestAuth(w)
 				return

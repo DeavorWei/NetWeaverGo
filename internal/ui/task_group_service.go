@@ -142,6 +142,7 @@ func (s *TaskGroupService) ListTaskGroups() ([]TaskGroupListView, error) {
 func (s *TaskGroupService) GetTaskGroup(id uint) (*models.TaskGroup, error) {
 	group, err := config.GetTaskGroup(id)
 	if err != nil {
+		logger.Error("TaskGroupService", "-", "获取任务模板失败: id=%d, err=%v", id, err)
 		return nil, err
 	}
 	group.Status = ""
@@ -152,6 +153,7 @@ func (s *TaskGroupService) GetTaskGroup(id uint) (*models.TaskGroup, error) {
 func (s *TaskGroupService) GetTaskGroupDetail(id uint) (*TaskGroupDetailViewModel, error) {
 	taskGroup, err := config.GetTaskGroup(id)
 	if err != nil {
+		logger.Error("TaskGroupService", "-", "获取任务模板详情失败: id=%d, err=%v", id, err)
 		return nil, err
 	}
 
@@ -178,14 +180,17 @@ func (s *TaskGroupService) CreateTaskGroup(req SaveTaskGroupRequest) (*models.Ta
 func (s *TaskGroupService) UpdateTaskGroup(id uint, req SaveTaskGroupRequest) (*models.TaskGroup, error) {
 	existing, err := config.GetTaskGroup(id)
 	if err != nil {
+		logger.Error("TaskGroupService", "-", "更新任务组前读取原记录失败: id=%d, err=%v", id, err)
 		return nil, err
 	}
 
 	canEdit, checkErr := s.canEditTaskGroup(existing.ID)
 	if checkErr != nil {
+		logger.Error("TaskGroupService", "-", "更新任务组校验活跃运行失败: id=%d, err=%v", id, checkErr)
 		return nil, fmt.Errorf("校验任务活跃运行状态失败，暂不可编辑: %w", checkErr)
 	}
 	if !canEdit {
+		logger.Warn("TaskGroupService", "-", "拒绝更新任务组：存在活跃运行 (id=%d)", id)
 		return nil, fmt.Errorf("任务存在活跃运行，当前不可编辑")
 	}
 
@@ -196,16 +201,24 @@ func (s *TaskGroupService) UpdateTaskGroup(id uint, req SaveTaskGroupRequest) (*
 	group.Mode = existing.Mode
 	group.TaskType = existing.TaskType
 
-	return config.UpdateTaskGroup(id, group)
+	updated, err := config.UpdateTaskGroup(id, group)
+	if err != nil {
+		logger.Error("TaskGroupService", "-", "更新任务组写库失败: id=%d, name=%s, err=%v", id, strings.TrimSpace(group.Name), err)
+		return nil, err
+	}
+	logger.Info("TaskGroupService", "-", "更新任务组成功: id=%d, name=%s", id, updated.Name)
+	return updated, nil
 }
 
 // DeleteTaskGroup 删除任务组（L-10 修复：删除前同步注销调度器中的定时任务）
 func (s *TaskGroupService) DeleteTaskGroup(id uint) error {
 	canEdit, checkErr := s.canEditTaskGroup(id)
 	if checkErr != nil {
+		logger.Error("TaskGroupService", "-", "删除任务组校验活跃运行失败: id=%d, err=%v", id, checkErr)
 		return fmt.Errorf("校验任务活跃运行状态失败，暂不可删除: %w", checkErr)
 	}
 	if !canEdit {
+		logger.Warn("TaskGroupService", "-", "拒绝删除任务组：存在活跃运行 (id=%d)", id)
 		return fmt.Errorf("任务存在活跃运行，当前不可删除")
 	}
 
@@ -221,6 +234,7 @@ func (s *TaskGroupService) DeleteTaskGroup(id uint) error {
 	}
 
 	if err := config.DeleteTaskGroup(id); err != nil {
+		logger.Error("TaskGroupService", "-", "删除任务组写库失败: id=%d, err=%v", id, err)
 		if wasScheduled && s.scheduler != nil {
 			if restoreErr := s.scheduler.AddSchedule(id); restoreErr != nil {
 				logger.Warn("TaskGroupService", "-", "删除任务组失败后恢复调度失败: ID=%d, err=%v", id, restoreErr)
@@ -228,12 +242,14 @@ func (s *TaskGroupService) DeleteTaskGroup(id uint) error {
 		}
 		return err
 	}
+	logger.Info("TaskGroupService", "-", "删除任务组成功: id=%d", id)
 	return nil
 }
 
 // StartTaskGroup 按 taskGroupID 启动任务，返回 runID
 func (s *TaskGroupService) StartTaskGroup(id uint) (string, error) {
 	if s.launchService == nil {
+		logger.Error("TaskGroupService", "-", "启动任务组失败：task launch service 未初始化 (id=%d)", id)
 		return "", fmt.Errorf("task launch service not initialized")
 	}
 	return s.launchService.StartTaskGroup(context.Background(), id)
@@ -451,7 +467,9 @@ func (s *TaskGroupService) buildTaskGroupDetail(taskGroup *models.TaskGroup) (*T
 	latestRunID := ""
 	latestRunStatus := "pending"
 	if s.taskexec != nil && s.taskexec.GetRepository() != nil {
-		if runs, rErr := s.taskexec.GetRepository().ListRunsFiltered(context.Background(), 1, taskGroup.ID, "", ""); rErr == nil && len(runs) > 0 {
+		if runs, rErr := s.taskexec.GetRepository().ListRunsFiltered(context.Background(), 1, taskGroup.ID, "", ""); rErr != nil {
+			logger.Warn("TaskGroupService", "-", "查询任务组最新运行记录失败: id=%d, err=%v", taskGroup.ID, rErr)
+		} else if len(runs) > 0 {
 			latestRunID = runs[0].ID
 			latestRunStatus = runs[0].Status
 		}

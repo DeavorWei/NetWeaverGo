@@ -347,6 +347,10 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { createModuleLogger } from "@/utils/logger";
+import { isLoggedError } from "@/shared/api/invoke";
+
+const log = createModuleLogger("PlanCompare");
 import {
   ChartColumn,
   ChartLine,
@@ -513,17 +517,22 @@ function formatDeviceIP(ip?: string, name?: string) {
 }
 
 async function loadBaseData() {
-  const [planList] = await Promise.all([
-    PlanCompareAPI.listPlanFiles(50),
-    taskexecStore.loadRunHistory(50), // 加载统一运行时历史
-  ]);
-  plans.value = planList || [];
-  const validIds = new Set(plans.value.map((plan) => plan.id));
-  const nextSelected = new Set<string>();
-  for (const id of selectedFileIds.value) {
-    if (validIds.has(id)) nextSelected.add(id);
+  try {
+    const [planList] = await Promise.all([
+      PlanCompareAPI.listPlanFiles(50),
+      taskexecStore.loadRunHistory(50), // 加载统一运行时历史
+    ]);
+    plans.value = planList || [];
+    const validIds = new Set(plans.value.map((plan) => plan.id));
+    const nextSelected = new Set<string>();
+    for (const id of selectedFileIds.value) {
+      if (validIds.has(id)) nextSelected.add(id);
+    }
+    selectedFileIds.value = nextSelected;
+  } catch (err) {
+    if (!isLoggedError(err)) log.error("加载规划比对基础数据失败", err);
+    toast.error("加载规划文件或运行历史失败");
   }
-  selectedFileIds.value = nextSelected;
 }
 
 async function selectAndImportCSV() {
@@ -543,7 +552,7 @@ async function selectAndImportCSV() {
       }
     }
   } catch (err: any) {
-    console.error("导入数据异常:", err);
+    if (!isLoggedError(err)) log.error("选择并导入规划文件异常", err);
     toast.error(err.message || String(err));
   }
 }
@@ -555,11 +564,12 @@ async function importPlan() {
     const result = await PlanCompareAPI.importPlanCSV(importPath.value);
     if (result?.planFileId) {
       selectedPlanID.value = result.planFileId;
+      log.info(`导入规划 CSV 成功: planFileId=${result.planFileId}, totalLinks=${result.totalLinks}`);
       toast.success(`导入成功，共 ${result.totalLinks} 条链路`);
     }
     await loadBaseData();
   } catch (error: any) {
-    console.error("导入规划文件失败:", error);
+    if (!isLoggedError(error)) log.error("导入规划文件失败", error);
     toast.error(error?.message || "导入失败，请检查文件路径和格式");
   } finally {
     importing.value = false;
@@ -599,7 +609,7 @@ async function downloadTemplate() {
     }
   } catch (err: any) {
     if (err.name !== "AbortError") {
-      console.error("下载模板失败:", err);
+      log.error("下载规划模板失败", err);
     }
   }
 }
@@ -611,10 +621,11 @@ async function compareNow() {
     const result = await PlanCompareAPI.compare(selectedRunId.value, selectedPlanID.value);
     if (result) {
       compareResult.value = result;
+      log.info(`规划比对完成: runId=${selectedRunId.value}, planId=${selectedPlanID.value}, reportId=${result.reportId}, matched=${result.matched}`);
       toast.success(`比对完成，匹配 ${result.matched} 条链路`);
     }
   } catch (error: any) {
-    console.error("比对失败:", error);
+    if (!isLoggedError(error)) log.error("规划比对失败", error);
     toast.error(error?.message || "比对失败，请重试");
   } finally {
     comparing.value = false;
@@ -639,13 +650,14 @@ async function exportReport(format: "json" | "csv" | "html") {
       format,
       savePath
     );
+    log.info(`导出规划比对报告成功: reportId=${compareResult.value.reportId}, format=${format}`);
     toast.success("报告导出成功");
   } catch (err: any) {
     const errMsg = err.message || String(err);
     if (errMsg === "cancel" || errMsg.includes("cancelled by user")) {
       toast.info("用户已取消");
     } else {
-      console.error("导出报告失败:", err);
+      if (!isLoggedError(err)) log.error(`导出规划比对报告失败: format=${format}`, err);
       toast.error(errMsg || "导出报告失败");
     }
   }
@@ -687,7 +699,7 @@ function batchDelete() {
       selectedFileIds.value = new Set();
       await loadBaseData();
     } catch (e) {
-      console.error("删除失败:", e);
+      if (!isLoggedError(e)) log.error(`批量删除规划文件失败: count=${ids.length}`, e);
       toast.error("批量删除失败");
     }
   });
@@ -706,7 +718,7 @@ function deletePlan(row: PlanUploadView) {
       selectedFileIds.value = next;
       await loadBaseData();
     } catch (e) {
-      console.error("删除失败:", e);
+      if (!isLoggedError(e)) log.error(`删除规划文件失败: id=${row.id}`, e);
       toast.error("删除失败");
     }
   });
@@ -719,7 +731,7 @@ async function previewPlan(row: PlanUploadView) {
   try {
     previewData.value = (await PlanCompareAPI.getPlanFilePreview(row.id, 100)) || [];
   } catch (e) {
-    console.error("预览失败:", e);
+    if (!isLoggedError(e)) log.error(`预览规划文件失败: id=${row.id}`, e);
     toast.error("获取预览数据失败");
   } finally {
     previewLoading.value = false;

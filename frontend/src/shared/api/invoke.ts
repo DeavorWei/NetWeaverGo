@@ -9,6 +9,18 @@ export interface AppError {
 
 export interface InvokeOptions {
   notify?: boolean
+  operation?: string
+  module?: string
+}
+
+const LOGGED_ERROR_FLAG = Symbol('netweaver.ipc.logged')
+
+export function isLoggedError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as Record<symbol, unknown>)[LOGGED_ERROR_FLAG] === true
+  )
 }
 
 function parseAppError(cause: unknown): AppError {
@@ -40,9 +52,22 @@ export async function invoke<TResult>(
     return await binding()
   } catch (cause: unknown) {
     const appError = parseAppError(cause)
-    getLogger().error(appError.message, 'IPC', cause)
+    const op = options.operation ?? 'unknown'
+    const codePart = appError.code ? `code=${appError.code} ` : ''
+    const tracePart = appError.traceId ? `traceId=${appError.traceId} ` : ''
+    getLogger().error(
+      `[${op}] ${codePart}${tracePart}${appError.message}`,
+      options.module ?? 'IPC',
+      cause,
+    )
     if (options.notify !== false) toast.error(appError.message, { traceId: appError.traceId })
-    throw Object.assign(new Error(appError.message), appError)
+    const err = Object.assign(new Error(appError.message), appError)
+    Object.defineProperty(err, LOGGED_ERROR_FLAG, {
+      value: true,
+      enumerable: false,
+      configurable: false,
+    })
+    throw err
   }
 }
 

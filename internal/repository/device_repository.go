@@ -2,6 +2,7 @@ package repository
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -40,6 +41,7 @@ func (r *deviceRepository) FindAll() ([]models.DeviceAsset, error) {
 
 	var devices []models.DeviceAsset
 	if err := r.db.Order("ip ASC").Find(&devices).Error; err != nil {
+		logger.Error("Repository", "-", "查询全部设备失败: %v", err)
 		return nil, err
 	}
 	return devices, nil
@@ -52,6 +54,9 @@ func (r *deviceRepository) FindByID(id uint) (*models.DeviceAsset, error) {
 
 	var device models.DeviceAsset
 	if err := r.db.First(&device, id).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			logger.Error("Repository", "-", "按 ID 查询设备失败: id=%d, err=%v", id, err)
+		}
 		return nil, err
 	}
 	return &device, nil
@@ -67,6 +72,7 @@ func (r *deviceRepository) FindByIDs(ids []uint) ([]models.DeviceAsset, error) {
 
 	var devices []models.DeviceAsset
 	if err := r.db.Where("id IN ?", ids).Find(&devices).Error; err != nil {
+		logger.Error("Repository", "-", "按 ID 批量查询设备失败: count=%d, err=%v", len(ids), err)
 		return nil, err
 	}
 	return devices, nil
@@ -79,6 +85,7 @@ func (r *deviceRepository) FindByIPs(ips []string) ([]models.DeviceAsset, error)
 
 	var devices []models.DeviceAsset
 	if err := r.db.Where("ip IN ?", ips).Find(&devices).Error; err != nil {
+		logger.Error("Repository", "-", "按 IP 批量查询设备失败: count=%d, err=%v", len(ips), err)
 		return nil, err
 	}
 	return devices, nil
@@ -91,6 +98,9 @@ func (r *deviceRepository) FindByIP(ip string) (*models.DeviceAsset, error) {
 
 	var device models.DeviceAsset
 	if err := r.db.Where("ip = ?", ip).First(&device).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			logger.Error("Repository", ip, "按 IP 查询设备失败: %v", err)
+		}
 		return nil, err
 	}
 	return &device, nil
@@ -103,6 +113,7 @@ func (r *deviceRepository) Count() (int64, error) {
 
 	var count int64
 	if err := r.db.Model(&models.DeviceAsset{}).Count(&count).Error; err != nil {
+		logger.Error("Repository", "-", "统计设备数量失败: %v", err)
 		return 0, err
 	}
 	return count, nil
@@ -115,6 +126,7 @@ func (r *deviceRepository) ExistsByIP(ip string) (bool, error) {
 
 	var count int64
 	if err := r.db.Model(&models.DeviceAsset{}).Where("ip = ?", ip).Count(&count).Error; err != nil {
+		logger.Error("Repository", ip, "检查设备 IP 是否存在失败: %v", err)
 		return false, err
 	}
 	return count > 0, nil
@@ -308,7 +320,12 @@ func (r *deviceRepository) Create(device *models.DeviceAsset) error {
 	}
 
 	device.ID = 0
-	return r.db.Create(device).Error
+	if err := r.db.Create(device).Error; err != nil {
+		logger.Error("Repository", device.IP, "创建设备失败: %v", err)
+		return err
+	}
+	logger.Info("Repository", device.IP, "设备已创建: id=%d", device.ID)
+	return nil
 }
 
 func (r *deviceRepository) CreateBatch(devices []models.DeviceAsset) error {
@@ -320,7 +337,12 @@ func (r *deviceRepository) CreateBatch(devices []models.DeviceAsset) error {
 	}
 
 	// IP 展开逻辑已移至 Service 层，此处直接批量创建
-	return r.db.Create(&devices).Error
+	if err := r.db.Create(&devices).Error; err != nil {
+		logger.Error("Repository", "-", "批量创建设备失败: count=%d, err=%v", len(devices), err)
+		return err
+	}
+	logger.Info("Repository", "-", "批量创建设备完成: count=%d", len(devices))
+	return nil
 }
 
 func (r *deviceRepository) Update(device *models.DeviceAsset) error {
@@ -328,7 +350,12 @@ func (r *deviceRepository) Update(device *models.DeviceAsset) error {
 		return fmt.Errorf("数据库未初始化")
 	}
 
-	return r.db.Save(device).Error
+	if err := r.db.Save(device).Error; err != nil {
+		logger.Error("Repository", device.IP, "更新设备失败: id=%d, err=%v", device.ID, err)
+		return err
+	}
+	logger.Info("Repository", device.IP, "设备已更新: id=%d", device.ID)
+	return nil
 }
 
 func (r *deviceRepository) UpdateBatch(devices []models.DeviceAsset) error {
@@ -339,7 +366,7 @@ func (r *deviceRepository) UpdateBatch(devices []models.DeviceAsset) error {
 		return nil
 	}
 
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	err := r.db.Transaction(func(tx *gorm.DB) error {
 		for i := range devices {
 			if err := tx.Save(&devices[i]).Error; err != nil {
 				return err
@@ -347,6 +374,12 @@ func (r *deviceRepository) UpdateBatch(devices []models.DeviceAsset) error {
 		}
 		return nil
 	})
+	if err != nil {
+		logger.Error("Repository", "-", "批量更新设备失败: count=%d, err=%v", len(devices), err)
+		return err
+	}
+	logger.Info("Repository", "-", "批量更新设备完成: count=%d", len(devices))
+	return nil
 }
 
 func (r *deviceRepository) Delete(id uint) error {
@@ -359,11 +392,13 @@ func (r *deviceRepository) Delete(id uint) error {
 
 	result := r.db.Delete(&models.DeviceAsset{}, id)
 	if result.Error != nil {
+		logger.Error("Repository", "-", "删除设备失败: id=%d, err=%v", id, result.Error)
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
 		return fmt.Errorf("未找到设备: %d", id)
 	}
+	logger.Info("Repository", "-", "设备已删除: id=%d", id)
 	return nil
 }
 
@@ -377,11 +412,13 @@ func (r *deviceRepository) DeleteBatch(ids []uint) error {
 
 	result := r.db.Where("id IN ?", ids).Delete(&models.DeviceAsset{})
 	if result.Error != nil {
+		logger.Error("Repository", "-", "批量删除设备失败: count=%d, err=%v", len(ids), result.Error)
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
 		return fmt.Errorf("未找到可删除的设备")
 	}
+	logger.Info("Repository", "-", "批量删除设备完成: count=%d", result.RowsAffected)
 	return nil
 }
 
@@ -394,6 +431,10 @@ func (r *deviceRepository) WithTx(tx *gorm.DB) DeviceRepository {
 }
 
 func (r *deviceRepository) BeginTx() *gorm.DB {
+	if r.db == nil {
+		logger.Error("Repository", "-", "BeginTx 失败: 数据库未初始化")
+		return nil
+	}
 	return r.db.Begin()
 }
 
@@ -413,6 +454,7 @@ func (r *deviceRepository) GetDistinctGroups() ([]string, error) {
 		Distinct("group_name").
 		Pluck("group_name", &groups).Error
 	if err != nil {
+		logger.Error("Repository", "-", "查询设备分组列表失败: %v", err)
 		return nil, err
 	}
 
@@ -431,6 +473,7 @@ func (r *deviceRepository) GetDistinctTags() ([]string, error) {
 		Where("tags IS NOT NULL AND tags != ''").
 		Pluck("tags", &tagStrings).Error
 	if err != nil {
+		logger.Error("Repository", "-", "查询设备标签列表失败: %v", err)
 		return nil, err
 	}
 

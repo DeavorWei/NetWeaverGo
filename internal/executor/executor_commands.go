@@ -274,8 +274,9 @@ func (e *DeviceExecutor) executeInternal(
 
 	e.emitCompleteEvent(eventCallback, len(plan.Commands), report.StartedAt)
 
-	logger.Debug("Executor", e.IP, "计划执行完成: success=%d, failed=%d, sessionHealthy=%v, 总耗时=%v",
-		report.SuccessCount(), report.FailureCount(), report.SessionHealthy, time.Since(report.StartedAt))
+	logger.Info("Executor", e.IP, "计划执行完成: plan=%s success=%d failed=%d sessionHealthy=%v bytes=%d lines=%d elapsed=%v",
+		plan.Name, report.SuccessCount(), report.FailureCount(), report.SessionHealthy,
+		report.TotalBytesRead, report.TotalLinesParsed, time.Since(report.StartedAt))
 
 	if report.FatalError != nil {
 		return report, report.FatalError
@@ -286,12 +287,16 @@ func (e *DeviceExecutor) executeInternal(
 func (e *DeviceExecutor) applyRunError(report *ExecutionReport, err error, plan ExecutionPlan) {
 	errorClass := classifyRunError(err)
 	isFatal := e.isFatalError(err, plan)
-	logger.Warn("Executor", e.IP, "执行过程中发生错误: class=%s, fatal=%v, err=%v",
-		errorClass, isFatal, err)
+	safeErr := sanitizeCmdForLog(e.vendor, err.Error())
 	if isFatal {
+		logger.Error("Executor", e.IP, "执行过程中发生致命错误: plan=%s class=%s err=%s",
+			plan.Name, errorClass, safeErr)
 		report.FatalError = err
 		report.SessionHealthy = false
+		return
 	}
+	logger.Warn("Executor", e.IP, "执行过程中发生非致命错误: plan=%s class=%s err=%s",
+		plan.Name, errorClass, safeErr)
 }
 
 func (e *DeviceExecutor) emitCompleteEvent(cb func(ExecutionEvent), total int, startedAt time.Time) {

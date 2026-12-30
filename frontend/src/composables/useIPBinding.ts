@@ -1,4 +1,4 @@
-import { ref, watch, computed, type Ref } from 'vue'
+import { ref, watch, computed, onUnmounted, type Ref } from 'vue'
 import { ForgeAPI, DeviceAPI } from '../services/api'
 import type { VarInput } from '../services/api'
 import { getLogger } from '@/utils/logger'
@@ -49,6 +49,7 @@ export function useIPBinding(
         .map((s: string) => s.trim())
         .filter((s: string) => s !== '')
 
+      let lastValidateWarnAt = 0
       for (const ip of ipValues) {
         if (!ipValidationCache.value.has(ip)) {
           try {
@@ -56,8 +57,12 @@ export function useIPBinding(
             if (result) {
               ipValidationCache.value.set(ip, result)
             }
-          } catch {
-            // ignore
+          } catch (err) {
+            const now = Date.now()
+            if (now - lastValidateWarnAt >= 10_000) {
+              lastValidateWarnAt = now
+              logger.warn(`IP 校验失败（已节流）: ip=${ip}`, 'useIPBinding', err)
+            }
           }
         }
       }
@@ -65,31 +70,46 @@ export function useIPBinding(
     { immediate: true },
   )
 
-  // 绑定预览
+  // 绑定预览（300ms 防抖避免输入风暴）
   const bindingPreview = ref<{ ip: string; commands: string }[]>([])
+  let previewDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
   watch(
     [ipBindingEnabled, variables, templateText],
-    async () => {
+    () => {
+      if (previewDebounceTimer !== null) {
+        clearTimeout(previewDebounceTimer)
+        previewDebounceTimer = null
+      }
       if (!ipBindingEnabled.value || variables.value.length === 0) {
         bindingPreview.value = []
         return
       }
 
-      try {
-        const result = await ForgeAPI.generateBindingPreview(
-          templateText.value,
-          variables.value,
-          ipBindingEnabled.value,
-        )
-        bindingPreview.value = result
-      } catch (err) {
-        logger.error('生成绑定预览失败', 'useIPBinding', err)
-        bindingPreview.value = []
-      }
+      previewDebounceTimer = setTimeout(async () => {
+        previewDebounceTimer = null
+        try {
+          const result = await ForgeAPI.generateBindingPreview(
+            templateText.value,
+            variables.value,
+            ipBindingEnabled.value,
+          )
+          bindingPreview.value = result
+        } catch (err) {
+          logger.error('生成绑定预览失败', 'useIPBinding', err)
+          bindingPreview.value = []
+        }
+      }, 300)
     },
     { deep: true },
   )
+
+  onUnmounted(() => {
+    if (previewDebounceTimer !== null) {
+      clearTimeout(previewDebounceTimer)
+      previewDebounceTimer = null
+    }
+  })
 
   // 关闭 IP 绑定（当删除第一个变量时调用）
   const disableIPBinding = () => {

@@ -1,4 +1,6 @@
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { createRouter, createWebHashHistory, isNavigationFailure } from 'vue-router'
+import { getLogger } from '@/utils/logger'
+import { toast } from '@/shared/composables/useToast'
 
 // 页面 - 懒加载，降低首屏资源体积
 const Devices = () => import('../views/Devices.vue')
@@ -124,6 +126,22 @@ export const routes = [
 const router = createRouter({
   history: createWebHashHistory(),
   routes
+})
+
+router.onError((err, to) => {
+  getLogger().error(`路由导航错误: to=${to?.fullPath ?? 'unknown'}`, 'Router', err)
+  toast.error('页面加载失败，请重试')
+})
+
+router.afterEach((to, from, failure) => {
+  if (failure && !isNavigationFailure(failure, 16 /* NavigationFailureType.duplicated */)) {
+    const f: unknown = failure
+    const reason = f instanceof Error ? f.message : String(f)
+    getLogger().warn(
+      `路由导航未完成: from=${from.fullPath} to=${to.fullPath} reason=${reason}`,
+      'Router',
+    )
+  }
 })
 
 export default router

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
-	"log"
 	"net"
 	"strings"
 	"sync"
@@ -115,6 +114,7 @@ func (s *TracertService) StartTracert(req TracertRequest) (*icmp.TracertProgress
 	// Validate target
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
+		logger.Warn("TracertService", "-", "启动路径探测失败：目标地址为空")
 		return nil, fmt.Errorf("请输入目标地址")
 	}
 
@@ -155,6 +155,7 @@ func (s *TracertService) StartTracert(req TracertRequest) (*icmp.TracertProgress
 
 	if err := engine.InitSockets(); err != nil {
 		s.engineMu.Unlock()
+		logger.Error("TracertService", target, "初始化 ICMP Socket 失败: %v", err)
 		return nil, fmt.Errorf("Socket 初始化失败: %v", err)
 	}
 	s.engine = engine
@@ -238,12 +239,12 @@ func (s *TracertService) runSingle(ctx context.Context, engine *icmp.TracertEngi
 			s.emitHopUpdate(hu)
 		},
 	})
-	log.Printf("[TRACERT SVC] runSingle() engine.Run returned: MinReachedTTL=%d, hopsCount=%d", progress.MinReachedTTL, len(progress.Hops))
+	reachedTTL := atomic.LoadInt32(&progress.MinReachedTTL)
+	logger.Debug("TracertService", target, "单轮探测引擎返回: minReachedTTL=%d, hopsCount=%d", reachedTTL, len(progress.Hops))
 
 	// 立即推送进度（不等待Geo解析）
-	reachedTTL := atomic.LoadInt32(&progress.MinReachedTTL)
 	filteredProgress := progress.CloneForDisplay(reachedTTL)
-	log.Printf("[TRACERT SVC] runSingle() sending filtered: reachedTTL=%d, filteredHops=%d", reachedTTL, len(filteredProgress.Hops))
+	logger.Debug("TracertService", target, "单轮探测发送过滤后进度: reachedTTL=%d, filteredHops=%d", reachedTTL, len(filteredProgress.Hops))
 	s.setProgress(filteredProgress)
 	s.emitProgress(filteredProgress.Clone())
 	logger.Info("TracertService", target, "单轮探测完成，Geo异步查询中")
@@ -380,7 +381,7 @@ func (s *TracertService) runContinuous(ctx context.Context, engine *icmp.Tracert
 		// 检测路径变化：如果路径变长，发送扩展通知
 		newMinReachedTTL := s.getMinReachedTTL()
 		if newMinReachedTTL > oldMinReachedTTL && oldMinReachedTTL > 0 {
-			log.Printf("[TRACERT SVC] 路径变长: %d → %d 跳", oldMinReachedTTL, newMinReachedTTL)
+			logger.Debug("TracertService", target, "路径变长: %d -> %d 跳", oldMinReachedTTL, newMinReachedTTL)
 		}
 
 		// Update running state and clone filtered progress under progressMu
@@ -705,6 +706,7 @@ func (s *TracertService) ResolveTarget(target string) *TracertResolveResult {
 	// DNS lookup
 	ips, err := net.LookupIP(target)
 	if err != nil {
+		logger.Debug("TracertService", target, "目标 DNS 解析失败: %v", err)
 		return &TracertResolveResult{Target: target, Error: fmt.Sprintf("DNS 解析失败: %v", err)}
 	}
 
@@ -724,6 +726,7 @@ func (s *TracertService) ResolveTarget(target string) *TracertResolveResult {
 func (s *TracertService) ExportTracertResultCSV() (*TracertExportResult, error) {
 	progress := s.GetTracertProgress()
 	if progress == nil || len(progress.Hops) == 0 {
+		logger.Warn("TracertService", "-", "导出 CSV 失败：没有可导出的路径探测结果")
 		return nil, fmt.Errorf("没有可导出的结果")
 	}
 
@@ -742,10 +745,12 @@ func (s *TracertService) ExportTracertResultCSV() (*TracertExportResult, error) 
 		"最高延迟(ms)", "上次延迟(ms)", "状态", "错误信息",
 	}
 	if err := writer.Write(header); err != nil {
+		logger.Error("TracertService", progress.Target, "导出 CSV 写入表头失败: %v", err)
 		return nil, err
 	}
 
 	// Data rows
+	exportedRows := 0
 	for _, hop := range filteredProgress.Hops {
 		if hop.Status == "pending" || hop.Status == "cancelled" {
 			continue
@@ -781,18 +786,22 @@ func (s *TracertService) ExportTracertResultCSV() (*TracertExportResult, error) 
 			report.SanitizeCSVCell(hop.ErrorMsg),
 		}
 		if err := writer.Write(row); err != nil {
+			logger.Error("TracertService", progress.Target, "导出 CSV 写入数据行失败: ttl=%d, err=%v", hop.TTL, err)
 			return nil, err
 		}
+		exportedRows++
 	}
 
 	writer.Flush()
 	if err := writer.Error(); err != nil {
+		logger.Error("TracertService", progress.Target, "导出 CSV 刷新缓冲区失败: %v", err)
 		return nil, err
 	}
 
 	timestamp := time.Now().Format("20060102_150405")
 	fileName := fmt.Sprintf("tracert_%s_%s.csv", sanitizeFilename(progress.Target), timestamp)
 
+	logger.Info("TracertService", progress.Target, "导出路径探测 CSV 完成: file=%s, rows=%d", fileName, exportedRows)
 	return &TracertExportResult{
 		FileName: fileName,
 		Content:  buf.String(),
@@ -803,6 +812,7 @@ func (s *TracertService) ExportTracertResultCSV() (*TracertExportResult, error) 
 func (s *TracertService) ExportTracertResultTXT() (*TracertExportResult, error) {
 	progress := s.GetTracertProgress()
 	if progress == nil || len(progress.Hops) == 0 {
+		logger.Warn("TracertService", "-", "导出 TXT 失败：没有可导出的路径探测结果")
 		return nil, fmt.Errorf("没有可导出的结果")
 	}
 
@@ -825,6 +835,7 @@ func (s *TracertService) ExportTracertResultTXT() (*TracertExportResult, error) 
 	buf.WriteString(fmt.Sprintf("%-5s %-25s %-25s %-18s %8s %6s %6s %10s %10s %10s %10s\n",
 		"----", "-------------------------", "-------------------------", "------------------", "--------", "------", "------", "----------", "----------", "----------", "----------"))
 
+	exportedRows := 0
 	for _, hop := range filteredProgress.Hops {
 		if hop.Status == "pending" || hop.Status == "cancelled" {
 			continue
@@ -850,11 +861,13 @@ func (s *TracertService) ExportTracertResultTXT() (*TracertExportResult, error) 
 			formatTracertRtt(hop.MaxRtt),
 			formatTracertRtt(hop.LastRtt),
 		))
+		exportedRows++
 	}
 
 	timestamp := time.Now().Format("20060102_150405")
 	fileName := fmt.Sprintf("tracert_%s_%s.txt", sanitizeFilename(filteredProgress.Target), timestamp)
 
+	logger.Info("TracertService", filteredProgress.Target, "导出路径探测 TXT 完成: file=%s, rows=%d", fileName, exportedRows)
 	return &TracertExportResult{
 		FileName: fileName,
 		Content:  buf.String(),
@@ -917,10 +930,9 @@ func (s *TracertService) setProgress(progress *icmp.TracertProgress) {
 
 // emitProgress emits progress event to frontend.
 func (s *TracertService) emitProgress(progress *icmp.TracertProgress) {
-	if progress != nil {
-		logger.Verbose("TracertService", "-", "发送进度事件: round=%d, completed=%d/%d, running=%v",
-			progress.Round, progress.CompletedHops, progress.TotalHops, progress.IsRunning)
-		log.Printf("[TRACERT SVC] emitProgress: round=%d, reachedTTL=%d, hopsCount=%d, isRunning=%v", progress.Round, progress.MinReachedTTL, len(progress.Hops), progress.IsRunning)
+	if progress != nil && logger.IsVerboseEnabled() {
+		logger.Verbose("TracertService", progress.Target, "发送进度事件: round=%d, completed=%d/%d, reachedTTL=%d, hops=%d, running=%v",
+			progress.Round, progress.CompletedHops, progress.TotalHops, progress.MinReachedTTL, len(progress.Hops), progress.IsRunning)
 	}
 	if s.wailsApp != nil && s.wailsApp.Event != nil {
 		s.wailsApp.Event.Emit("tracert:progress", progress)
@@ -929,8 +941,10 @@ func (s *TracertService) emitProgress(progress *icmp.TracertProgress) {
 
 // emitHopUpdate emits hop update event to frontend.
 func (s *TracertService) emitHopUpdate(update icmp.TracertHopUpdate) {
-	log.Printf("[TRACERT SVC] emitHopUpdate: TTL=%d, IP=%s, Success=%v, RTT=%.2fms",
-		update.TTL, update.IP, update.Success, update.RTT)
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("TracertService", update.IP, "发送跳点更新: ttl=%d, success=%v, rtt=%.2fms",
+			update.TTL, update.Success, update.RTT)
+	}
 	if s.wailsApp != nil && s.wailsApp.Event != nil {
 		s.wailsApp.Event.Emit("tracert:hop-update", update)
 	}

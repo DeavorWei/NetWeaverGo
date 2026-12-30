@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -94,6 +95,7 @@ func ExportInspectionResultsCSVWithLocale(results []models.InspectionResult, loc
 
 	writer := csv.NewWriter(&buf)
 	if err := writer.Write(csvHeadersForLocale(locale)); err != nil {
+		logger.Error("Inspection", "-", "导出巡检 CSV 写入表头失败: locale=%s err=%v", locale, err)
 		return "", err
 	}
 
@@ -113,10 +115,16 @@ func ExportInspectionResultsCSVWithLocale(results []models.InspectionResult, loc
 			r.CreatedAt.Format("2006-01-02 15:04:05"),
 		}
 		if err := writer.Write(row); err != nil {
+			logger.Error("Inspection", r.DeviceIP, "导出巡检 CSV 写入明细行失败: locale=%s item=%s err=%v", locale, r.ItemCode, err)
 			return "", err
 		}
 	}
 	writer.Flush()
+	if err := writer.Error(); err != nil {
+		logger.Error("Inspection", "-", "导出巡检 CSV 刷新缓冲区失败: locale=%s err=%v", locale, err)
+		return "", err
+	}
+	logger.Debug("Inspection", "-", "导出巡检 CSV 完成: locale=%s rows=%d bytes=%d", locale, len(localized), buf.Len())
 	return buf.String(), nil
 }
 
@@ -130,7 +138,9 @@ func ExportInspectionResultsJSONWithLocale(results []models.InspectionResult, lo
 	localized := localizeResults(results, locale, texts)
 	b, err := json.MarshalIndent(localized, "", "  ")
 	if err != nil {
+		logger.Error("Inspection", "-", "导出巡检 JSON 序列化失败: locale=%s err=%v", locale, err)
 		return "", err
 	}
+	logger.Debug("Inspection", "-", "导出巡检 JSON 完成: locale=%s rows=%d bytes=%d", locale, len(localized), len(b))
 	return string(b), nil
 }

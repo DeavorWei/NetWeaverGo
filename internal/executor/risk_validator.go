@@ -98,7 +98,9 @@ func NewRiskValidator(db *gorm.DB) *RiskValidator {
 			logger.Warn("RiskValidator", "-", "从数据库读取风险规则失败，回退至内置种子: %v", err)
 			rules = models.DefaultRiskCommandSeeds()
 		}
-		_ = db.Find(&trustEntries).Error
+		if err := db.Find(&trustEntries).Error; err != nil {
+			logger.Warn("RiskValidator", "-", "从数据库读取信任清单失败: %v", err)
+		}
 	}
 
 	if len(rules) == 0 {
@@ -108,6 +110,8 @@ func NewRiskValidator(db *gorm.DB) *RiskValidator {
 	v := NewRiskValidatorFromRules(rules)
 	v.db = db
 	v.ReloadTrustEntries(trustEntries)
+	logger.Info("RiskValidator", "-", "风险命令校验器初始化完成: rules=%d trustEntries=%d dbBound=%v",
+		len(v.rules), len(v.trustRules), db != nil)
 	return v
 }
 
@@ -207,7 +211,8 @@ func (v *RiskValidator) AddTemporaryBypass(b TemporaryBypass) {
 	}
 	active = append(active, b)
 	v.bypasses = active
-	logger.Info("RiskValidator", b.DeviceIP, "已注册临时放行凭证: runID=%s cmd=%q 有效期至=%s", b.RunID, b.Command, b.ExpiresAt.Format(time.RFC3339))
+	logger.Info("RiskValidator", b.DeviceIP, "已注册临时放行凭证: runID=%s operator=%s cmd=%q reason=%q 有效期至=%s",
+		b.RunID, b.Operator, sanitizeCmdForLog("", b.Command), b.Reason, b.ExpiresAt.Format(time.RFC3339))
 }
 
 // CheckBypass 检查是否有针对当前执行的有效临时放行凭据（命中则放行并消费）

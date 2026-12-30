@@ -7,6 +7,7 @@ import type {
   ProtocolDoc as RawProtocolDoc,
 } from '@/bindings/github.com/NetWeaverGo/core/internal/packetdoc/models'
 import { invoke, type InvokeOptions } from './invoke'
+import logger from '@/utils/logger'
 
 export interface DocSection {
   id: string
@@ -126,18 +127,21 @@ function adaptIndex(raw: RawDocIndex): DocIndex {
 async function ensureMetaLoaded(): Promise<void> {
   if (cachedIndex) return
   try {
-    await getDocIndex()
-  } catch {
-    // 非致命：元数据缺失时回退为空字符串
+    await getDocIndex({ notify: false })
+  } catch (err) {
+    logger.warn('协议文档元数据加载失败，回退为空元数据', 'PacketDecoder', err)
   }
 }
 
-export async function getDocIndex(): Promise<DocIndex> {
+export async function getDocIndex(options: InvokeOptions = {}): Promise<DocIndex> {
   if (cachedIndex) return cachedIndex
   if (pendingIndexPromise) return pendingIndexPromise
   pendingIndexPromise = (async () => {
     try {
-      const raw = await invoke(() => PacketDecoderService.GetDocIndex())
+      const raw = await invoke(() => PacketDecoderService.GetDocIndex(), {
+        operation: 'PacketDecoder.GetDocIndex',
+        ...options,
+      })
       if (!raw) {
         return { totalDocs: 0, tree: [], flatList: [] }
       }
@@ -154,7 +158,7 @@ export async function getProtocolDoc(key: string): Promise<ProtocolDoc> {
   await ensureMetaLoaded()
   const raw: RawProtocolDoc | null = await invoke(
     () => PacketDecoderService.GetProtocolDoc(key),
-    { notify: false },
+    { operation: 'PacketDecoder.GetProtocolDoc', notify: false },
   )
   if (!raw) {
     throw new Error(`未找到协议文档: ${key}`)
@@ -193,7 +197,7 @@ export async function searchProtocolDocs(
   await ensureMetaLoaded()
   const rawList: RawDocSearchResult[] = await invoke(
     () => PacketDecoderService.SearchProtocolDocs(query, limit),
-    { notify: false },
+    { operation: 'PacketDecoder.SearchProtocolDocs', notify: false },
   )
   return (rawList ?? []).map((item, idx) => {
     const meta = navMetaMap.get(item.key.toLowerCase())
@@ -210,7 +214,10 @@ export async function searchProtocolDocs(
 }
 
 export function getDocFigure(relPath: string): Promise<string> {
-  return invoke(() => PacketDecoderService.GetDocFigure(relPath), { notify: false })
+  return invoke(() => PacketDecoderService.GetDocFigure(relPath), {
+    operation: 'PacketDecoder.GetDocFigure',
+    notify: false,
+  })
 }
 
 export async function importPcapFile(
@@ -222,7 +229,7 @@ export async function importPcapFile(
     () => PacketDecoderService.ImportPcapFile(path, maxFrames),
     // Callers that show their own contextual toast pass { notify: false } to
     // avoid invoke() raising a second, generic error toast.
-    { notify: options.notify !== false },
+    { operation: 'PacketDecoder.ImportPcapFile', notify: options.notify !== false },
   )
   if (!raw) {
     throw new Error('抓包文件导入返回空结果')

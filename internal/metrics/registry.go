@@ -6,7 +6,11 @@
 //   - label 维度有界，禁止使用 IP/命令行等高基数维度。
 package metrics
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
+)
 
 // maxLabelsPerKey 单个 label 指标允许的最大标签数，超出归入 __overflow__，防止基数爆炸
 const maxLabelsPerKey = 64
@@ -19,15 +23,17 @@ type Snapshot struct {
 
 // RunBucket 单个运行的指标桶，独立加锁，避免多任务互相争用
 type RunBucket struct {
-	mu       sync.Mutex
-	counters map[string]int64
-	labels   map[string]map[string]int64
+	mu             sync.Mutex
+	counters       map[string]int64
+	labels         map[string]map[string]int64
+	overflowWarned map[string]bool
 }
 
 func newRunBucket() *RunBucket {
 	return &RunBucket{
-		counters: make(map[string]int64),
-		labels:   make(map[string]map[string]int64),
+		counters:       make(map[string]int64),
+		labels:         make(map[string]map[string]int64),
+		overflowWarned: make(map[string]bool),
 	}
 }
 
@@ -40,9 +46,8 @@ func (b *RunBucket) Inc(key string, delta int64) {
 
 // LabelInc 累加带标签的计数器
 func (b *RunBucket) LabelInc(key, label string) {
+	shouldWarn := false
 	b.mu.Lock()
-	defer b.mu.Unlock()
-
 	labels, ok := b.labels[key]
 	if !ok {
 		labels = make(map[string]int64)
@@ -51,8 +56,17 @@ func (b *RunBucket) LabelInc(key, label string) {
 	// 预留一个槽位给 __overflow__，保证单个 key 的标签总数不超过 maxLabelsPerKey
 	if _, exists := labels[label]; !exists && len(labels) >= maxLabelsPerKey-1 {
 		label = "__overflow__"
+		if !b.overflowWarned[key] {
+			b.overflowWarned[key] = true
+			shouldWarn = true
+		}
 	}
 	labels[label]++
+	b.mu.Unlock()
+
+	if shouldWarn {
+		logger.Warn("Metrics", "-", "指标标签数量达到上限 (%d)，后续新标签归入 __overflow__: key=%s", maxLabelsPerKey, key)
+	}
 }
 
 // Snapshot 生成当前桶的不可变快照
@@ -140,8 +154,12 @@ func (r *Registry) Release(runID string) {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	_, existed := r.runs[runID]
 	delete(r.runs, runID)
+	r.mu.Unlock()
+	if existed && logger.IsVerboseEnabled() {
+		logger.Verbose("Metrics", "-", "已释放运行指标桶: runID=%s", runID)
+	}
 }
 
 // ActiveRuns 返回当前存活的指标桶数量（便于测试与排障）

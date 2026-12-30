@@ -91,6 +91,8 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 	}
 
 	// 发射开始事件
+	planStart := time.Now()
+	logger.Info("TaskExec", run.ID, "执行计划开始: runKind=%s, stages=%d", plan.RunKind, plannedStages)
 	emitProjectedRunEvent(runtimeCtx, EventTypeRunStarted, EventLevelInfo, "任务开始执行")
 
 	// 记录每个阶段的执行结果及未能落库的跳过阶段（供 L-15/L-16 终态计算兜底）
@@ -162,6 +164,7 @@ func (m *RuntimeManager) executePlan(runtimeCtx *defaultRuntimeContext, run *Tas
 	}
 
 	// 发射完成事件
+	logger.Info("TaskExec", run.ID, "执行计划结束: runKind=%s, status=%s, elapsed=%s", plan.RunKind, finalStatus, time.Since(planStart).Round(time.Millisecond))
 	emitProjectedRunEvent(runtimeCtx, EventTypeRunFinished, EventLevelInfo, fmt.Sprintf("任务完成，状态: %s", finalStatus))
 }
 
@@ -174,21 +177,23 @@ func extractEnableRawLog(def *TaskDefinition) bool {
 	case string(RunKindTopology):
 		var cfg TopologyTaskConfig
 		if err := json.Unmarshal(def.Config, &cfg); err != nil {
-			logger.Warn("TaskExec", "-", "解析拓扑任务 raw 日志配置失败: %v", err)
+			logger.Warn("TaskExec", def.ID, "解析拓扑任务 raw 日志配置失败: %v", err)
 			return false
 		}
 		return cfg.EnableRawLog
 	case string(RunKindBackup):
 		var cfg BackupTaskConfig
 		if err := json.Unmarshal(def.Config, &cfg); err != nil {
-			logger.Warn("TaskExec", "-", "解析备份任务 raw 日志配置失败: %v", err)
+			logger.Warn("TaskExec", def.ID, "解析备份任务 raw 日志配置失败: %v", err)
 			return false
 		}
 		return cfg.EnableRawLog
+	case string(RunKindInspection), string(RunKindBizCompare), string(RunKindCEAS):
+		return false
 	default:
 		var cfg NormalTaskConfig
 		if err := json.Unmarshal(def.Config, &cfg); err != nil {
-			logger.Warn("TaskExec", "-", "解析普通任务 raw 日志配置失败: %v", err)
+			logger.Warn("TaskExec", def.ID, "解析普通任务 raw 日志配置失败: %v", err)
 			return false
 		}
 		return cfg.EnableRawLog
@@ -288,12 +293,15 @@ func (m *RuntimeManager) executeStage(runtimeCtx *defaultRuntimeContext, runID s
 	}
 
 	if err := m.repo.CreateStage(runtimeCtx.persistenceCtx(), stage); err != nil {
+		logger.Error("TaskExec", runID, "创建 Stage 记录失败: stageKind=%s, name=%s, err=%v", stagePlan.Kind, stagePlan.Name, err)
 		return fmt.Errorf("创建Stage记录失败: %w", err)
 	}
 	if m.snapshotHub != nil {
 		m.snapshotHub.UpsertStage(runID, stage)
 	}
 
+	logger.Info("TaskExec", runID, "Stage 开始: stage=%s, kind=%s, name=%s, index=%d/%d, units=%d",
+		stage.ID, stagePlan.Kind, stagePlan.Name, index+1, total, len(stagePlan.Units))
 	// 发射Stage开始事件
 	emitProjectedStageEvent(runtimeCtx, stage.ID, EventTypeStageStarted, EventLevelInfo, fmt.Sprintf("Stage %s 开始", stagePlan.Name))
 
@@ -305,6 +313,7 @@ func (m *RuntimeManager) executeStage(runtimeCtx *defaultRuntimeContext, runID s
 			m.reconcileCancelledStage(runtimeCtx, handler, stage.ID)
 			return err
 		}
+		logger.Error("TaskExec", runID, "物化 Stage Unit 失败: stage=%s, kind=%s, err=%v", stage.ID, stagePlan.Kind, err)
 		m.reconcileFailedStageUnits(runtimeCtx, handler, stage.ID, fmt.Sprintf("创建Stage Unit记录失败: %v", err))
 		return fmt.Errorf("创建Stage Unit记录失败: %w", err)
 	}
@@ -312,6 +321,7 @@ func (m *RuntimeManager) executeStage(runtimeCtx *defaultRuntimeContext, runID s
 	// 查找执行器
 	executor, ok := m.executorReg.Get(stagePlan.Kind)
 	if !ok {
+		logger.Error("TaskExec", runID, "未找到 Stage 执行器: stage=%s, kind=%s", stage.ID, stagePlan.Kind)
 		m.reconcileFailedStageUnits(runtimeCtx, handler, stage.ID, fmt.Sprintf("未找到Stage执行器: %s", stagePlan.Kind))
 		return fmt.Errorf("未找到Stage执行器: %s", stagePlan.Kind)
 	}
@@ -331,6 +341,8 @@ func (m *RuntimeManager) executeStage(runtimeCtx *defaultRuntimeContext, runID s
 	// 基于Unit结果汇总Stage终态
 	m.reconcileStageStatus(runtimeCtx, stage.ID)
 
+	logger.Info("TaskExec", runID, "Stage 完成: stage=%s, kind=%s, name=%s, elapsed=%s",
+		stage.ID, stagePlan.Kind, stagePlan.Name, time.Since(startedAt).Round(time.Millisecond))
 	// 发射Stage完成事件
 	emitProjectedStageEvent(runtimeCtx, stage.ID, EventTypeStageFinished, EventLevelInfo, fmt.Sprintf("Stage %s 完成", stagePlan.Name))
 
@@ -406,6 +418,7 @@ func (m *RuntimeManager) refreshRunProgress(runtimeCtx *defaultRuntimeContext, r
 
 // handleStageError 处理Stage错误
 func (m *RuntimeManager) handleStageError(runtimeCtx *defaultRuntimeContext, runID, stageID string, err error) {
+	logger.Error("TaskExec", runID, "Stage 执行失败: stage=%s, err=%v", stageID, err)
 	m.emitError(runID, stageID, "", fmt.Sprintf("Stage执行失败: %v", err))
 }
 

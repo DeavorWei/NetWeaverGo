@@ -3,14 +3,46 @@ package config
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/NetWeaverGo/core/internal/device"
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
+
+var (
+	profileWarningsMu   sync.Mutex
+	profileInitWarnings []string
+	inProfileInit       bool
+)
+
+func warnDeviceProfile(format string, args ...interface{}) {
+	profileWarningsMu.Lock()
+	isInit := inProfileInit
+	if isInit {
+		profileInitWarnings = append(profileInitWarnings, fmt.Sprintf(format, args...))
+	}
+	profileWarningsMu.Unlock()
+	if !isInit {
+		logger.Warn("DeviceProfile", "-", format, args...)
+	}
+}
+
+// FlushDeviceProfileWarnings 将包初始化阶段缓存的设备画像警告补写入全局日志。
+func FlushDeviceProfileWarnings() {
+	profileWarningsMu.Lock()
+	warnings := profileInitWarnings
+	profileInitWarnings = nil
+	profileWarningsMu.Unlock()
+
+	for _, msg := range warnings {
+		logger.Warn("DeviceProfile", "-", "%s", msg)
+	}
+}
 
 //go:embed profiles/*.json
 var embeddedProfilesFS embed.FS
@@ -106,10 +138,20 @@ func (c *CommandCondition) CompileRegex() {
 		return
 	}
 	if c.ModelPattern != "" && c.modelRegex == nil {
-		c.modelRegex, _ = regexp.Compile(c.ModelPattern)
+		re, err := regexp.Compile(c.ModelPattern)
+		if err != nil {
+			warnDeviceProfile("编译命令条件 ModelPattern 正则失败: pattern=%q, err=%v", c.ModelPattern, err)
+		} else {
+			c.modelRegex = re
+		}
 	}
 	if c.VersionPattern != "" && c.versionRegex == nil {
-		c.versionRegex, _ = regexp.Compile(c.VersionPattern)
+		re, err := regexp.Compile(c.VersionPattern)
+		if err != nil {
+			warnDeviceProfile("编译命令条件 VersionPattern 正则失败: pattern=%q, err=%v", c.VersionPattern, err)
+		} else {
+			c.versionRegex = re
+		}
 	}
 }
 
@@ -124,7 +166,12 @@ func (c *CommandCondition) Match(model, version string) bool {
 				return false
 			}
 		} else {
-			if m, _ := regexp.MatchString(c.ModelPattern, model); !m {
+			m, err := regexp.MatchString(c.ModelPattern, model)
+			if err != nil {
+				logger.Warn("DeviceProfile", "-", "匹配命令条件 ModelPattern 正则失败: pattern=%q, err=%v", c.ModelPattern, err)
+				return false
+			}
+			if !m {
 				return false
 			}
 		}
@@ -135,7 +182,12 @@ func (c *CommandCondition) Match(model, version string) bool {
 				return false
 			}
 		} else {
-			if m, _ := regexp.MatchString(c.VersionPattern, version); !m {
+			m, err := regexp.MatchString(c.VersionPattern, version)
+			if err != nil {
+				logger.Warn("DeviceProfile", "-", "匹配命令条件 VersionPattern 正则失败: pattern=%q, err=%v", c.VersionPattern, err)
+				return false
+			}
+			if !m {
 				return false
 			}
 		}
@@ -167,10 +219,20 @@ func (s *ProfileSelector) CompileRegex() {
 		return
 	}
 	if s.ModelPattern != "" && s.modelRegex == nil {
-		s.modelRegex, _ = regexp.Compile(s.ModelPattern)
+		re, err := regexp.Compile(s.ModelPattern)
+		if err != nil {
+			warnDeviceProfile("编译画像选择器 ModelPattern 正则失败: pattern=%q, err=%v", s.ModelPattern, err)
+		} else {
+			s.modelRegex = re
+		}
 	}
 	if s.VersionPattern != "" && s.versionRegex == nil {
-		s.versionRegex, _ = regexp.Compile(s.VersionPattern)
+		re, err := regexp.Compile(s.VersionPattern)
+		if err != nil {
+			warnDeviceProfile("编译画像选择器 VersionPattern 正则失败: pattern=%q, err=%v", s.VersionPattern, err)
+		} else {
+			s.versionRegex = re
+		}
 	}
 }
 
@@ -188,7 +250,11 @@ func (s *ProfileSelector) Match(model, version string) bool {
 				matched = false
 			}
 		} else {
-			if m, _ := regexp.MatchString(s.ModelPattern, model); !m {
+			m, err := regexp.MatchString(s.ModelPattern, model)
+			if err != nil {
+				logger.Warn("DeviceProfile", "-", "匹配画像选择器 ModelPattern 正则失败: pattern=%q, err=%v", s.ModelPattern, err)
+				matched = false
+			} else if !m {
 				matched = false
 			}
 		}
@@ -200,7 +266,11 @@ func (s *ProfileSelector) Match(model, version string) bool {
 				matched = false
 			}
 		} else {
-			if m, _ := regexp.MatchString(s.VersionPattern, version); !m {
+			m, err := regexp.MatchString(s.VersionPattern, version)
+			if err != nil {
+				logger.Warn("DeviceProfile", "-", "匹配画像选择器 VersionPattern 正则失败: pattern=%q, err=%v", s.VersionPattern, err)
+				matched = false
+			} else if !m {
 				matched = false
 			}
 		}
@@ -283,6 +353,15 @@ func (r *deviceProfileRegistry) register(p *DeviceProfile) {
 }
 
 func init() {
+	profileWarningsMu.Lock()
+	inProfileInit = true
+	profileWarningsMu.Unlock()
+	defer func() {
+		profileWarningsMu.Lock()
+		inProfileInit = false
+		profileWarningsMu.Unlock()
+	}()
+
 	// 初始化厂商与通用画像
 	registerVendorProfiles()
 }
@@ -511,6 +590,7 @@ func registerVendorProfiles() {
 func loadEmbeddedProfiles() {
 	entries, err := embeddedProfilesFS.ReadDir("profiles")
 	if err != nil {
+		warnDeviceProfile("读取内嵌设备画像目录失败: %v", err)
 		return
 	}
 	for _, entry := range entries {
@@ -519,16 +599,16 @@ func loadEmbeddedProfiles() {
 		}
 		data, err := embeddedProfilesFS.ReadFile("profiles/" + entry.Name())
 		if err != nil {
-			logger.Warn("DeviceProfile", "", "读取内嵌画像文件失败: %s, %v", entry.Name(), err)
+			warnDeviceProfile("读取内嵌画像文件失败: %s, %v", entry.Name(), err)
 			continue
 		}
 		var p DeviceProfile
 		if err := json.Unmarshal(data, &p); err != nil {
-			logger.Warn("DeviceProfile", "", "解析内嵌画像 JSON 失败: %s, %v", entry.Name(), err)
+			warnDeviceProfile("解析内嵌画像 JSON 失败: %s, %v", entry.Name(), err)
 			continue
 		}
 		globalRegistry.register(&p)
-		logger.Verbose("DeviceProfile", "", "成功载入内嵌细分画像: %s (vendor=%s, name=%s)", entry.Name(), p.Vendor, p.Name)
+		logger.Verbose("DeviceProfile", "-", "成功载入内嵌细分画像: %s (vendor=%s, name=%s)", entry.Name(), p.Vendor, p.Name)
 	}
 }
 
@@ -558,7 +638,7 @@ func LoadDeviceProfileOverrides(db *gorm.DB) error {
 		loaded++
 	}
 
-	logger.Info("DeviceProfile", "", "已从 DB 覆盖表加载 %d 条设备画像（共查询 %d 条启用记录）", loaded, len(records))
+	logger.Info("DeviceProfile", "-", "已从 DB 覆盖表加载 %d 条设备画像（共查询 %d 条启用记录）", loaded, len(records))
 	return nil
 }
 
@@ -571,7 +651,7 @@ func buildProfileFromRecord(rec *models.DeviceProfileRecord) *DeviceProfile {
 	var p DeviceProfile
 	if strings.TrimSpace(rec.ProfileJSON) != "" {
 		if err := json.Unmarshal([]byte(rec.ProfileJSON), &p); err != nil {
-			logger.Warn("DeviceProfile", "", "解析画像覆盖记录 ProfileJSON 失败 (id=%d): %v", rec.ID, err)
+			logger.Warn("DeviceProfile", "-", "解析画像覆盖记录 ProfileJSON 失败 (id=%d): %v", rec.ID, err)
 			return nil
 		}
 	}
@@ -579,16 +659,20 @@ func buildProfileFromRecord(rec *models.DeviceProfileRecord) *DeviceProfile {
 		p.Vendor = rec.Vendor
 	}
 	if strings.TrimSpace(p.Vendor) == "" {
-		logger.Warn("DeviceProfile", "", "画像覆盖记录缺少 vendor，已跳过 (id=%d)", rec.ID)
+		logger.Warn("DeviceProfile", "-", "画像覆盖记录缺少 vendor，已跳过 (id=%d)", rec.ID)
 		return nil
 	}
 
 	var modelsList, versionsList []string
 	if strings.TrimSpace(rec.ModelsJSON) != "" {
-		_ = json.Unmarshal([]byte(rec.ModelsJSON), &modelsList)
+		if err := json.Unmarshal([]byte(rec.ModelsJSON), &modelsList); err != nil {
+			logger.Warn("DeviceProfile", "-", "解析画像覆盖记录 ModelsJSON 失败 (id=%d): %v", rec.ID, err)
+		}
 	}
 	if strings.TrimSpace(rec.VersionsJSON) != "" {
-		_ = json.Unmarshal([]byte(rec.VersionsJSON), &versionsList)
+		if err := json.Unmarshal([]byte(rec.VersionsJSON), &versionsList); err != nil {
+			logger.Warn("DeviceProfile", "-", "解析画像覆盖记录 VersionsJSON 失败 (id=%d): %v", rec.ID, err)
+		}
 	}
 
 	if rec.Series != "" || len(modelsList) > 0 || len(versionsList) > 0 {
@@ -702,7 +786,7 @@ func ResolveProfile(vendor, model, version string) (*DeviceProfile, string) {
 	}
 
 	// 4. 全局保守兜底画像 (global:default)
-	logger.Warn("DeviceProfile", "", "未注册厂商或无可用画像: vendor=%s, model=%s, 回退全局保守画像", vendor, model)
+	logger.Warn("DeviceProfile", "-", "未注册厂商或无可用画像: vendor=%s, model=%s, 回退全局保守画像", vendor, model)
 	if globalRegistry.defaultProfile != nil {
 		return globalRegistry.defaultProfile, "global:default"
 	}
@@ -723,7 +807,7 @@ func GetDeviceProfile(vendor string) *DeviceProfile {
 		}
 		return list[0]
 	}
-	logger.Warn("DeviceProfile", "", "未注册厂商画像: %s, 回退全局保守画像", vendor)
+	logger.Warn("DeviceProfile", "-", "未注册厂商画像: %s, 回退全局保守画像", vendor)
 	if globalRegistry.defaultProfile != nil {
 		return globalRegistry.defaultProfile
 	}

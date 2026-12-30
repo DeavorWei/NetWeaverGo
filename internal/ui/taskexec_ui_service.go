@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/NetWeaverGo/core/internal/executor"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/parser"
 	"github.com/NetWeaverGo/core/internal/taskexec"
@@ -44,11 +45,21 @@ func (s *TaskExecutionUIService) ServiceShutdown() error {
 }
 
 func (s *TaskExecutionUIService) GetTaskSnapshot(runID string) (*taskexec.ExecutionSnapshot, error) {
-	return s.service.GetSnapshot(runID)
+	snap, err := s.service.GetSnapshot(runID)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", runID, "获取任务快照失败: %v", err)
+		return nil, err
+	}
+	return snap, nil
 }
 
 func (s *TaskExecutionUIService) GetTaskSnapshotDelta(runID string) (*taskexec.SnapshotDelta, error) {
-	return s.service.GetSnapshotDelta(runID)
+	delta, err := s.service.GetSnapshotDelta(runID)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", runID, "获取任务快照增量失败: %v", err)
+		return nil, err
+	}
+	return delta, nil
 }
 
 func (s *TaskExecutionUIService) ListRunningTasks() []*taskexec.ExecutionSnapshot {
@@ -56,20 +67,38 @@ func (s *TaskExecutionUIService) ListRunningTasks() []*taskexec.ExecutionSnapsho
 }
 
 func (s *TaskExecutionUIService) ListTaskRuns(limit int) ([]*taskexec.RunSummary, error) {
-	return s.service.ListRuns(limit)
+	runs, err := s.service.ListRuns(limit)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", "-", "查询任务运行列表失败: limit=%d, err=%v", limit, err)
+		return nil, err
+	}
+	return runs, nil
 }
 
 func (s *TaskExecutionUIService) CancelTask(runID string) error {
-	return s.service.CancelRun(runID)
+	if err := s.service.CancelRun(runID); err != nil {
+		logger.Error("TaskExecutionUIService", runID, "取消任务失败: %v", err)
+		return err
+	}
+	logger.Info("TaskExecutionUIService", runID, "已提交取消任务请求")
+	return nil
 }
 
 func (s *TaskExecutionUIService) GetRunStatus(runID string) (*taskexec.TaskRun, error) {
-	return s.service.GetRunStatus(runID)
+	run, err := s.service.GetRunStatus(runID)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", runID, "查询任务运行状态失败: %v", err)
+		return nil, err
+	}
+	return run, nil
 }
 
 func (s *TaskExecutionUIService) SubscribeRunEvents(runID string) error {
 	if s.bridge != nil {
 		s.bridge.SubscribeRun(runID)
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("TaskExecutionUIService", runID, "已订阅任务事件流")
+		}
 	}
 	return nil
 }
@@ -77,20 +106,38 @@ func (s *TaskExecutionUIService) SubscribeRunEvents(runID string) error {
 func (s *TaskExecutionUIService) UnsubscribeRunEvents(runID string) error {
 	if s.bridge != nil {
 		s.bridge.UnsubscribeRun(runID)
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("TaskExecutionUIService", runID, "已取消订阅任务事件流")
+		}
 	}
 	return nil
 }
 
 func (s *TaskExecutionUIService) GetTopologyGraph(runID string) (*models.TopologyGraphView, error) {
-	return s.service.GetTopologyGraph(runID)
+	graph, err := s.service.GetTopologyGraph(runID)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", runID, "获取拓扑图失败: %v", err)
+		return nil, err
+	}
+	return graph, nil
 }
 
 func (s *TaskExecutionUIService) GetTopologyEdgeDetail(runID string, edgeID string) (*models.TopologyEdgeDetailView, error) {
-	return s.service.GetTopologyEdgeDetail(runID, edgeID)
+	detail, err := s.service.GetTopologyEdgeDetail(runID, edgeID)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", runID, "获取拓扑边详情失败: edgeID=%s, err=%v", edgeID, err)
+		return nil, err
+	}
+	return detail, nil
 }
 
 func (s *TaskExecutionUIService) GetTopologyDeviceDetail(runID string, deviceIP string) (*parser.ParsedResult, error) {
-	return s.service.GetTopologyDeviceDetail(runID, deviceIP)
+	detail, err := s.service.GetTopologyDeviceDetail(runID, deviceIP)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", deviceIP, "获取拓扑设备详情失败: runID=%s, err=%v", runID, err)
+		return nil, err
+	}
+	return detail, nil
 }
 
 func (s *TaskExecutionUIService) GetSupportedTopologyVendors() []string {
@@ -98,17 +145,32 @@ func (s *TaskExecutionUIService) GetSupportedTopologyVendors() []string {
 }
 
 func (s *TaskExecutionUIService) GetRunArtifacts(runID string) ([]taskexec.TaskArtifact, error) {
-	return s.service.GetRunArtifacts(runID)
+	artifacts, err := s.service.GetRunArtifacts(runID)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", runID, "获取任务产物列表失败: %v", err)
+		return nil, err
+	}
+	return artifacts, nil
 }
 
 // GetTopologyEdgeExplain 获取边解释视图（包含候选和决策轨迹）
 func (s *TaskExecutionUIService) GetTopologyEdgeExplain(runID string, edgeID string) (*models.TopologyEdgeExplainView, error) {
-	return s.service.GetTopologyEdgeExplain(runID, edgeID)
+	explain, err := s.service.GetTopologyEdgeExplain(runID, edgeID)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", runID, "获取拓扑边解释失败: edgeID=%s, err=%v", edgeID, err)
+		return nil, err
+	}
+	return explain, nil
 }
 
 // GetTopologyDecisionTracesByRun 获取运行的所有决策轨迹
 func (s *TaskExecutionUIService) GetTopologyDecisionTracesByRun(runID string) ([]models.TopologyDecisionTraceView, error) {
-	return s.service.GetTopologyDecisionTracesByRun(runID)
+	traces, err := s.service.GetTopologyDecisionTracesByRun(runID)
+	if err != nil {
+		logger.Error("TaskExecutionUIService", runID, "获取拓扑决策轨迹失败: %v", err)
+		return nil, err
+	}
+	return traces, nil
 }
 
 // SubmitSuspendDecision 提交挂起设备的用户决策（继续或中止）
@@ -118,7 +180,13 @@ func (s *TaskExecutionUIService) SubmitSuspendDecision(requestID string, action 
 	if strings.ToLower(strings.TrimSpace(action)) == "continue" {
 		act = executor.ActionContinue
 	}
-	return mgr.Resolve(requestID, act)
+	ok := mgr.Resolve(requestID, act)
+	if !ok {
+		logger.Warn("TaskExecutionUIService", "-", "提交挂起决策未生效（请求不存在或已处理）: requestID=%s, action=%s", requestID, action)
+	} else {
+		logger.Info("TaskExecutionUIService", "-", "已提交挂起决策: requestID=%s, action=%s", requestID, action)
+	}
+	return ok
 }
 
 // SubmitBatchSuspendDecision 批量提交挂起设备的用户决策（继续或中止），返回实际生效条数
@@ -128,7 +196,13 @@ func (s *TaskExecutionUIService) SubmitBatchSuspendDecision(requestIDs []string,
 	if strings.ToLower(strings.TrimSpace(action)) == "continue" {
 		act = executor.ActionContinue
 	}
-	return mgr.ResolveBatch(requestIDs, act)
+	applied := mgr.ResolveBatch(requestIDs, act)
+	if applied < len(requestIDs) {
+		logger.Warn("TaskExecutionUIService", "-", "批量提交挂起决策部分未生效: requested=%d, applied=%d, action=%s", len(requestIDs), applied, action)
+	} else {
+		logger.Info("TaskExecutionUIService", "-", "批量提交挂起决策完成: requested=%d, applied=%d, action=%s", len(requestIDs), applied, action)
+	}
+	return applied
 }
 
 // ListPendingSuspendRequests 获取所有待处理的挂起请求列表

@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/smartping"
 )
 
@@ -27,9 +28,11 @@ type BatchAnalyzeItem struct {
 // AnalyzePing 单次网络质量与 Ping 指标智能诊断
 func (s *SmartPingService) AnalyzePing(metric *smartping.PingHostMetric, scene string) (*smartping.AnalysisReport, error) {
 	if s.engine == nil {
+		logger.Error("SmartPingService", "-", "单次智能诊断失败：智能诊断引擎未初始化")
 		return nil, errors.New("智能诊断引擎未初始化")
 	}
 	if metric == nil {
+		logger.Warn("SmartPingService", "-", "单次智能诊断校验失败：探测指标为空")
 		return nil, errors.New("探测指标不能为空")
 	}
 	res := s.engine.Analyze(metric, scene)
@@ -39,6 +42,7 @@ func (s *SmartPingService) AnalyzePing(metric *smartping.PingHostMetric, scene s
 // ListRules 获取当前加载的所有智能 Ping 诊断规则
 func (s *SmartPingService) ListRules() []smartping.SmartPingRule {
 	if s.engine == nil {
+		logger.Error("SmartPingService", "-", "查询智能诊断规则失败：智能诊断引擎未初始化")
 		return nil
 	}
 	rules := s.engine.GetRules()
@@ -54,6 +58,7 @@ func (s *SmartPingService) ListRules() []smartping.SmartPingRule {
 // BatchAnalyze 批量网络质量诊断
 func (s *SmartPingService) BatchAnalyze(items []BatchAnalyzeItem) ([]smartping.AnalysisReport, error) {
 	if s.engine == nil {
+		logger.Error("SmartPingService", "-", "批量智能诊断失败：智能诊断引擎未初始化")
 		return nil, errors.New("智能诊断引擎未初始化")
 	}
 	results := make([]smartping.AnalysisReport, 0, len(items))

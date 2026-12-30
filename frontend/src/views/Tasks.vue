@@ -799,7 +799,7 @@ async function confirmCreate() {
     });
 
     const createdTask = await TaskGroupAPI.createTaskGroup(taskGroup);
-    logger.debug(`任务创建成功，id=${createdTask?.id}`, 'Tasks');
+    logger.info(`任务创建成功，id=${createdTask?.id}`, 'Tasks');
     createModal.value.show = false;
     toast.success("任务创建成功，正在跳转任务执行页");
     router.push({
@@ -818,8 +818,13 @@ async function loadTopologyVendors() {
       (await TopologyCommandAPI.getTaskTopologyVendors()) || [];
   } catch (err) {
     logger.error('加载拓扑厂商列表失败', 'Tasks', err);
-    supportedVendors.value =
-      (await TopologyCommandConfigAPI.getSupportedTopologyVendors()) || [];
+    try {
+      supportedVendors.value =
+        (await TopologyCommandConfigAPI.getSupportedTopologyVendors()) || [];
+    } catch (fallbackErr) {
+      logger.error('加载默认拓扑厂商列表兜底失败', 'Tasks', fallbackErr);
+      supportedVendors.value = [];
+    }
   }
 }
 

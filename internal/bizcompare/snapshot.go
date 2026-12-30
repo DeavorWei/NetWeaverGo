@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"gorm.io/gorm"
 )
@@ -133,7 +134,9 @@ func snapshotFromRecord(record models.BizSnapshot) *DeviceSnapshot {
 	}
 	snap.Error = record.Error
 	var items map[string]SnapshotItem
-	if err := json.Unmarshal([]byte(record.DataJSON), &items); err == nil && items != nil {
+	if err := json.Unmarshal([]byte(record.DataJSON), &items); err != nil {
+		logger.Error("BizCompare", record.DeviceIP, "反序列化业务快照 DataJSON 失败: id=%d runID=%s phase=%s err=%v", record.ID, record.RunID, record.Phase, err)
+	} else if items != nil {
 		snap.Items = items
 	}
 	return snap
@@ -142,11 +145,13 @@ func snapshotFromRecord(record models.BizSnapshot) *DeviceSnapshot {
 // SaveSnapshot 保存快照（透传 json.Marshal 与 DB 写入错误；内存键纳入 phase 避免 before/after 互相覆盖）
 func (s *DefaultSnapshotStore) SaveSnapshot(snap *DeviceSnapshot) error {
 	if snap == nil {
+		logger.Warn("BizCompare", "-", "保存业务快照失败: 快照对象为空")
 		return errors.New("快照不能为空")
 	}
 
 	dataBytes, err := json.Marshal(snap.Items)
 	if err != nil {
+		logger.Error("BizCompare", snap.DeviceIP, "序列化业务快照数据失败: runID=%s phase=%s items=%d err=%v", snap.RunID, snap.Phase, len(snap.Items), err)
 		return fmt.Errorf("序列化快照数据失败: %w", err)
 	}
 
@@ -163,6 +168,7 @@ func (s *DefaultSnapshotStore) SaveSnapshot(snap *DeviceSnapshot) error {
 			CreatedAt: snap.CreatedAt,
 		}
 		if err := db.Create(&record).Error; err != nil {
+			logger.Error("BizCompare", snap.DeviceIP, "持久化业务快照失败: runID=%s phase=%s items=%d err=%v", snap.RunID, snap.Phase, len(snap.Items), err)
 			return fmt.Errorf("持久化快照失败: %w", err)
 		}
 	}
@@ -171,6 +177,9 @@ func (s *DefaultSnapshotStore) SaveSnapshot(snap *DeviceSnapshot) error {
 	s.memory[snapshotKey(snap.RunID, snap.DeviceIP, snap.Phase)] = snap
 	s.mu.Unlock()
 
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("BizCompare", snap.DeviceIP, "保存业务快照完成: runID=%s phase=%s status=%s items=%d bytes=%d persisted=%t", snap.RunID, snap.Phase, snap.Status, len(snap.Items), len(dataBytes), s.db != nil)
+	}
 	return nil
 }
 
@@ -188,13 +197,22 @@ func (s *DefaultSnapshotStore) GetSnapshotByPhase(runID, deviceIP, phase string)
 
 	if db := s.db; db != nil {
 		var record models.BizSnapshot
-		if err := db.Where("run_id = ? AND device_ip = ? AND phase = ?", runID, deviceIP, phase).
-			Order("id DESC").First(&record).Error; err == nil {
+		err := db.Where("run_id = ? AND device_ip = ? AND phase = ?", runID, deviceIP, phase).
+			Order("id DESC").First(&record).Error
+		if err == nil {
 			snap := snapshotFromRecord(record)
 			s.mu.Lock()
 			s.memory[snapshotKey(record.RunID, record.DeviceIP, record.Phase)] = snap
 			s.mu.Unlock()
 			return snap, nil
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("BizCompare", deviceIP, "按阶段查询业务快照未命中: runID=%s phase=%s", runID, phase)
+			}
+		} else {
+			logger.Error("BizCompare", deviceIP, "按阶段查询业务快照 DB 失败: runID=%s phase=%s err=%v", runID, phase, err)
+			return nil, fmt.Errorf("查询阶段快照失败: %w", err)
 		}
 	}
 
@@ -219,13 +237,22 @@ func (s *DefaultSnapshotStore) GetSnapshot(runID, deviceIP string) (*DeviceSnaps
 
 	if db := s.db; db != nil {
 		var record models.BizSnapshot
-		if err := db.Where("run_id = ? AND device_ip = ?", runID, deviceIP).
-			Order("id DESC").First(&record).Error; err == nil {
+		err := db.Where("run_id = ? AND device_ip = ?", runID, deviceIP).
+			Order("id DESC").First(&record).Error
+		if err == nil {
 			snap := snapshotFromRecord(record)
 			s.mu.Lock()
 			s.memory[snapshotKey(record.RunID, record.DeviceIP, record.Phase)] = snap
 			s.mu.Unlock()
 			return snap, nil
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("BizCompare", deviceIP, "查询业务快照未命中: runID=%s", runID)
+			}
+		} else {
+			logger.Error("BizCompare", deviceIP, "查询业务快照 DB 失败: runID=%s err=%v", runID, err)
+			return nil, fmt.Errorf("查询快照失败: %w", err)
 		}
 	}
 
@@ -247,6 +274,7 @@ func (s *DefaultSnapshotStore) ListSnapshots(runID string) ([]*DeviceSnapshot, e
 	if db := s.db; db != nil {
 		var records []models.BizSnapshot
 		if err := db.Where("run_id = ?", runID).Order("id ASC").Find(&records).Error; err != nil {
+			logger.Error("BizCompare", "-", "查询业务快照列表 DB 失败: runID=%s err=%v", runID, err)
 			return nil, fmt.Errorf("查询快照列表失败: %w", err)
 		}
 		s.mu.Lock()
@@ -262,6 +290,9 @@ func (s *DefaultSnapshotStore) ListSnapshots(runID string) ([]*DeviceSnapshot, e
 	results := make([]*DeviceSnapshot, 0, len(merged))
 	for _, snap := range merged {
 		results = append(results, snap)
+	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("BizCompare", "-", "查询业务快照列表完成: runID=%s count=%d", runID, len(results))
 	}
 	return results, nil
 }
@@ -282,6 +313,7 @@ func (s *DefaultSnapshotStore) ListSnapshotsByPhase(runID, phase string) ([]*Dev
 	if db := s.db; db != nil {
 		var records []models.BizSnapshot
 		if err := db.Where("run_id = ? AND phase = ?", runID, phase).Order("id ASC").Find(&records).Error; err != nil {
+			logger.Error("BizCompare", "-", "查询阶段业务快照列表 DB 失败: runID=%s phase=%s err=%v", runID, phase, err)
 			return nil, fmt.Errorf("查询阶段快照列表失败: %w", err)
 		}
 		s.mu.Lock()
@@ -297,6 +329,9 @@ func (s *DefaultSnapshotStore) ListSnapshotsByPhase(runID, phase string) ([]*Dev
 	results := make([]*DeviceSnapshot, 0, len(merged))
 	for _, snap := range merged {
 		results = append(results, snap)
+	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("BizCompare", "-", "查询阶段业务快照列表完成: runID=%s phase=%s count=%d", runID, phase, len(results))
 	}
 	return results, nil
 }

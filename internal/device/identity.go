@@ -3,6 +3,8 @@ package device
 import (
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 var reCiscoIOS = regexp.MustCompile(`(?i)\b(Cisco|IOS|IOS-XE|NX-OS)\b`)
@@ -63,6 +65,10 @@ func Identify(vendor string, raws map[string]string) (*Identity, error) {
 		}
 	}
 
+	if strings.TrimSpace(verText) == "" {
+		logger.Warn("Device", "-", "设备识别输入缺少版本回显(verText 为空): vendor=%s keys=%d", v, len(raws))
+	}
+
 	var result *Identity
 	var err error
 
@@ -76,20 +82,32 @@ func Identify(vendor string, raws map[string]string) (*Identity, error) {
 	default:
 		// 通用或未知厂商：优先使用通用规则探测，若识别出华为特征则自动校正
 		if strings.Contains(verText, "Huawei") || strings.Contains(verText, "VRP (R)") || strings.Contains(verText, "VRP(R)") {
+			logger.Debug("Device", "-", "根据版本回显特征自动校正厂商: %q -> huawei", v)
 			result, err = identifyHuawei(verText, patchText, devText)
 		} else if strings.Contains(verText, "H3C") || strings.Contains(verText, "Comware") {
+			logger.Debug("Device", "-", "根据版本回显特征自动校正厂商: %q -> h3c", v)
 			result, err = identifyH3C(verText, patchText, devText)
 		} else if reCiscoIOS.MatchString(verText) {
+			logger.Debug("Device", "-", "根据版本回显特征自动校正厂商: %q -> cisco", v)
 			result, err = identifyCisco(verText, patchText, devText)
 		} else {
+			logger.Warn("Device", "-", "未知厂商且未命中特征指纹，回退通用识别: vendor=%q", v)
 			result, err = identifyGeneric(v, verText)
 		}
 	}
 
-	if result != nil && len(raws) > 0 {
-		result.Raws = make(map[string]string, len(raws))
-		for k, val := range raws {
-			result.Raws[k] = val
+	if result != nil {
+		if result.Model == "" && result.Version == "" {
+			logger.Warn("Device", "-", "设备识别未提取到型号与版本: vendor=%s handler=%s", result.Vendor, result.Handler)
+		} else {
+			logger.Debug("Device", "-", "设备识别完成: vendor=%s model=%s version=%s series=%s handler=%s",
+				result.Vendor, result.Model, result.Version, result.Series, result.Handler)
+		}
+		if len(raws) > 0 {
+			result.Raws = make(map[string]string, len(raws))
+			for k, val := range raws {
+				result.Raws[k] = val
+			}
 		}
 	}
 	return result, err

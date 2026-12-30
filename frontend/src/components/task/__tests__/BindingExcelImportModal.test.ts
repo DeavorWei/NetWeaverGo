@@ -365,6 +365,7 @@ describe('BindingExcelImportModal', () => {
     expect(apiMocks.saveFile).toHaveBeenCalledWith(
       '保存子任务导入模板',
       'NetWeaverGo_子任务导入模板.xlsx',
+      { notify: false },
     )
     expect(apiMocks.exportBindingExcelTemplate).toHaveBeenCalledWith('C:/exports/template.xlsx')
     expect(apiMocks.toastSuccess).toHaveBeenCalledWith('导入模板已保存')
@@ -418,6 +419,7 @@ describe('BindingExcelImportModal', () => {
       '选择子任务导入文件',
       'Excel / CSV 文件 (*.xlsx;*.csv)',
       '*.xlsx;*.csv',
+      { notify: false },
     )
     expect(apiMocks.parseBindingSpreadsheet).toHaveBeenCalledWith('C:/imports/tasks.xlsx')
 

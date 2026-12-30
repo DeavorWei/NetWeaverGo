@@ -1,5 +1,7 @@
 package parser
 
+import "github.com/NetWeaverGo/core/internal/logger"
+
 // TileResultTree 将层次化解析出的 ResultNode 树拍平展开为关系型表格行（[]map[string]string）。
 // 包含两大核心能力：
 // 1. 父字段继承：下层行自动携带上层所有已抽取的字段；
@@ -14,9 +16,15 @@ func TileResultTree(
 	for _, root := range rootNodes {
 		rule, ok := ruleMap[root.ItemName]
 		if !ok {
+			logger.Warn("ResultTile", "-", "跳过未注册的根节点规则: itemName=%s", root.ItemName)
 			continue
 		}
 		tileRecursive(root, rule, 1, maxOutputLevel, make(map[string]string), ruleMap, &results)
+	}
+
+	if logger.IsVerboseEnabled() {
+		logger.Verbose("ResultTile", "-", "结果树拍平完成: rootNodes=%d rows=%d maxOutputLevel=%d",
+			len(rootNodes), len(results), maxOutputLevel)
 	}
 
 	// 补齐规格：保证所有 IsOutput=true 的字段在每一行都有键（缺失时补 DefaultValue 或 ""）

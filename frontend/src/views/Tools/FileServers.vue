@@ -63,8 +63,8 @@ async function fillDefaultHomeDirForAll() {
         configs.value[p].homeDir = defaultDir
       }
     }
-  } catch {
-    logger.warn('获取默认根目录失败', 'FileServers')
+  } catch (err) {
+    logger.warn('获取默认根目录失败', 'FileServers', err)
   }
 }
 
@@ -82,8 +82,8 @@ async function selectHomeDir() {
     if (result && typeof result === 'string' && result !== '') {
       currentConfig.value!.homeDir = result
     }
-  } catch {
-    logger.warn('选择目录失败', 'FileServers')
+  } catch (err) {
+    logger.warn('选择目录失败', 'FileServers', err)
   }
 }
 
@@ -122,13 +122,13 @@ async function loadConfigAndStatus() {
             if (configs.value[p]) {
               configs.value[p].homeDir = defaultDir
             }
-          } catch { logger.warn('获取默认目录失败', 'FileServers') }
+          } catch (err) { logger.warn('获取默认目录失败', 'FileServers', err) }
         }
       }
-    } catch { logger.warn(`加载 ${p} 配置失败`, 'FileServers') }
+    } catch (err) { logger.warn(`加载 ${p} 配置失败`, 'FileServers', err) }
     try {
       runningStatus.value[p] = await FileServerService.GetServerStatus(p)
-    } catch { logger.warn(`获取 ${p} 状态失败`, 'FileServers') }
+    } catch (err) { logger.warn(`获取 ${p} 状态失败`, 'FileServers', err) }
   }
   syncHttpAuthEnabled()
 }
@@ -137,16 +137,18 @@ async function saveConfig() {
   if (!currentConfig.value) return
   try {
     await FileServerService.SaveServerConfig(currentConfig.value)
+    logger.info(`保存文件服务器配置: protocol=${activeProtocol.value}, port=${currentConfig.value.port}`, 'FileServers')
     toast.success('配置已保存')
-  } catch {
+  } catch (err) {
+    logger.error(`保存文件服务器配置失败: protocol=${activeProtocol.value}`, 'FileServers', err)
     toast.error('保存配置失败')
   }
 }
 
 async function toggleServer() {
   if (!currentConfig.value) return
+  const start = !isRunning.value
   try {
-    const start = !isRunning.value
     if (start) {
       await FileServerService.SaveServerConfig(currentConfig.value)
     }
@@ -163,8 +165,10 @@ async function toggleServer() {
       }
     }
 
+    logger.info(`${activeProtocol.value.toUpperCase()} 文件服务器已${start ? '启动' : '停止'}: port=${currentConfig.value.port}`, 'FileServers')
     toast.success(start ? `${activeProtocol.value.toUpperCase()} 服务器已启动` : `${activeProtocol.value.toUpperCase()} 服务器已停止`)
   } catch (error) {
+    logger.error(`切换文件服务器状态失败: protocol=${activeProtocol.value}, start=${start}`, 'FileServers', error)
     toast.error(`操作失败: ${error}`)
   }
 }
@@ -172,8 +176,10 @@ async function toggleServer() {
 async function disconnectAll() {
   try {
     await FileServerService.DisconnectAll(activeProtocol.value)
+    logger.info(`已断开 ${activeProtocol.value.toUpperCase()} 文件服务器所有连接`, 'FileServers')
     toast.success('所有连接已断开')
-  } catch {
+  } catch (err) {
+    logger.error(`断开 ${activeProtocol.value.toUpperCase()} 文件服务器连接失败`, 'FileServers', err)
     toast.error('断开连接失败')
   }
 }

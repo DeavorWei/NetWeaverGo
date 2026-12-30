@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -44,12 +45,17 @@ func (m *AlarmMerger) Merge(records []models.AlarmRecord) []models.MergedPhenome
 
 	// 1. 按设备 IP 分组
 	groupedByDevice := make(map[string][]models.AlarmRecord)
+	missingIPCount := 0
 	for _, rec := range records {
 		ip := strings.TrimSpace(rec.DeviceIP)
 		if ip == "" {
 			ip = "unknown"
+			missingIPCount++
 		}
 		groupedByDevice[ip] = append(groupedByDevice[ip], rec)
+	}
+	if missingIPCount > 0 {
+		logger.Warn("Alarm", "-", "告警归并检测到缺失 DeviceIP 的记录，已归入 unknown: count=%d total=%d", missingIPCount, len(records))
 	}
 
 	var allPhenomena []models.MergedPhenomenon
@@ -75,6 +81,7 @@ func (m *AlarmMerger) Merge(records []models.AlarmRecord) []models.MergedPhenome
 		return allPhenomena[i].CreatedAt.After(allPhenomena[j].CreatedAt)
 	})
 
+	logger.Info("Alarm", "-", "告警归并完成: devices=%d records=%d phenomena=%d", len(groupedByDevice), len(records), len(allPhenomena))
 	return allPhenomena
 }
 
@@ -133,6 +140,9 @@ func (m *AlarmMerger) mergeDeviceRecords(deviceIP string, records []models.Alarm
 	}
 
 	// 3. 逐桶执行规则归并
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("Alarm", deviceIP, "告警时间窗口分桶完成: records=%d timed=%d untimed=%d buckets=%d window=%s", len(records), len(timedRecords), len(untimedRecords), len(buckets), window)
+	}
 	var allResults []models.MergedPhenomenon
 	for _, b := range buckets {
 		phenomena := m.mergeDeviceBucket(deviceIP, b)
@@ -192,6 +202,9 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 		}
 
 		if len(combinedIDs) > 0 {
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("Alarm", deviceIP, "触发关联抑制规则 A(光路/接口->路由): merged=%d optical=%d routing=%d", len(combinedIDs), len(opticalIdxs), len(routingIdxs))
+			}
 			result = append(result, models.MergedPhenomenon{
 				RunID:       runID,
 				DeviceIP:    deviceIP,
@@ -226,6 +239,9 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 		}
 
 		if len(fanTempIDs) > 0 {
+			if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+				logger.Debug("Alarm", deviceIP, "触发关联规则 B(风道散热+温度): merged=%d fan=%d temp=%d", len(fanTempIDs), len(fanIdxs), len(tempIdxs))
+			}
 			result = append(result, models.MergedPhenomenon{
 				RunID:       runID,
 				DeviceIP:    deviceIP,
@@ -255,6 +271,9 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 		for _, idx := range unmergedPowerIdxs {
 			pwrIDs = append(pwrIDs, records[idx].ID)
 			merged[idx] = true
+		}
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("Alarm", deviceIP, "触发关联规则 C(双路电源异常): merged=%d", len(pwrIDs))
 		}
 		result = append(result, models.MergedPhenomenon{
 			RunID:       runID,
@@ -302,6 +321,9 @@ func (m *AlarmMerger) mergeDeviceBucket(deviceIP string, records []models.AlarmR
 		for _, idx := range unmergedResIdxs {
 			resIDs = append(resIDs, records[idx].ID)
 			merged[idx] = true
+		}
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("Alarm", deviceIP, "触发关联规则 D(CPU+内存双过载): merged=%d", len(resIDs))
 		}
 		result = append(result, models.MergedPhenomenon{
 			RunID:       runID,

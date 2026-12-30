@@ -1,7 +1,10 @@
 // Package apperror defines transport-independent application errors.
 package apperror
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // AppError carries a stable code and optional context across application layers.
 type AppError struct {
@@ -14,6 +17,14 @@ type AppError struct {
 
 // Error returns the application-facing message.
 func (e *AppError) Error() string { return e.Message }
+
+// LogString formats structured diagnostic fields for logging without changing Error().
+func (e *AppError) LogString() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("code=%s traceId=%s message=%q cause=%v", e.Code, e.TraceID, e.Message, e.Cause)
+}
 
 // Unwrap exposes the underlying cause to errors.Is and errors.As.
 func (e *AppError) Unwrap() error { return e.Cause }

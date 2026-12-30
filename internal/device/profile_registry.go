@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 //go:embed profiles/product_items.json
@@ -60,6 +62,7 @@ func GetDefaultProfileRegistry() *ProfileRegistry {
 	defaultProfileRegistryOnce.Do(func() {
 		reg, err := NewProfileRegistry()
 		if err != nil {
+			logger.Error("Device", "-", "初始化默认设备画像注册表失败，回退为空注册表: %v", err)
 			defaultProfileRegistry = &ProfileRegistry{}
 			return
 		}
@@ -83,9 +86,11 @@ func NewProfileRegistry() (*ProfileRegistry, error) {
 				// 支持以管道分隔的型号前缀
 				pat := fmt.Sprintf("^(?:%s)", cats[i].TypeRegex)
 				re, err := regexp.Compile(pat)
-				if err == nil {
-					cats[i].compiled = re
+				if err != nil {
+					logger.Warn("Device", "-", "编译产品大类正则失败: category=%s pattern=%q err=%v", cats[i].Name, pat, err)
+					continue
 				}
+				cats[i].compiled = re
 			}
 		}
 		reg.categories = cats
@@ -99,9 +104,11 @@ func NewProfileRegistry() (*ProfileRegistry, error) {
 		}
 		for i := range dms {
 			re, err := regexp.Compile(dms[i].Pattern)
-			if err == nil {
-				dms[i].compiled = re
+			if err != nil {
+				logger.Warn("Device", "-", "编译产品域规则正则失败: domain=%s order=%d pattern=%q err=%v", dms[i].Domain, dms[i].Order, dms[i].Pattern, err)
+				continue
 			}
+			dms[i].compiled = re
 		}
 		reg.domains = dms
 	}
@@ -115,6 +122,8 @@ func NewProfileRegistry() (*ProfileRegistry, error) {
 		reg.matrix = matrix
 	}
 
+	logger.Info("Device", "-", "设备画像注册表初始化完成: categories=%d domains=%d deviceTypes=%d versionSpecs=%d",
+		len(reg.categories), len(reg.domains), len(reg.matrix.DeviceTypes), len(reg.matrix.DeviceVersions))
 	return reg, nil
 }
 
@@ -130,9 +139,13 @@ func (r *ProfileRegistry) MatchDomain(model string) (string, bool) {
 
 	for _, rule := range r.domains {
 		if rule.compiled != nil && rule.compiled.MatchString(m) {
+			if logger.IsVerboseEnabled() {
+				logger.Verbose("Device", "-", "产品域匹配命中: model=%s domain=%s order=%d", m, rule.Domain, rule.Order)
+			}
 			return rule.Domain, true
 		}
 	}
+	logger.Debug("Device", "-", "产品域匹配未命中: model=%s", m)
 	return "", false
 }
 
@@ -148,10 +161,14 @@ func (r *ProfileRegistry) MatchCategory(model string) (*ProductCategory, bool) {
 
 	for _, cat := range r.categories {
 		if cat.compiled != nil && cat.compiled.MatchString(m) {
+			if logger.IsVerboseEnabled() {
+				logger.Verbose("Device", "-", "产品大类匹配命中: model=%s category=%s", m, cat.Name)
+			}
 			catCopy := cat
 			return &catCopy, true
 		}
 	}
+	logger.Debug("Device", "-", "产品大类匹配未命中: model=%s", m)
 	return nil, false
 }
 
@@ -178,7 +195,9 @@ func (r *ProfileRegistry) IsDeviceSupported(model, version string) (bool, string
 	}
 
 	if matchedType == "" {
-		return false, fmt.Sprintf("款型 %s 未在支持设备清单中", model)
+		reason := fmt.Sprintf("款型 %s 未在支持设备清单中", model)
+		logger.Debug("Device", "-", "设备能力准入拒绝: model=%s version=%s reason=%s", model, version, reason)
+		return false, reason
 	}
 
 	// 若未指定版本，则款型命中即视为支持
@@ -197,12 +216,18 @@ func (r *ProfileRegistry) IsDeviceSupported(model, version string) (bool, string
 		// 转换 eDesk 通配符，如 V200RXXX -> ^V200R\d+
 		pat := strings.ReplaceAll(sv, "XXX", `\d+`)
 		re, err := regexp.Compile("(?i)" + pat)
-		if err == nil && re.MatchString(v) {
+		if err != nil {
+			logger.Warn("Device", "-", "编译支持版本正则失败: type=%s pattern=%q err=%v", matchedType, sv, err)
+			continue
+		}
+		if re.MatchString(v) {
 			return true, ""
 		}
 	}
 
-	return false, fmt.Sprintf("款型 %s 的版本 %s 未在支持版本列表中", model, version)
+	reason := fmt.Sprintf("款型 %s 的版本 %s 未在支持版本列表中", model, version)
+	logger.Debug("Device", "-", "设备能力准入拒绝: model=%s version=%s reason=%s", model, version, reason)
+	return false, reason
 }
 
 // GetDomains 返回全部域规则（测试与调试用）

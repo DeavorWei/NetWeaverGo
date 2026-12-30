@@ -110,7 +110,8 @@ func (q *Querier) Get(ctx context.Context, addr string, oids []string, cred *mod
 
 	res, err := client.Get(oids)
 	if err != nil {
-		logger.Warn("SNMP", client.Target, "GET 失败: 地址=%s, 错误=%v", addr, err)
+		logger.Warn("SNMP", client.Target, "GET 失败: version=%s oids=%d preview=%v user=%s elapsed=%v err=%v",
+			snmpVersionLabel(client.Version), len(oids), previewOIDs(oids), snmpV3User(cred), time.Since(startTime).Round(time.Millisecond), err)
 		return nil, fmt.Errorf("SNMP GET 失败: %w", err)
 	}
 
@@ -119,8 +120,8 @@ func (q *Querier) Get(ctx context.Context, addr string, oids []string, cred *mod
 		results = append(results, q.pduToResult(pdu, ""))
 	}
 
-	logger.Debug("SNMP", client.Target, "GET 成功: 地址=%s, PDU数=%d, 耗时=%v",
-		addr, len(results), time.Since(startTime))
+	logger.Debug("SNMP", client.Target, "GET 成功: PDU数=%d, 耗时=%v",
+		len(results), time.Since(startTime).Round(time.Millisecond))
 	return results, nil
 }
 
@@ -149,12 +150,13 @@ func (q *Querier) Walk(ctx context.Context, addr string, rootOID string, cred *m
 		return nil
 	})
 	if err != nil {
-		logger.Warn("SNMP", client.Target, "WALK 失败: 地址=%s, 根OID=%s, 错误=%v", addr, rootOID, err)
+		logger.Warn("SNMP", client.Target, "WALK 失败: version=%s rootOID=%s user=%s elapsed=%v err=%v",
+			snmpVersionLabel(client.Version), rootOID, snmpV3User(cred), time.Since(startTime).Round(time.Millisecond), err)
 		return nil, fmt.Errorf("SNMP WALK 失败: %w", err)
 	}
 
-	logger.Debug("SNMP", client.Target, "WALK 成功: 地址=%s, 根OID=%s, PDU数=%d, 耗时=%v",
-		addr, rootOID, len(results), time.Since(startTime))
+	logger.Debug("SNMP", client.Target, "WALK 成功: rootOID=%s, PDU数=%d, 耗时=%v",
+		rootOID, len(results), time.Since(startTime).Round(time.Millisecond))
 	return results, nil
 }
 
@@ -190,16 +192,22 @@ func (q *Querier) GetDeviceInfo(ctx context.Context, addr string, cred *models.S
 			failed++
 			continue
 		}
-		results = append(results, q.pduToResult(res.Variables[0], entry.Name))
+		pdu := res.Variables[0]
+		if pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance {
+			logger.Debug("SNMP", client.Target, "设备信息 OID 无对象/实例: %s(%s) type=%s",
+				entry.Name, entry.OID, getPDUTypeString(pdu))
+		}
+		results = append(results, q.pduToResult(pdu, entry.Name))
 	}
 
 	// 全部失败才判定为设备不可达
 	if failed == len(DeviceInfoOIDs) {
+		logger.Warn("SNMP", client.Target, "设备信息采集全部失败: failed=%d/%d", failed, len(DeviceInfoOIDs))
 		return results, fmt.Errorf("设备 %s 无响应，SNMP 查询全部失败", addr)
 	}
 
-	logger.Info("SNMP", client.Target, "设备信息采集完成: 地址=%s, 成功=%d/%d",
-		addr, len(DeviceInfoOIDs)-failed, len(DeviceInfoOIDs))
+	logger.Debug("SNMP", client.Target, "设备信息采集完成: 成功=%d/%d",
+		len(DeviceInfoOIDs)-failed, len(DeviceInfoOIDs))
 	return results, nil
 }
 
@@ -210,9 +218,12 @@ func (q *Querier) BatchGetDeviceInfo(ctx context.Context, addrs []string, cred *
 		return nil
 	}
 
+	startTime := time.Now()
 	results := make([]BatchQueryResult, len(addrs))
 	sem := make(chan struct{}, q.config.Concurrency)
 	var wg sync.WaitGroup
+	var cancelled bool
+	var mu sync.Mutex
 
 	for i, addr := range addrs {
 		wg.Add(1)
@@ -223,6 +234,9 @@ func (q *Querier) BatchGetDeviceInfo(ctx context.Context, addrs []string, cred *
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
+				mu.Lock()
+				cancelled = true
+				mu.Unlock()
 				results[idx] = BatchQueryResult{Address: address, Reachable: false, Error: "任务已取消"}
 				return
 			}
@@ -240,7 +254,19 @@ func (q *Querier) BatchGetDeviceInfo(ctx context.Context, addrs []string, cred *
 	}
 
 	wg.Wait()
-	logger.Info("SNMP", "-", "批量设备信息采集完成: 总数=%d", len(addrs))
+	reachable := 0
+	for _, r := range results {
+		if r.Reachable {
+			reachable++
+		}
+	}
+	failed := len(addrs) - reachable
+	if cancelled {
+		logger.Warn("SNMP", "-", "批量设备信息采集被取消: total=%d reachable=%d failed=%d elapsed=%v",
+			len(addrs), reachable, failed, time.Since(startTime).Round(time.Millisecond))
+	}
+	logger.Info("SNMP", "-", "批量设备信息采集完成: total=%d reachable=%d failed=%d elapsed=%v",
+		len(addrs), reachable, failed, time.Since(startTime).Round(time.Millisecond))
 	return results
 }
 
@@ -265,6 +291,7 @@ func (q *Querier) connect(ctx context.Context, addr string, cred *models.SNMPCre
 	// 仅在 v1/v2c 分支解密 Community，避免 v3 凭据被无关 Community 字段阻断
 	community, err := q.getCommunity(cred)
 	if err != nil {
+		logger.Error("SNMP", host, "解密 SNMP Community 失败: %v", err)
 		return nil, fmt.Errorf("获取凭据失败: %w", err)
 	}
 	return q.connectV1V2(ctx, host, port, community, cred)
@@ -316,10 +343,12 @@ func (q *Querier) connectV1V2(ctx context.Context, host string, port uint16, com
 func (q *Querier) connectV3(ctx context.Context, host string, port uint16, cred *models.SNMPCredential) (*gosnmp.GoSNMP, error) {
 	authPassword, err := q.decrypt(cred.AuthPassword)
 	if err != nil {
+		logger.Error("SNMP", host, "解密 SNMPv3 AuthPassword 失败: user=%s err=%v", cred.Username, err)
 		return nil, fmt.Errorf("解密认证密钥失败: %w", err)
 	}
 	privPassword, err := q.decrypt(cred.PrivPassword)
 	if err != nil {
+		logger.Error("SNMP", host, "解密 SNMPv3 PrivPassword 失败: user=%s err=%v", cred.Username, err)
 		return nil, fmt.Errorf("解密加密密钥失败: %w", err)
 	}
 
@@ -334,12 +363,12 @@ func (q *Querier) connectV3(ctx context.Context, host string, port uint16, cred 
 		MaxRepetitions: 50,
 		Context:        ctx,
 		SecurityModel:  gosnmp.UserSecurityModel,
-		MsgFlags:       mapSecurityLevel(cred.SecurityLevel),
+		MsgFlags:       mapSecurityLevelForHost(host, cred.SecurityLevel),
 		SecurityParameters: &gosnmp.UsmSecurityParameters{
 			UserName:                 cred.Username,
-			AuthenticationProtocol:   mapAuthProtocol(cred.AuthProtocol),
+			AuthenticationProtocol:   mapAuthProtocolForHost(host, cred.AuthProtocol),
 			AuthenticationPassphrase: authPassword,
-			PrivacyProtocol:          mapPrivProtocol(cred.PrivProtocol),
+			PrivacyProtocol:          mapPrivProtocolForHost(host, cred.PrivProtocol),
 			PrivacyPassphrase:        privPassword,
 		},
 		ContextName:     cred.ContextName,
@@ -474,18 +503,29 @@ func getPDUTypeString(pdu gosnmp.SnmpPDU) string {
 // ============================================================================
 
 func mapSecurityLevel(level string) gosnmp.SnmpV3MsgFlags {
-	switch strings.ToLower(level) {
+	return mapSecurityLevelForHost("-", level)
+}
+
+func mapSecurityLevelForHost(host, level string) gosnmp.SnmpV3MsgFlags {
+	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "authnopriv":
 		return gosnmp.AuthNoPriv
 	case "authpriv":
 		return gosnmp.AuthPriv
+	case "", "noauthnopriv":
+		return gosnmp.NoAuthNoPriv
 	default:
+		logger.Warn("SNMP", host, "未识别的 SecurityLevel=%q，回退为 NoAuthNoPriv", level)
 		return gosnmp.NoAuthNoPriv
 	}
 }
 
 func mapAuthProtocol(protocol string) gosnmp.SnmpV3AuthProtocol {
-	switch strings.ToLower(protocol) {
+	return mapAuthProtocolForHost("-", protocol)
+}
+
+func mapAuthProtocolForHost(host, protocol string) gosnmp.SnmpV3AuthProtocol {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "md5":
 		return gosnmp.MD5
 	case "sha":
@@ -498,13 +538,20 @@ func mapAuthProtocol(protocol string) gosnmp.SnmpV3AuthProtocol {
 		return gosnmp.SHA384
 	case "sha512":
 		return gosnmp.SHA512
+	case "":
+		return gosnmp.MD5
 	default:
+		logger.Warn("SNMP", host, "未识别的 AuthProtocol=%q，回退为 MD5", protocol)
 		return gosnmp.MD5
 	}
 }
 
 func mapPrivProtocol(protocol string) gosnmp.SnmpV3PrivProtocol {
-	switch strings.ToLower(protocol) {
+	return mapPrivProtocolForHost("-", protocol)
+}
+
+func mapPrivProtocolForHost(host, protocol string) gosnmp.SnmpV3PrivProtocol {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "des":
 		return gosnmp.DES
 	case "aes":
@@ -517,9 +564,39 @@ func mapPrivProtocol(protocol string) gosnmp.SnmpV3PrivProtocol {
 		return gosnmp.AES192C
 	case "aes256c":
 		return gosnmp.AES256C
+	case "":
+		return gosnmp.AES
 	default:
+		logger.Warn("SNMP", host, "未识别的 PrivProtocol=%q，回退为 AES", protocol)
 		return gosnmp.AES
 	}
+}
+
+func snmpVersionLabel(v gosnmp.SnmpVersion) string {
+	switch v {
+	case gosnmp.Version1:
+		return "v1"
+	case gosnmp.Version2c:
+		return "v2c"
+	case gosnmp.Version3:
+		return "v3"
+	default:
+		return fmt.Sprintf("v%d", v)
+	}
+}
+
+func snmpV3User(cred *models.SNMPCredential) string {
+	if cred == nil {
+		return ""
+	}
+	return cred.Username
+}
+
+func previewOIDs(oids []string) []string {
+	if len(oids) <= 3 {
+		return oids
+	}
+	return oids[:3]
 }
 
 // ============================================================================

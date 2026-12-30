@@ -85,12 +85,14 @@ func (b *rawSocketBackend) pingOneRaw(ip net.IP, timeout uint32, dataSize uint16
 
 	conn, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 	if err != nil {
+		logger.Error("ICMP", ipStr, "ListenPacket 失败: %v", err)
 		return nil, fmt.Errorf("failed to listen on ip4:icmp: %w", err)
 	}
 	defer conn.Close()
 
 	pconn := conn.IPv4PacketConn()
 	if err := pconn.SetTTL(int(ttl)); err != nil {
+		logger.Error("ICMP", ipStr, "SetTTL(%d) 失败: %v", ttl, err)
 		return nil, fmt.Errorf("failed to set TTL: %w", err)
 	}
 
@@ -106,12 +108,14 @@ func (b *rawSocketBackend) pingOneRaw(ip net.IP, timeout uint32, dataSize uint16
 	}
 	wb, err := msg.Marshal(nil)
 	if err != nil {
+		logger.Error("ICMP", ipStr, "Marshal ICMP 消息失败: %v", err)
 		return nil, fmt.Errorf("failed to marshal ICMP message: %w", err)
 	}
 
 	dst := &net.IPAddr{IP: ip}
 	sendTime := time.Now()
 	if _, err := conn.WriteTo(wb, dst); err != nil {
+		logger.Error("ICMP", ipStr, "WriteTo 发送 ICMP 失败: %v", err)
 		return nil, fmt.Errorf("failed to send ICMP: %w", err)
 	}
 
@@ -127,12 +131,14 @@ func (b *rawSocketBackend) pingOneRaw(ip net.IP, timeout uint32, dataSize uint16
 		n, peer, err := conn.ReadFrom(rb)
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				logger.Debug("ICMP", ipStr, "Ping 超时 (raw): timeout=%dms ttl=%d", timeout, ttl)
 				return &PingResult{
 					IP:     "*",
 					Status: "Request Timed Out",
 					Error:  "Request Timed Out",
 				}, nil
 			}
+			logger.Debug("ICMP", ipStr, "Ping 读取错误 (raw): %v", err)
 			return &PingResult{
 				IP:     "*",
 				Status: "Error",
@@ -154,7 +160,7 @@ func (b *rawSocketBackend) pingOneRaw(ip net.IP, timeout uint32, dataSize uint16
 			rtt := time.Since(sendTime).Milliseconds()
 			replyIP := extractIP(peer)
 
-			logger.Info("ICMP", ipStr, "Ping 成功 (raw): rtt=%dms, ttl=%d, replyIP=%s", rtt, ttl, replyIP)
+			logger.Debug("ICMP", ipStr, "Ping 成功 (raw): rtt=%dms, ttl=%d, replyIP=%s", rtt, ttl, replyIP)
 
 			return &PingResult{
 				IP:            replyIP,
@@ -171,7 +177,7 @@ func (b *rawSocketBackend) pingOneRaw(ip net.IP, timeout uint32, dataSize uint16
 			rtt := time.Since(sendTime).Milliseconds()
 			replyIP := extractIP(peer)
 
-			logger.Info("ICMP", ipStr, "TTL 过期 (raw): 中间路由器=%s, rtt=%dms", replyIP, rtt)
+			logger.Debug("ICMP", ipStr, "TTL 过期 (raw): 中间路由器=%s, rtt=%dms", replyIP, rtt)
 
 			return &PingResult{
 				IP:            replyIP,
@@ -185,6 +191,7 @@ func (b *rawSocketBackend) pingOneRaw(ip net.IP, timeout uint32, dataSize uint16
 			if !matchDestUnreachable(rm, icmpID(), seq) {
 				continue
 			}
+			logger.Debug("ICMP", ipStr, "目标不可达 (raw): ttl=%d", ttl)
 			return &PingResult{
 				IP:     "*",
 				Status: "Destination Host Unreachable",

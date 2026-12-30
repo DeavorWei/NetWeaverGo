@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/parser/xmlcfg"
@@ -36,7 +37,9 @@ var (
 func GetDefaultXmlConfigEngine() *XmlConfigEngine {
 	defaultXmlConfigEngineOnce.Do(func() {
 		engine := NewXmlConfigEngine()
-		_ = engine.LoadEmbedded()
+		if err := engine.LoadEmbedded(); err != nil {
+			logger.Error("XmlConfigEngine", "-", "加载内置 XML 解析规则失败: %v", err)
+		}
 		defaultXmlConfigEngine = engine
 	})
 	return defaultXmlConfigEngine
@@ -55,31 +58,49 @@ func NewXmlConfigEngine() *XmlConfigEngine {
 
 // LoadEmbedded 从嵌入的 parsecfgFS 加载所有 XML 规则与 parseitem 映射
 func (e *XmlConfigEngine) LoadEmbedded() error {
+	start := time.Now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	parseItemLoaded := 0
+	parseItemSkipped := 0
 	// 1. 加载 parseitem
 	parseItemEntries, err := fs.ReadDir(parsecfgFS, "templates/parsecfg/parseitem")
-	if err == nil {
+	if err != nil {
+		logger.Warn("XmlConfigEngine", "-", "读取 parseitem 目录失败: %v", err)
+	} else {
 		for _, entry := range parseItemEntries {
 			if strings.HasSuffix(entry.Name(), ".xml") {
 				data, readErr := parsecfgFS.ReadFile("templates/parsecfg/parseitem/" + entry.Name())
-				if readErr == nil {
-					var item xmlcfg.CommonParseItem
-					if xml.Unmarshal(data, &item) == nil {
-						for _, vc := range item.VendorCommons {
-							vKey := strings.ToLower(strings.TrimSpace(vc.Vendor))
-							e.parseItems[vKey] = append(e.parseItems[vKey], vc.CommandParses...)
-						}
-					}
+				if readErr != nil {
+					logger.Warn("XmlConfigEngine", "-", "读取 parseitem 文件失败(已跳过): file=%s err=%v", entry.Name(), readErr)
+					parseItemSkipped++
+					continue
+				}
+				var item xmlcfg.CommonParseItem
+				if xmlErr := xml.Unmarshal(data, &item); xmlErr != nil {
+					logger.Warn("XmlConfigEngine", "-", "解析 parseitem XML 失败(已跳过): file=%s err=%v", entry.Name(), xmlErr)
+					parseItemSkipped++
+					continue
+				}
+				for _, vc := range item.VendorCommons {
+					vKey := strings.ToLower(strings.TrimSpace(vc.Vendor))
+					e.parseItems[vKey] = append(e.parseItems[vKey], vc.CommandParses...)
+					parseItemLoaded += len(vc.CommandParses)
 				}
 			}
 		}
 	}
 
+	configSkipped := 0
 	// 2. 遍历 xmlconfig 目录加载具体命令解析规则
 	walkErr := fs.WalkDir(parsecfgFS, "templates/parsecfg/xmlconfig", func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+		if walkErr != nil {
+			logger.Warn("XmlConfigEngine", "-", "遍历 xmlconfig 目录项失败(已跳过): path=%s err=%v", path, walkErr)
+			configSkipped++
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		if !strings.HasSuffix(strings.ToLower(path), ".xml") {
@@ -89,27 +110,35 @@ func (e *XmlConfigEngine) LoadEmbedded() error {
 		data, readErr := parsecfgFS.ReadFile(path)
 		if readErr != nil {
 			logger.Warn("XmlConfigEngine", "-", "读取 XML 解析规则失败(已跳过): path=%s err=%v", path, readErr)
+			configSkipped++
 			return nil
 		}
 
 		cfg, parseErr := xmlcfg.LoadConfigFromBytes(data)
 		if parseErr != nil {
 			logger.Warn("XmlConfigEngine", "-", "加载 XML 解析规则失败(已跳过): path=%s err=%v", path, parseErr)
+			configSkipped++
 			return nil
 		}
 
 		// path 形如 templates/parsecfg/xmlconfig/huawei/display interface.xml
 		relPath := strings.TrimPrefix(path, "templates/parsecfg/xmlconfig/")
 		parts := strings.Split(relPath, "/")
-		if len(parts) >= 2 {
-			vendor := strings.ToLower(parts[0])
-			cmd := strings.TrimSuffix(parts[1], ".xml")
-			key := vendor + "/" + strings.ToLower(cmd)
-			e.configs[key] = cfg
+		if len(parts) < 2 {
+			logger.Warn("XmlConfigEngine", "-", "XML 解析规则路径层级不足(已跳过): path=%s", path)
+			configSkipped++
+			return nil
 		}
+		vendor := strings.ToLower(parts[0])
+		cmd := strings.TrimSuffix(parts[1], ".xml")
+		key := vendor + "/" + strings.ToLower(cmd)
+		e.configs[key] = cfg
 
 		return nil
 	})
+	if walkErr != nil {
+		logger.Warn("XmlConfigEngine", "-", "遍历 xmlconfig 目录返回错误: %v", walkErr)
+	}
 
 	// 3. 重建同厂商"最长优先"有序命令键索引（P0-7：确定性匹配，消除 map 随机性）
 	e.rebuildOrderedKeys()
@@ -117,6 +146,9 @@ func (e *XmlConfigEngine) LoadEmbedded() error {
 	e.logBrokenParseConfigs()
 	// 5. 输出正则语法改写留痕启动告警（P2-1：改写可追溯，便于人工复核）
 	e.logRegexRewriteRecords()
+
+	logger.Info("XmlConfigEngine", "-", "内置 XML 解析规则加载完成: configs=%d vendors=%d parseItems=%d parseItemSkipped=%d configSkipped=%d elapsedMs=%d",
+		len(e.configs), len(e.orderedKeys), parseItemLoaded, parseItemSkipped, configSkipped, time.Since(start).Milliseconds())
 	return walkErr
 }
 
@@ -247,7 +279,9 @@ func (e *XmlConfigEngine) parseSegment(seg *xmlcfg.SegmentParse, text string) []
 
 	if strings.TrimSpace(seg.Regex) != "" {
 		_, re, _, err := xmlcfg.CleanAndCompileRegex(seg.Regex)
-		if err == nil && re != nil {
+		if err != nil {
+			logger.Warn("XmlConfigEngine", "-", "SegmentParse 正则编译失败(回退整段解析): err=%v", err)
+		} else if re != nil {
 			// 如果配置了正则分片
 			indices := re.FindAllStringIndex(text, -1)
 			if len(indices) > 0 {
@@ -281,18 +315,31 @@ func (e *XmlConfigEngine) parseSegment(seg *xmlcfg.SegmentParse, text string) []
 			// 若 ParseNode 指定了 Regex，需先匹配
 			if strings.TrimSpace(node.Regex) != "" {
 				_, nodeRe, _, err := xmlcfg.CleanAndCompileRegex(node.Regex)
-				if err == nil && nodeRe != nil && !nodeRe.MatchString(chunk) {
+				if err != nil {
+					logger.Warn("XmlConfigEngine", "-", "ParseNode 正则编译失败(已跳过节点): node=%s err=%v", node.Name, err)
+					continue
+				}
+				if nodeRe != nil && !nodeRe.MatchString(chunk) {
 					continue
 				}
 			}
 
 			var nodeRows []map[string]string
 			if node.TableLinePolicy != nil {
-				rows, _ := e.tablePolicy.Execute(chunk, &node)
+				rows, execErr := e.tablePolicy.Execute(chunk, &node)
+				if execErr != nil {
+					logger.Warn("XmlConfigEngine", "-", "TableLinePolicy 执行失败: node=%s err=%v", node.Name, execErr)
+				}
 				nodeRows = append(nodeRows, rows...)
 			} else if node.ConfigPolicy != nil {
-				rows, _ := e.configPolicy.Execute(chunk, &node)
+				rows, execErr := e.configPolicy.Execute(chunk, &node)
+				if execErr != nil {
+					logger.Warn("XmlConfigEngine", "-", "ConfigPolicy 执行失败: node=%s err=%v", node.Name, execErr)
+				}
 				nodeRows = append(nodeRows, rows...)
+			} else if node.TableColPolicy != nil || node.DynamicColPolicy != nil {
+				logger.Warn("XmlConfigEngine", "-", "ParseNode 使用了暂不支持的解析策略(已跳过): node=%s tableCol=%v dynamicCol=%v",
+					node.Name, node.TableColPolicy != nil, node.DynamicColPolicy != nil)
 			}
 
 			if len(nodeRows) > 0 {

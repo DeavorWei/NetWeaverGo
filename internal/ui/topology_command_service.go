@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/NetWeaverGo/core/internal/config"
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 	"github.com/NetWeaverGo/core/internal/repository"
 	"github.com/NetWeaverGo/core/internal/taskexec"
@@ -52,17 +53,20 @@ func (s *TopologyCommandService) GetTopologyFieldCatalog() []models.TopologyFiel
 // GetVendorCommandConfig 查询厂商默认命令配置。
 func (s *TopologyCommandService) GetVendorCommandConfig(vendor string) (*TopologyVendorCommandSetView, error) {
 	if err := taskexec.EnsureTopologyCommandSeeds(); err != nil {
+		logger.Error("TopologyCommandService", "-", "初始化拓扑命令种子失败: vendor=%s, err=%v", vendor, err)
 		return nil, err
 	}
 
 	normalizedVendor, profile, err := s.resolveVendorProfile(vendor)
 	if err != nil {
+		logger.Warn("TopologyCommandService", "-", "查询拓扑命令配置厂商校验失败: vendor=%s, err=%v", vendor, err)
 		return nil, err
 	}
 
 	catalog := taskexec.GetTopologyFieldCatalog()
 	records, err := config.GetTopologyVendorFieldCommands(normalizedVendor)
 	if err != nil {
+		logger.Error("TopologyCommandService", "-", "读取厂商拓扑命令配置失败: vendor=%s, err=%v", normalizedVendor, err)
 		return nil, err
 	}
 	recordMap := make(map[string]models.TopologyVendorFieldCommand, len(records))
@@ -109,15 +113,18 @@ func (s *TopologyCommandService) GetVendorCommandConfig(vendor string) (*Topolog
 // SaveVendorCommandConfig 保存厂商默认命令配置。
 func (s *TopologyCommandService) SaveVendorCommandConfig(request TopologyVendorCommandSaveRequest) (*TopologyVendorCommandSetView, error) {
 	if err := taskexec.EnsureTopologyCommandSeeds(); err != nil {
+		logger.Error("TopologyCommandService", "-", "保存前初始化拓扑命令种子失败: vendor=%s, err=%v", request.Vendor, err)
 		return nil, err
 	}
 
 	normalizedVendor, profile, err := s.resolveVendorProfile(request.Vendor)
 	if err != nil {
+		logger.Warn("TopologyCommandService", "-", "保存拓扑命令配置厂商校验失败: vendor=%s, err=%v", request.Vendor, err)
 		return nil, err
 	}
 	catalog := taskexec.GetTopologyFieldCatalog()
 	if len(catalog) == 0 {
+		logger.Error("TopologyCommandService", "-", "保存拓扑命令配置失败：字段目录为空 (vendor=%s)", normalizedVendor)
 		return nil, fmt.Errorf("拓扑字段目录为空")
 	}
 
@@ -141,6 +148,7 @@ func (s *TopologyCommandService) SaveVendorCommandConfig(request TopologyVendorC
 			continue
 		}
 		if _, ok := catalogMap[fieldKey]; !ok {
+			logger.Warn("TopologyCommandService", "-", "保存拓扑命令配置校验失败：无效字段键 %s (vendor=%s)", fieldKey, normalizedVendor)
 			return nil, fmt.Errorf("无效字段键: %s", fieldKey)
 		}
 		current := merged[fieldKey]
@@ -170,9 +178,11 @@ func (s *TopologyCommandService) SaveVendorCommandConfig(request TopologyVendorC
 		}
 		enabled := item.Enabled
 		if enabled && command == "" {
+			logger.Warn("TopologyCommandService", "-", "保存拓扑命令配置校验失败：字段 %s 已启用但命令为空 (vendor=%s)", spec.FieldKey, normalizedVendor)
 			return nil, fmt.Errorf("字段 %s 已启用但命令为空", spec.FieldKey)
 		}
 		if timeoutSec <= 0 {
+			logger.Warn("TopologyCommandService", "-", "保存拓扑命令配置校验失败：字段 %s 超时时间非法 (vendor=%s)", spec.FieldKey, normalizedVendor)
 			return nil, fmt.Errorf("字段 %s 超时时间必须大于 0", spec.FieldKey)
 		}
 
@@ -187,8 +197,10 @@ func (s *TopologyCommandService) SaveVendorCommandConfig(request TopologyVendorC
 	}
 
 	if err := config.SaveTopologyVendorFieldCommands(normalizedVendor, persist); err != nil {
+		logger.Error("TopologyCommandService", "-", "保存厂商拓扑命令配置写库失败: vendor=%s, count=%d, err=%v", normalizedVendor, len(persist), err)
 		return nil, err
 	}
+	logger.Info("TopologyCommandService", "-", "保存厂商拓扑命令配置成功: vendor=%s, count=%d", normalizedVendor, len(persist))
 	return s.GetVendorCommandConfig(normalizedVendor)
 }
 
@@ -196,6 +208,7 @@ func (s *TopologyCommandService) SaveVendorCommandConfig(request TopologyVendorC
 func (s *TopologyCommandService) ResetVendorCommandConfig(vendor string) (*TopologyVendorCommandSetView, error) {
 	normalizedVendor, profile, err := s.resolveVendorProfile(vendor)
 	if err != nil {
+		logger.Warn("TopologyCommandService", "-", "重置拓扑命令配置厂商校验失败: vendor=%s, err=%v", vendor, err)
 		return nil, err
 	}
 
@@ -218,8 +231,10 @@ func (s *TopologyCommandService) ResetVendorCommandConfig(vendor string) (*Topol
 		seed = append(seed, item)
 	}
 	if err := config.SaveTopologyVendorFieldCommands(normalizedVendor, seed); err != nil {
+		logger.Error("TopologyCommandService", "-", "重置厂商拓扑命令配置写库失败: vendor=%s, err=%v", normalizedVendor, err)
 		return nil, err
 	}
+	logger.Info("TopologyCommandService", "-", "重置厂商拓扑命令配置成功: vendor=%s, count=%d", normalizedVendor, len(seed))
 	return s.GetVendorCommandConfig(normalizedVendor)
 }
 
@@ -235,17 +250,20 @@ func (s *TopologyCommandService) PreviewTopologyCommands(taskVendor string, devi
 
 	defaultResolution, err := resolver.Resolve(taskVendor, nil, overrides)
 	if err != nil {
+		logger.Error("TopologyCommandService", "-", "预览默认拓扑命令解析失败: vendor=%s, err=%v", taskVendor, err)
 		return nil, err
 	}
 	preview.DefaultResolution = convertTopologyResolution(defaultResolution)
 
 	devices, err := s.findDevicesByIDs(deviceIDs)
 	if err != nil {
+		logger.Error("TopologyCommandService", "-", "预览拓扑命令查询设备失败: count=%d, err=%v", len(deviceIDs), err)
 		return nil, err
 	}
 	for _, device := range devices {
 		resolution, err := resolver.Resolve(taskVendor, &device, overrides)
 		if err != nil {
+			logger.Error("TopologyCommandService", device.IP, "预览设备拓扑命令解析失败: vendor=%s, err=%v", taskVendor, err)
 			return nil, err
 		}
 		preview.Devices = append(preview.Devices, TopologyPreviewDeviceView{
@@ -279,7 +297,9 @@ func (s *TopologyCommandService) GetTaskTopologyVendors() []string {
 	}
 	if s.repo != nil {
 		devices, err := s.repo.FindAll()
-		if err == nil {
+		if err != nil {
+			logger.Warn("TopologyCommandService", "-", "查询设备资产厂商列表失败，仅返回系统内置厂商: %v", err)
+		} else {
 			for _, device := range devices {
 				vendor := strings.ToLower(strings.TrimSpace(device.Vendor))
 				if vendor == "" {

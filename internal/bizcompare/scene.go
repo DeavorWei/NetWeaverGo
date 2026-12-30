@@ -3,6 +3,8 @@ package bizcompare
 import (
 	"strings"
 	"sync"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // SceneCommand 场景中的采集命令定义
@@ -52,6 +54,7 @@ func NewSceneManager() *SceneManager {
 // Register 注册场景
 func (m *SceneManager) Register(scene *SceneDefinition) {
 	if scene == nil || scene.ID == "" {
+		logger.Warn("BizCompare", "-", "忽略无效的业务比对场景注册: sceneNil=%t", scene == nil)
 		return
 	}
 	m.mu.Lock()

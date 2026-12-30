@@ -86,7 +86,10 @@ func loadSettingsFromDB() (*models.GlobalSettings, bool, error) {
 			logger.Debug("Config", "-", "数据库内未发现预存全局配置，正自动初始分配默认模板设置")
 			st = DefaultSettings()
 			st.ID = 1
-			DB.Create(&st)
+			if createErr := DB.Create(&st).Error; createErr != nil {
+				logger.Error("Config", "-", "写入默认全局设置失败: %v", createErr)
+				return nil, false, createErr
+			}
 			// 应用默认调试设置
 			ApplyDebugSettings(st.Debug, st.Verbose)
 			return &st, true, nil
@@ -139,14 +142,16 @@ func LoadSettings() (*models.GlobalSettings, bool, error) {
 
 // ApplyDebugSettings 应用调试日志设置到 logger 包
 func ApplyDebugSettings(debug, verbose bool) {
-	logger.EnableDebug = debug || verbose
-	logger.EnableVerbose = verbose
-	if verbose {
-		logger.Verbose("Config", "-", "Verbose 模式已启用，将输出详细调试日志")
-	} else if debug {
-		logger.Debug("Config", "-", "Debug 模式已启用，将输出调试日志")
-	} else {
-		logger.Verbose("Config", "-", "调试日志已禁用")
+	newDebug := debug || verbose
+	newVerbose := verbose
+	prevDebug := logger.IsDebugEnabled()
+	prevVerbose := logger.IsVerboseEnabled()
+
+	logger.SetDebugEnabled(newDebug)
+	logger.SetVerboseEnabled(newVerbose)
+
+	if prevDebug != newDebug || prevVerbose != newVerbose {
+		logger.Info("Config", "-", "日志级别已更新: debug=%v, verbose=%v", newDebug, newVerbose)
 	}
 }
 
@@ -169,8 +174,13 @@ func SaveSettings(settings models.GlobalSettings) error {
 		return fmt.Errorf("数据库未初始化")
 	}
 
+	pm := GetPathManager()
+	currentStorageRoot := pm.GetStorageRoot()
+	currentDBPath := pm.GetDBPath()
+
 	normalizedStorageRoot := NormalizeStorageRoot(settings.StorageRoot)
 	if err := ValidateStorageRootWritable(normalizedStorageRoot); err != nil {
+		logger.Error("Config", "-", "校验存储根目录可写性失败: oldRoot=%s, newRoot=%s, err=%v", currentStorageRoot, normalizedStorageRoot, err)
 		return err
 	}
 	settings.StorageRoot = normalizedStorageRoot
@@ -181,10 +191,6 @@ func SaveSettings(settings models.GlobalSettings) error {
 		settings.SSHKnownHostsPath = GetPathManager().GetSSHKnownHostsPath()
 	}
 
-	pm := GetPathManager()
-	currentStorageRoot := pm.GetStorageRoot()
-	currentDBPath := pm.GetDBPath()
-
 	settings.ID = 1
 	err := DB.Save(&settings).Error
 	if err != nil {
@@ -194,22 +200,26 @@ func SaveSettings(settings models.GlobalSettings) error {
 
 	if settings.StorageRoot != currentStorageRoot {
 		if err := pm.UpdateStorageRoot(settings.StorageRoot); err != nil {
+			logger.Error("Config", "-", "更新存储根目录失败: oldRoot=%s, newRoot=%s, err=%v", currentStorageRoot, settings.StorageRoot, err)
 			return fmt.Errorf("更新存储根目录失败: %w", err)
 		}
 
 		if err := logger.ReconfigureGlobalLogger(pm.GetAppLogPath()); err != nil {
+			logger.Error("Config", "-", "切换全局日志目录失败: oldRoot=%s, newRoot=%s, err=%v", currentStorageRoot, settings.StorageRoot, err)
 			return fmt.Errorf("切换日志目录失败: %w", err)
 		}
 
 		if err := logger.InitFrontendLogWriter(pm.GetFrontendLogPath(), logger.DefaultFrontendLogWriterConfig, false); err != nil {
+			logger.Error("Config", "-", "切换前端日志目录失败: oldRoot=%s, newRoot=%s, err=%v", currentStorageRoot, settings.StorageRoot, err)
 			return fmt.Errorf("切换前端日志目录失败: %w", err)
 		}
 
 		newDBPath := pm.GetDBPath()
 		if err := MirrorDatabaseToPath(DB, currentDBPath, newDBPath); err != nil {
+			logger.Error("Config", "-", "迁移数据库到新存储目录失败: oldRoot=%s, newRoot=%s, err=%v", currentStorageRoot, settings.StorageRoot, err)
 			return fmt.Errorf("迁移数据库到新存储目录失败: %w", err)
 		}
-		logger.Info("Config", "-", "存储根目录已更新: %s", settings.StorageRoot)
+		logger.Info("Config", "-", "存储根目录已更新: oldRoot=%s, newRoot=%s", currentStorageRoot, settings.StorageRoot)
 	}
 
 	// 保存后立即应用调试设置
@@ -245,6 +255,9 @@ func GetGlobalSettings() *models.GlobalSettings {
 		cachedSettings = st
 		s := *st
 		return &s
+	}
+	if err != nil {
+		logger.Warn("Config", "-", "加载全局设置失败，回退默认配置: %v", err)
 	}
 
 	def := DefaultSettings()
@@ -289,6 +302,9 @@ func ResolveWindowBackgroundColour() (uint8, uint8, uint8) {
 
 	st, _, err := LoadSettings()
 	if err != nil || st == nil {
+		if err != nil {
+			logger.Warn("Config", "-", "加载全局设置失败，回退默认配置: %v", err)
+		}
 		return defaultR, defaultG, defaultB
 	}
 

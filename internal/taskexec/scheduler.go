@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,10 +72,23 @@ type TaskScheduler struct {
 	bgWg        sync.WaitGroup
 }
 
+type cronLoggerAdapter struct{}
+
+func (cronLoggerAdapter) Info(msg string, keysAndValues ...interface{}) {
+	logger.Info("TaskScheduler", "-", "cron: %s %v", msg, keysAndValues)
+}
+
+func (cronLoggerAdapter) Error(err error, msg string, keysAndValues ...interface{}) {
+	logger.Error("TaskScheduler", "-", "cron: %s, err=%v %v", msg, err, keysAndValues)
+}
+
 // NewTaskScheduler 创建任务调度器实例
 func NewTaskScheduler(launchService *TaskLaunchService, eventBus *EventBus, db *gorm.DB) *TaskScheduler {
-	// 使用标准5字段Cron格式（分 时 日 月 周），使用本地时区
-	scheduler := cron.New(cron.WithLocation(time.Local))
+	// 使用标准5字段Cron格式（分 时 日 月 周），使用本地时区，并挂载 panic 恢复链
+	scheduler := cron.New(
+		cron.WithLocation(time.Local),
+		cron.WithChain(cron.Recover(cronLoggerAdapter{})),
+	)
 
 	s := &TaskScheduler{
 		launchService: launchService,
@@ -177,6 +191,11 @@ func (s *TaskScheduler) Start() error {
 	// L-22: 挂载内置每日日志清理维护任务（不计入 s.jobs 任务组数量）
 	if s.db != nil {
 		if _, err := s.scheduler.AddFunc("0 3 * * *", func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Error("TaskScheduler", "-", "每日调度日志清理任务发生 panic: %v\n%s", r, debug.Stack())
+				}
+			}()
 			if s.stopping.Load() {
 				return
 			}
@@ -232,6 +251,11 @@ func (s *TaskScheduler) Start() error {
 		s.bgWg.Add(1)
 		go func() {
 			defer s.bgWg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Error("TaskScheduler", "-", "启动清理调度日志协程发生 panic: %v\n%s", r, debug.Stack())
+				}
+			}()
 			if deleted, cErr := s.CleanupScheduleLogs(defaultScheduleLogRetentionDays, defaultScheduleLogMaxRows); cErr != nil {
 				logger.Warn("TaskScheduler", "-", "启动清理调度日志失败: %v", cErr)
 			} else if deleted > 0 {
@@ -305,6 +329,7 @@ func (s *TaskScheduler) AddSchedule(taskGroupID uint) error {
 
 	group, err := config.GetTaskGroup(taskGroupID)
 	if err != nil {
+		logger.Warn("TaskScheduler", "-", "AddSchedule 获取任务组失败: ID=%d, err=%v", taskGroupID, err)
 		return fmt.Errorf("获取任务组失败: %w", err)
 	}
 
@@ -317,9 +342,11 @@ func (s *TaskScheduler) AddSchedule(taskGroupID uint) error {
 	s.mu.Unlock()
 
 	if errors.Is(addErr, errExpiredOnceSchedule) {
+		logger.Warn("TaskScheduler", "-", "AddSchedule 一次性调度时间已过: ID=%d", taskGroupID)
 		return fmt.Errorf("一次性调度时间已过，无法注册调度: %w", addErr)
 	}
 	if addErr != nil {
+		logger.Warn("TaskScheduler", "-", "AddSchedule 注册调度失败: ID=%d, err=%v", taskGroupID, addErr)
 		return addErr
 	}
 	if !s.stopping.Load() {
@@ -370,17 +397,20 @@ func (s *TaskScheduler) UpdateSchedule(taskGroupID uint) error {
 
 	group, err := config.GetTaskGroup(taskGroupID)
 	if err != nil {
+		logger.Warn("TaskScheduler", "-", "UpdateSchedule 获取任务组失败: ID=%d, err=%v", taskGroupID, err)
 		return fmt.Errorf("获取任务组失败: %w", err)
 	}
 
 	// 预先拦截过期一次性调度，避免先摘除旧任务再报错留下空窗（H-2）
 	if group.ScheduleEnabled && group.ScheduleType == "once" && group.OnceScheduledAt != nil && !group.OnceScheduledAt.After(time.Now()) {
+		logger.Warn("TaskScheduler", "-", "UpdateSchedule 一次性调度时间已过: ID=%d", taskGroupID)
 		return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", errExpiredOnceSchedule)
 	}
 
 	// 若启用调度，预先解析校验 cronSpec，避免无效配置先删掉旧任务
 	if group.ScheduleEnabled {
 		if _, _, specErr := resolveScheduleCronSpec(group); specErr != nil {
+			logger.Warn("TaskScheduler", "-", "UpdateSchedule 校验 cron 表达式失败: ID=%d, err=%v", taskGroupID, specErr)
 			if errors.Is(specErr, errExpiredOnceSchedule) {
 				return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", specErr)
 			}
@@ -408,9 +438,11 @@ func (s *TaskScheduler) UpdateSchedule(taskGroupID uint) error {
 	s.mu.Unlock()
 
 	if errors.Is(addErr, errExpiredOnceSchedule) {
+		logger.Warn("TaskScheduler", "-", "UpdateSchedule 一次性调度时间已过: ID=%d", taskGroupID)
 		return fmt.Errorf("一次性调度时间已过，无法更新调度: %w", addErr)
 	}
 	if addErr != nil {
+		logger.Warn("TaskScheduler", "-", "UpdateSchedule 注册调度失败: ID=%d, err=%v", taskGroupID, addErr)
 		return addErr
 	}
 	if !s.stopping.Load() {
@@ -508,6 +540,12 @@ func (s *TaskScheduler) removeJobMemoryLocked(taskGroupID uint) bool {
 func (s *TaskScheduler) createExecuteFunc(job *scheduledTaskGroup) func() {
 	return func() {
 		triggerTime := time.Now()
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("TaskScheduler", "-", "调度执行回调发生 panic: TaskGroupID=%d, Name=%s, panic=%v\n%s",
+					job.TaskGroupID, job.TaskGroupName, r, debug.Stack())
+			}
+		}()
 		logger.Info("TaskScheduler", "-", "调度触发: TaskGroupID=%d, Name=%s, TriggerTime=%v",
 			job.TaskGroupID, job.TaskGroupName, triggerTime)
 
@@ -542,7 +580,9 @@ func (s *TaskScheduler) createExecuteFunc(job *scheduledTaskGroup) func() {
 			// L-10 兜底防线：若目标任务组已被删除，自动摘除内存中的幽灵调度任务，停止周期性刷错
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				logger.Warn("TaskScheduler", "-", "检测到任务组已不存在，自动注销幽灵调度任务: ID=%d", job.TaskGroupID)
-				_ = s.RemoveSchedule(job.TaskGroupID)
+				if rmErr := s.RemoveSchedule(job.TaskGroupID); rmErr != nil {
+					logger.Warn("TaskScheduler", "-", "自动注销幽灵调度任务失败: ID=%d, err=%v", job.TaskGroupID, rmErr)
+				}
 				s.recordScheduleLog(job, triggerTime, "skipped", "", "任务组已删除，自动注销调度")
 				s.emitScheduleEvent(job, EventTypeScheduleSkipped, "任务组已删除，自动注销调度")
 				return

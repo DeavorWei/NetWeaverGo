@@ -79,6 +79,7 @@ func LoadDefaultCommands() ([]string, error) {
 		if err == gorm.ErrRecordNotFound {
 			return []string{}, nil
 		}
+		logger.Error("Config", "-", "加载默认命令组失败: %v", err)
 		return nil, err
 	}
 
@@ -201,6 +202,7 @@ func SaveCommands(commands []string) error {
 
 	for _, cmd := range commands {
 		if err := security.ValidateSafeCommand(cmd); err != nil {
+			logger.Warn("Config", "-", "保存默认命令组时拒绝危险命令: cmdLen=%d, err=%v", len(cmd), err)
 			return fmt.Errorf("命令 %q 校验未通过: %w", cmd, err)
 		}
 	}
@@ -214,11 +216,20 @@ func SaveCommands(commands []string) error {
 				Description: "自动生成的默认命令组",
 				Commands:    commands,
 			}
-			return DB.Create(&group).Error
+			if createErr := DB.Create(&group).Error; createErr != nil {
+				logger.Error("Config", "-", "创建默认命令组失败: %v", createErr)
+				return createErr
+			}
+			return nil
 		}
+		logger.Error("Config", "-", "查询默认命令组失败: %v", err)
 		return err
 	}
 
 	group.Commands = commands
-	return DB.Save(&group).Error
+	if saveErr := DB.Save(&group).Error; saveErr != nil {
+		logger.Error("Config", "-", "更新默认命令组失败: %v", saveErr)
+		return saveErr
+	}
+	return nil
 }

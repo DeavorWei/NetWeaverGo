@@ -251,8 +251,10 @@ func (e *InspectionCollectExecutor) collectUnitCommandsWithMeta(ctx context.Cont
 		// 落盘前执行分厂商脱敏并使用安全文件名清洗
 		sanitizedEcho := report.SanitizeContent(vendor, model, cmd, echo)
 		rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, inspectionRawFileName(cmd))
-		if err := os.MkdirAll(filepath.Dir(rawPath), 0755); err == nil {
-			_ = os.WriteFile(rawPath, []byte(sanitizedEcho), 0644)
+		if mkErr := os.MkdirAll(filepath.Dir(rawPath), 0755); mkErr != nil {
+			logger.Warn("InspectionCollectExecutor", taskID, "创建巡检回显目录失败: device=%s, cmd=%s, err=%v", deviceIP, cmd, mkErr)
+		} else if wrErr := os.WriteFile(rawPath, []byte(sanitizedEcho), 0644); wrErr != nil {
+			logger.Warn("InspectionCollectExecutor", taskID, "写入巡检回显文件失败: device=%s, cmd=%s, err=%v", deviceIP, cmd, wrErr)
 		}
 	}
 	return success, nil
@@ -390,6 +392,9 @@ func (e *InspectionParseExecutor) executeParseUnit(ctx RuntimeContext, stageID s
 	}
 
 	device, err := e.repo.FindByIP(deviceIP)
+	if err != nil {
+		logger.Warn("InspectionParseExecutor", taskID, "查询设备资产失败，回退默认厂商 huawei: unit=%s, device=%s, err=%v", unit.ID, deviceIP, err)
+	}
 	vendor := ""
 	if err == nil && device != nil {
 		vendor = device.Vendor
@@ -412,7 +417,9 @@ func (e *InspectionParseExecutor) executeParseUnit(ctx RuntimeContext, stageID s
 		if !ok || strings.TrimSpace(echo) == "" {
 			// 内存超限或缺失时回退读取落盘原始回显（与采集阶段使用统一安全文件名）
 			rawPath := e.pathManager.GetInspectionRawFilePath(taskID, deviceIP, inspectionRawFileName(cmd))
-			if data, readErr := os.ReadFile(rawPath); readErr == nil {
+			if data, readErr := os.ReadFile(rawPath); readErr != nil {
+				logger.Warn("InspectionParseExecutor", taskID, "回退读取落盘巡检回显失败: unit=%s, device=%s, cmd=%s, err=%v", unit.ID, deviceIP, cmd, readErr)
+			} else {
 				echo, ok = string(data), true
 			}
 		}
@@ -420,10 +427,18 @@ func (e *InspectionParseExecutor) executeParseUnit(ctx RuntimeContext, stageID s
 			continue
 		}
 		cliParser, pErr := e.parserProvider.GetParserForDevice(vendor, model, version)
-		if pErr != nil || cliParser == nil {
+		if pErr != nil {
+			logger.Warn("InspectionParseExecutor", taskID, "获取设备解析器失败: unit=%s, device=%s, vendor=%s, err=%v", unit.ID, deviceIP, vendor, pErr)
 			continue
 		}
-		rows, _ := parseWithMetrics(taskID, cliParser, cmd, echo)
+		if cliParser == nil {
+			continue
+		}
+		rows, parseErr := parseWithMetrics(taskID, cliParser, cmd, echo)
+		if parseErr != nil {
+			logger.Warn("InspectionParseExecutor", taskID, "解析巡检命令回显失败: unit=%s, device=%s, cmd=%s, err=%v", unit.ID, deviceIP, cmd, parseErr)
+			continue
+		}
 		if len(rows) > 0 {
 			holder.SetParsedRows(deviceIP, cmd, rows)
 			parsedCommands++

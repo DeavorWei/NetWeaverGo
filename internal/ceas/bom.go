@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -58,6 +59,12 @@ func GetInvolvedSlots(tree *HardwareTree, watchlist []models.BOMWatchlistItem) [
 				BatchNo:     match.BatchNo,
 			})
 		}
+	}
+
+	if len(alerts) > 0 {
+		logger.Warn("CEAS", tree.DeviceIP, "BOM 观察清单命中预警: hits=%d totalNodes=%d activeWatch=%d", len(alerts), len(tree.AllNodes), len(watchMap))
+	} else if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("CEAS", tree.DeviceIP, "BOM 观察清单比对完成，未命中预警: totalNodes=%d activeWatch=%d", len(tree.AllNodes), len(watchMap))
 	}
 
 	return alerts
@@ -117,6 +124,7 @@ func ExportBOMAlertsToCSV(alerts []BOMAlertItem) (string, error) {
 		"设备IP", "槽位", "物理路径", "节点类型", "部件名称", "BOM编码", "序列号/条形码", "风险级别", "预警批次号", "物料描述",
 	}
 	if err := w.Write(header); err != nil {
+		logger.Error("CEAS", "-", "导出 BOM 预警 CSV 写入表头失败: %v", err)
 		return "", fmt.Errorf("写入 CSV 表头失败: %w", err)
 	}
 
@@ -134,10 +142,18 @@ func ExportBOMAlertsToCSV(alerts []BOMAlertItem) (string, error) {
 			a.Description,
 		}
 		if err := w.Write(row); err != nil {
+			logger.Error("CEAS", a.DeviceIP, "导出 BOM 预警 CSV 写入行失败: item=%s err=%v", a.Item, err)
 			return "", fmt.Errorf("写入 CSV 行失败: %w", err)
 		}
 	}
 
 	w.Flush()
-	return buf.String(), w.Error()
+	if err := w.Error(); err != nil {
+		logger.Error("CEAS", "-", "导出 BOM 预警 CSV 刷新缓冲区失败: %v", err)
+		return "", err
+	}
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("CEAS", "-", "导出 BOM 预警 CSV 完成: rows=%d bytes=%d", len(alerts), buf.Len())
+	}
+	return buf.String(), nil
 }

@@ -3,6 +3,8 @@ package matcher
 import (
 	"regexp"
 	"strings"
+
+	"github.com/NetWeaverGo/core/internal/logger"
 )
 
 // PromptRecognizer binds strict prompt syntax validation with the session's
@@ -49,10 +51,15 @@ func (r *PromptRecognizer) Calibrate(promptLine string) {
 	}
 	hint := ExtractPromptHint(promptLine)
 	if hint == "" {
+		logger.Warn("PromptRecognizer", "-", "提示符校准跳过：输入为空或无法提取指纹")
 		return
 	}
 	r.rawFingerprint = hint
 	r.hostIdentity = ExtractPromptHost(hint)
+	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+		logger.Debug("PromptRecognizer", "-", "提示符指纹已校准: vendor=%s host=%q fingerprint=%q",
+			r.vendor, r.hostIdentity, truncateString(r.rawFingerprint, 128))
+	}
 }
 
 // Fingerprint returns the calibrated prompt fingerprint string.
@@ -93,6 +100,10 @@ func (r *PromptRecognizer) Match(line string, allowHostChange bool) (bool, strin
 	}
 	if r.rawFingerprint != "" && !allowHostChange {
 		if !MatchesPromptHost(trimmed, r.rawFingerprint) {
+			if logger.IsVerboseEnabled() {
+				logger.Verbose("PromptRecognizer", "-", "提示符指纹不匹配，拒绝候选行: vendor=%s expectedHost=%q candidate=%q",
+					r.vendor, r.hostIdentity, truncateString(trimmed, 120))
+			}
 			return false, ""
 		}
 	}
@@ -234,6 +245,14 @@ func AnalyzeOutputErrors(m *StreamMatcher, lines []string) (critical *AnalyzedEr
 			critical.Rule = &ruleCopy
 			critical.Line = line
 		}
+	}
+	if (critical != nil || len(warnings) > 0) && (logger.IsDebugEnabled() || logger.IsVerboseEnabled()) {
+		critRule := ""
+		if critical != nil && critical.Rule != nil {
+			critRule = critical.Rule.Name
+		}
+		logger.Debug("PromptRecognizer", "-", "输出错误分析完成: lines=%d hasCritical=%v critRule=%s warnings=%d",
+			len(lines), critical != nil, critRule, len(warnings))
 	}
 	return critical, warnings
 }

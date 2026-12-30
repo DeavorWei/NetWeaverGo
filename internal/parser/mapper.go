@@ -4,8 +4,21 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/normalize"
 )
+
+func logMapperOutcome(mapper, method string, inCount, outCount, dropped, invalidVlan int) {
+	if inCount > 0 && outCount == 0 {
+		logger.Warn("ParserMapper", "-", "%s.%s 全部行被丢弃: in=%d out=%d dropped=%d invalidVlan=%d",
+			mapper, method, inCount, outCount, dropped, invalidVlan)
+		return
+	}
+	if (dropped > 0 || invalidVlan > 0) && (logger.IsDebugEnabled() || logger.IsVerboseEnabled()) {
+		logger.Debug("ParserMapper", "-", "%s.%s 部分行丢弃或字段异常: in=%d out=%d dropped=%d invalidVlan=%d",
+			mapper, method, inCount, outCount, dropped, invalidVlan)
+	}
+}
 
 // HuaweiMapper 华为设备结果映射器
 type HuaweiMapper struct{}
@@ -44,10 +57,12 @@ func (m *HuaweiMapper) ToDeviceInfo(rows []map[string]string) (*DeviceIdentity, 
 // ToInterfaces 将接口解析结果映射为接口信息
 func (m *HuaweiMapper) ToInterfaces(rows []map[string]string) ([]InterfaceFact, error) {
 	var interfaces []InterfaceFact
+	droppedRows := 0
 
 	for _, row := range rows {
 		ifName := normalize.NormalizeInterfaceName(row["interface"])
 		if ifName == "" {
+			droppedRows++
 			continue
 		}
 
@@ -60,6 +75,7 @@ func (m *HuaweiMapper) ToInterfaces(rows []map[string]string) ([]InterfaceFact, 
 		interfaces = append(interfaces, iface)
 	}
 
+	logMapperOutcome("HuaweiMapper", "ToInterfaces", len(rows), len(interfaces), droppedRows, 0)
 	return interfaces, nil
 }
 
@@ -80,6 +96,7 @@ func (m *HuaweiMapper) ToLLDP(rows []map[string]string) ([]LLDPFact, error) {
 	infoMap := make(map[string]*lldpInfo)
 	var order []string
 	currentIf := ""
+	droppedRows := 0
 
 	for _, row := range rows {
 		if localIf := row["local_if"]; localIf != "" {
@@ -92,6 +109,7 @@ func (m *HuaweiMapper) ToLLDP(rows []map[string]string) ([]LLDPFact, error) {
 		}
 
 		if currentIf == "" {
+			droppedRows++
 			continue
 		}
 
@@ -115,6 +133,7 @@ func (m *HuaweiMapper) ToLLDP(rows []map[string]string) ([]LLDPFact, error) {
 	for _, ifName := range order {
 		info := infoMap[ifName]
 		if info.NeighborName == "" && info.NeighborChassis == "" {
+			droppedRows++
 			continue
 		}
 		neighbors = append(neighbors, LLDPFact{
@@ -127,26 +146,34 @@ func (m *HuaweiMapper) ToLLDP(rows []map[string]string) ([]LLDPFact, error) {
 		})
 	}
 
+	logMapperOutcome("HuaweiMapper", "ToLLDP", len(rows), len(neighbors), droppedRows, 0)
 	return neighbors, nil
 }
 
 // ToFDB 将MAC表解析结果映射为FDB信息
 func (m *HuaweiMapper) ToFDB(rows []map[string]string) ([]FDBFact, error) {
 	var entries []FDBFact
+	droppedRows := 0
+	invalidVlanCount := 0
 
 	for _, row := range rows {
 		mac := normalize.NormalizeMAC(row["mac"])
 		if mac == "" {
+			droppedRows++
 			continue
 		}
 
 		vlan := 0
 		if v := row["vlan"]; v != "" {
-			fmt.Sscanf(v, "%d", &vlan)
+			if n, err := fmt.Sscanf(v, "%d", &vlan); n != 1 || err != nil {
+				invalidVlanCount++
+				vlan = 0
+			}
 		}
 
 		ifName := normalize.NormalizeInterfaceName(row["interface"])
 		if ifName == "" {
+			droppedRows++
 			continue
 		}
 
@@ -160,16 +187,19 @@ func (m *HuaweiMapper) ToFDB(rows []map[string]string) ([]FDBFact, error) {
 		entries = append(entries, entry)
 	}
 
+	logMapperOutcome("HuaweiMapper", "ToFDB", len(rows), len(entries), droppedRows, invalidVlanCount)
 	return entries, nil
 }
 
 // ToARP 将ARP解析结果映射为ARP信息
 func (m *HuaweiMapper) ToARP(rows []map[string]string) ([]ARPFact, error) {
 	var entries []ARPFact
+	droppedRows := 0
 
 	for _, row := range rows {
 		ip := row["ip"]
 		if ip == "" {
+			droppedRows++
 			continue
 		}
 
@@ -186,6 +216,7 @@ func (m *HuaweiMapper) ToARP(rows []map[string]string) ([]ARPFact, error) {
 		entries = append(entries, entry)
 	}
 
+	logMapperOutcome("HuaweiMapper", "ToARP", len(rows), len(entries), droppedRows, 0)
 	return entries, nil
 }
 
@@ -297,10 +328,12 @@ func (m *CiscoMapper) ToDeviceInfo(rows []map[string]string) (*DeviceIdentity, e
 // ToInterfaces 将接口解析结果映射为接口信息
 func (m *CiscoMapper) ToInterfaces(rows []map[string]string) ([]InterfaceFact, error) {
 	var interfaces []InterfaceFact
+	droppedRows := 0
 
 	for _, row := range rows {
 		ifName := normalize.NormalizeInterfaceName(row["interface"])
 		if ifName == "" {
+			droppedRows++
 			continue
 		}
 
@@ -314,6 +347,7 @@ func (m *CiscoMapper) ToInterfaces(rows []map[string]string) ([]InterfaceFact, e
 		interfaces = append(interfaces, iface)
 	}
 
+	logMapperOutcome("CiscoMapper", "ToInterfaces", len(rows), len(interfaces), droppedRows, 0)
 	return interfaces, nil
 }
 
@@ -332,6 +366,7 @@ func (m *CiscoMapper) ToLLDP(rows []map[string]string) ([]LLDPFact, error) {
 	infoMap := make(map[string]*lldpInfo)
 	var order []string
 	currentIf := ""
+	droppedRows := 0
 
 	for _, row := range rows {
 		if localIf := row["local_if"]; localIf != "" {
@@ -344,6 +379,7 @@ func (m *CiscoMapper) ToLLDP(rows []map[string]string) ([]LLDPFact, error) {
 		}
 
 		if currentIf == "" {
+			droppedRows++
 			continue
 		}
 
@@ -366,6 +402,7 @@ func (m *CiscoMapper) ToLLDP(rows []map[string]string) ([]LLDPFact, error) {
 	for _, ifName := range order {
 		info := infoMap[ifName]
 		if info.NeighborName == "" && info.NeighborChassis == "" {
+			droppedRows++
 			continue
 		}
 		neighbors = append(neighbors, LLDPFact{
@@ -377,22 +414,29 @@ func (m *CiscoMapper) ToLLDP(rows []map[string]string) ([]LLDPFact, error) {
 		})
 	}
 
+	logMapperOutcome("CiscoMapper", "ToLLDP", len(rows), len(neighbors), droppedRows, 0)
 	return neighbors, nil
 }
 
 // ToFDB 将MAC表解析结果映射为FDB信息
 func (m *CiscoMapper) ToFDB(rows []map[string]string) ([]FDBFact, error) {
 	var entries []FDBFact
+	droppedRows := 0
+	invalidVlanCount := 0
 
 	for _, row := range rows {
 		mac := normalize.NormalizeMAC(row["mac"])
 		if mac == "" {
+			droppedRows++
 			continue
 		}
 
 		vlan := 0
 		if v := row["vlan"]; v != "" && v != "All" {
-			fmt.Sscanf(v, "%d", &vlan)
+			if n, err := fmt.Sscanf(v, "%d", &vlan); n != 1 || err != nil {
+				invalidVlanCount++
+				vlan = 0
+			}
 		}
 
 		ifName := normalize.NormalizeInterfaceName(row["interface"])
@@ -407,6 +451,7 @@ func (m *CiscoMapper) ToFDB(rows []map[string]string) ([]FDBFact, error) {
 		entries = append(entries, entry)
 	}
 
+	logMapperOutcome("CiscoMapper", "ToFDB", len(rows), len(entries), droppedRows, invalidVlanCount)
 	return entries, nil
 }
 
@@ -414,10 +459,12 @@ func (m *CiscoMapper) ToFDB(rows []map[string]string) ([]FDBFact, error) {
 func (m *CiscoMapper) ToARP(rows []map[string]string) ([]ARPFact, error) {
 	// Cisco ARP格式与华为类似
 	var entries []ARPFact
+	droppedRows := 0
 
 	for _, row := range rows {
 		ip := row["ip"]
 		if ip == "" {
+			droppedRows++
 			continue
 		}
 
@@ -434,6 +481,7 @@ func (m *CiscoMapper) ToARP(rows []map[string]string) ([]ARPFact, error) {
 		entries = append(entries, entry)
 	}
 
+	logMapperOutcome("CiscoMapper", "ToARP", len(rows), len(entries), droppedRows, 0)
 	return entries, nil
 }
 
@@ -639,6 +687,9 @@ func GetMapper(vendor string) ResultMapper {
 	case "huawei":
 		return NewHuaweiMapper()
 	default:
+		if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
+			logger.Debug("ParserMapper", "-", "未识别厂商，回退至 DefaultMapper: vendor=%q", vendor)
+		}
 		return NewDefaultMapper(vendor)
 	}
 }

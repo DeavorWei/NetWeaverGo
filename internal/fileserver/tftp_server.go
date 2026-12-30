@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/NetWeaverGo/core/internal/logger"
 	"github.com/NetWeaverGo/core/internal/models"
@@ -64,9 +65,8 @@ func (s *TFTPServer) Start(config *models.FileServerConfig) error {
 	// 在启动 goroutine 前先监听 UDP 端口，确保 Start() 返回时端口已绑定
 	bindHost := resolveBindHost(config.BindHost, s.bindHost)
 	addr := net.JoinHostPort(bindHost, strconv.Itoa(config.Port))
-	logger.Info("FileServer:TFTP", "-", "正在启动 TFTP 服务器，监听 %s...", addr)
+	logger.Debug("FileServer:TFTP", "-", "正在启动 TFTP 服务器，监听 %s...", addr)
 
-	logger.Verbose("FileServer:TFTP", "-", "正在监听 UDP 端口: %s", addr)
 	conn, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		logger.Error("FileServer:TFTP", "-", "TFTP 服务器启动失败，无法监听端口 %d: %v", config.Port, err)
@@ -79,17 +79,23 @@ func (s *TFTPServer) Start(config *models.FileServerConfig) error {
 	srv := s.server
 
 	safeGo(ProtocolTFTP, "TFTP-Serve", func() {
-		logger.Verbose("FileServer:TFTP", "-", "TFTP 服务器开始处理请求...")
-		srv.Serve(conn)
-		logger.Info("FileServer:TFTP", "-", "TFTP 服务器 Serve 已退出")
+		logger.Debug("FileServer:TFTP", "-", "TFTP 服务器开始处理请求...")
+		if err := srv.Serve(conn); err != nil && s.IsRunning() {
+			s.manager.emitLog(LogEvent{
+				Level:    LogLevelError,
+				Protocol: ProtocolTFTP,
+				Action:   ActionError,
+				Message:  fmt.Sprintf("TFTP 服务器运行错误: %v", err),
+			})
+		}
+		logger.Debug("FileServer:TFTP", "-", "TFTP 服务器 Serve 已退出")
 	})
 
-	logger.Info("FileServer:TFTP", "-", "TFTP 服务器已成功启动，监听端口 %d", config.Port)
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolTFTP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("TFTP 服务器已启动，监听端口 %d", config.Port),
+		Message:  fmt.Sprintf("TFTP 服务器已启动，监听 %s", addr),
 	})
 
 	return nil
@@ -125,8 +131,6 @@ func (s *TFTPServer) Stop() error {
 		logger.Warn("FileServer:TFTP", "-", "等待连接处理超时 (%v)，强制停止", defaultServerStopWaitTimeout)
 	}
 
-	logger.Info("FileServer:TFTP", "-", "TFTP 服务器已停止")
-
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
 		Protocol: ProtocolTFTP,
@@ -141,7 +145,6 @@ func (s *TFTPServer) Stop() error {
 func (s *TFTPServer) IsRunning() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	logger.Verbose("FileServer:TFTP", "-", "IsRunning: %v", s.running)
 	return s.running
 }
 
@@ -153,8 +156,6 @@ func (s *TFTPServer) DisconnectAll() error {
 	if !waitGroupWithTimeout(&s.connWg, defaultServerStopWaitTimeout) {
 		logger.Warn("FileServer:TFTP", "-", "等待 TFTP 传输结束超时 (%v)", defaultServerStopWaitTimeout)
 	}
-
-	logger.Info("FileServer:TFTP", "-", "所有 TFTP 连接已断开")
 
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
@@ -198,7 +199,6 @@ func (s *TFTPServer) handleRead(filename string, rf io.ReaderFrom) error {
 
 	// 检查下载权限
 	if !config.AllowGet {
-		logger.Warn("FileServer:TFTP", clientAddr, "拒绝读取文件 %s: 权限不足", filename)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolTFTP,
@@ -213,9 +213,8 @@ func (s *TFTPServer) handleRead(filename string, rf io.ReaderFrom) error {
 	// 安全检查：防止路径穿越与符号链接逃逸
 	safePath, err := s.safePath(config.HomeDir, filename)
 	if err != nil {
-		logger.Warn("FileServer:TFTP", clientAddr, "拒绝访问文件 %s: %v", filename, err)
 		s.manager.emitLog(LogEvent{
-			Level:    LogLevelError,
+			Level:    LogLevelWarn,
 			Protocol: ProtocolTFTP,
 			ClientIP: clientAddr,
 			Action:   ActionError,
@@ -230,7 +229,6 @@ func (s *TFTPServer) handleRead(filename string, rf io.ReaderFrom) error {
 	// 打开文件
 	file, err := os.Open(safePath)
 	if err != nil {
-		logger.Warn("FileServer:TFTP", clientAddr, "无法打开文件 %s: %v", filename, err)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelError,
 			Protocol: ProtocolTFTP,
@@ -246,7 +244,6 @@ func (s *TFTPServer) handleRead(filename string, rf io.ReaderFrom) error {
 	// 获取文件信息，检查 Stat 错误并拒绝读取目录
 	fileInfo, err := file.Stat()
 	if err != nil {
-		logger.Error("FileServer:TFTP", clientAddr, "获取文件信息失败 %s: %v", filename, err)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelError,
 			Protocol: ProtocolTFTP,
@@ -258,7 +255,6 @@ func (s *TFTPServer) handleRead(filename string, rf io.ReaderFrom) error {
 		return err
 	}
 	if fileInfo.IsDir() {
-		logger.Warn("FileServer:TFTP", clientAddr, "拒绝读取目录 %s", filename)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolTFTP,
@@ -270,7 +266,7 @@ func (s *TFTPServer) handleRead(filename string, rf io.ReaderFrom) error {
 		return fmt.Errorf("不支持读取目录: %s", filename)
 	}
 
-	logger.Info("FileServer:TFTP", clientAddr, "开始发送文件 %s (%d bytes)", filename, fileInfo.Size())
+	startTime := time.Now()
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
 		Protocol: ProtocolTFTP,
@@ -282,26 +278,25 @@ func (s *TFTPServer) handleRead(filename string, rf io.ReaderFrom) error {
 
 	// 发送文件
 	n, err := rf.ReadFrom(file)
+	elapsed := time.Since(startTime).Round(time.Millisecond)
 	if err != nil {
-		logger.Error("FileServer:TFTP", clientAddr, "发送文件 %s 失败: %v", filename, err)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelError,
 			Protocol: ProtocolTFTP,
 			ClientIP: clientAddr,
 			Action:   ActionError,
-			Message:  fmt.Sprintf("发送文件 %s 失败: %v", filename, err),
+			Message:  fmt.Sprintf("发送文件 %s 失败 (elapsed=%v): %v", filename, elapsed, err),
 			File:     filename,
 		})
 		return err
 	}
 
-	logger.Info("FileServer:TFTP", clientAddr, "成功发送文件 %s (%d bytes)", filename, n)
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolTFTP,
 		ClientIP: clientAddr,
 		Action:   ActionDownload,
-		Message:  fmt.Sprintf("成功发送文件 %s (%d bytes)", filename, n),
+		Message:  fmt.Sprintf("成功发送文件 %s (%d bytes, elapsed=%v)", filename, n, elapsed),
 		File:     filename,
 	})
 
@@ -335,7 +330,6 @@ func (s *TFTPServer) handleWrite(filename string, wt io.WriterTo) error {
 
 	// 检查上传权限
 	if !config.AllowPut {
-		logger.Warn("FileServer:TFTP", clientAddr, "拒绝写入文件 %s: 权限不足", filename)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelWarn,
 			Protocol: ProtocolTFTP,
@@ -350,9 +344,8 @@ func (s *TFTPServer) handleWrite(filename string, wt io.WriterTo) error {
 	// 安全检查：防止路径穿越与符号链接逃逸
 	safePath, err := s.safePath(config.HomeDir, filename)
 	if err != nil {
-		logger.Warn("FileServer:TFTP", clientAddr, "拒绝写入文件 %s: %v", filename, err)
 		s.manager.emitLog(LogEvent{
-			Level:    LogLevelError,
+			Level:    LogLevelWarn,
 			Protocol: ProtocolTFTP,
 			ClientIP: clientAddr,
 			Action:   ActionError,
@@ -363,7 +356,14 @@ func (s *TFTPServer) handleWrite(filename string, wt io.WriterTo) error {
 	}
 
 	if rootAbs, rootErr := resolveCanonicalRoot(config.HomeDir); rootErr != nil || isSamePath(rootAbs, safePath) {
-		logger.Warn("FileServer:TFTP", clientAddr, "拒绝写入根目录: %s", filename)
+		s.manager.emitLog(LogEvent{
+			Level:    LogLevelWarn,
+			Protocol: ProtocolTFTP,
+			ClientIP: clientAddr,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("拒绝写入根目录: %s", filename),
+			File:     filename,
+		})
 		return fmt.Errorf("无效的目标文件路径")
 	}
 
@@ -372,7 +372,6 @@ func (s *TFTPServer) handleWrite(filename string, wt io.WriterTo) error {
 	// 确保目录存在
 	dir := filepath.Dir(safePath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		logger.Error("FileServer:TFTP", clientAddr, "无法创建目录 %s: %v", dir, err)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelError,
 			Protocol: ProtocolTFTP,
@@ -387,7 +386,6 @@ func (s *TFTPServer) handleWrite(filename string, wt io.WriterTo) error {
 	// 创建文件
 	file, err := os.Create(safePath)
 	if err != nil {
-		logger.Error("FileServer:TFTP", clientAddr, "无法创建文件 %s: %v", filename, err)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelError,
 			Protocol: ProtocolTFTP,
@@ -398,9 +396,14 @@ func (s *TFTPServer) handleWrite(filename string, wt io.WriterTo) error {
 		})
 		return err
 	}
-	defer file.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = file.Close()
+		}
+	}()
 
-	logger.Info("FileServer:TFTP", clientAddr, "开始接收文件 %s", filename)
+	startTime := time.Now()
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelInfo,
 		Protocol: ProtocolTFTP,
@@ -413,25 +416,39 @@ func (s *TFTPServer) handleWrite(filename string, wt io.WriterTo) error {
 	// 接收文件
 	n, err := wt.WriteTo(file)
 	if err != nil {
-		logger.Error("FileServer:TFTP", clientAddr, "接收文件 %s 失败: %v", filename, err)
+		elapsed := time.Since(startTime).Round(time.Millisecond)
 		s.manager.emitLog(LogEvent{
 			Level:    LogLevelError,
 			Protocol: ProtocolTFTP,
 			ClientIP: clientAddr,
 			Action:   ActionError,
-			Message:  fmt.Sprintf("接收文件 %s 失败: %v", filename, err),
+			Message:  fmt.Sprintf("接收文件 %s 失败 (elapsed=%v): %v", filename, elapsed, err),
 			File:     filename,
 		})
 		return err
 	}
 
-	logger.Info("FileServer:TFTP", clientAddr, "成功接收文件 %s (%d bytes)", filename, n)
+	closed = true
+	if closeErr := file.Close(); closeErr != nil {
+		elapsed := time.Since(startTime).Round(time.Millisecond)
+		s.manager.emitLog(LogEvent{
+			Level:    LogLevelError,
+			Protocol: ProtocolTFTP,
+			ClientIP: clientAddr,
+			Action:   ActionError,
+			Message:  fmt.Sprintf("关闭接收文件 %s 失败 (bytes=%d elapsed=%v): %v", filename, n, elapsed, closeErr),
+			File:     filename,
+		})
+		return closeErr
+	}
+
+	elapsed := time.Since(startTime).Round(time.Millisecond)
 	s.manager.emitLog(LogEvent{
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolTFTP,
 		ClientIP: clientAddr,
 		Action:   ActionUpload,
-		Message:  fmt.Sprintf("成功接收文件 %s (%d bytes)", filename, n),
+		Message:  fmt.Sprintf("成功接收文件 %s (%d bytes, elapsed=%v)", filename, n, elapsed),
 		File:     filename,
 	})
 
@@ -440,13 +457,7 @@ func (s *TFTPServer) handleWrite(filename string, wt io.WriterTo) error {
 
 // safePath 安全路径处理，防止路径穿越与符号链接逃逸
 func (s *TFTPServer) safePath(baseDir, filename string) (string, error) {
-	logger.Verbose("FileServer:TFTP", "-", "safePath: baseDir=%s, filename=%s", baseDir, filename)
-	resolved, err := resolveSafePath(baseDir, filename)
-	if err != nil {
-		logger.Warn("FileServer:TFTP", "-", "safePath 拒绝路径 filename=%s: %v", filename, err)
-		return "", err
-	}
-	return resolved, nil
+	return resolveSafePath(baseDir, filename)
 }
 
 // validateConfig 验证配置

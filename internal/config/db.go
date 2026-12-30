@@ -72,12 +72,14 @@ func OpenMainDB(dbPath string) (*gorm.DB, error) {
 		PrepareStmt: true,
 	})
 	if err != nil {
+		logger.Error("Config", "-", "打开主数据库失败: path=%s, err=%v", dbPath, err)
 		return nil, fmt.Errorf("无法连接数据库: %w", err)
 	}
 
 	// 配置连接池
 	sqlDB, err := db.DB()
 	if err != nil {
+		logger.Error("Config", "-", "获取主数据库底层连接失败: path=%s, err=%v", dbPath, err)
 		return nil, fmt.Errorf("获取底层数据库连接失败: %w", err)
 	}
 
@@ -87,6 +89,7 @@ func OpenMainDB(dbPath string) (*gorm.DB, error) {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(10 * time.Minute)
 
+	logger.Debug("Config", "-", "主数据库已打开: path=%s, maxOpen=10, maxIdle=5", dbPath)
 	return db, nil
 }
 
@@ -216,7 +219,9 @@ func MirrorDatabaseToPath(db *gorm.DB, sourceDBPath, targetDBPath string) error 
 
 	if db != nil {
 		// 先触发 checkpoint，尽量减少 WAL 未落盘造成的快照不一致
-		_ = db.Exec("PRAGMA wal_checkpoint(FULL)").Error
+		if err := db.Exec("PRAGMA wal_checkpoint(FULL)").Error; err != nil {
+			logger.Warn("Config", "-", "数据库镜像前执行 WAL checkpoint 失败: src=%s, err=%v", sourceDBPath, err)
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(targetDBPath), 0755); err != nil {
@@ -235,6 +240,7 @@ func MirrorDatabaseToPath(db *gorm.DB, sourceDBPath, targetDBPath string) error 
 			return err
 		}
 	}
+	logger.Debug("Config", "-", "数据库镜像完成: src=%s, dst=%s", sourceDBPath, targetDBPath)
 	return nil
 }
 
@@ -249,12 +255,13 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = out.Close()
-	}()
-
 	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
 		return err
 	}
-	return out.Sync()
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }

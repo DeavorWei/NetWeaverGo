@@ -69,8 +69,12 @@ func NewShadowMatcher(oldRules, newRules []ErrorRule, enabled bool) *ShadowMatch
 // SetEnabled 启用或禁用影子模式
 func (sm *ShadowMatcher) SetEnabled(enabled bool) {
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
+	emptyNewRules := len(sm.newRules) == 0
 	sm.enabled = enabled
+	sm.mu.Unlock()
+	if enabled && emptyNewRules {
+		logger.Warn("MatcherShadow", "-", "影子模式已开启但新规则集为空，所有命中将被视作差异")
+	}
 }
 
 // IsEnabled 是否启用
@@ -119,20 +123,21 @@ func (sm *ShadowMatcher) MatchBoth(line string) (oldHit bool, oldRule *ErrorRule
 	}
 
 	if hasDiff {
-		atomic.AddUint64(&sm.diffCount, 1)
+		cnt := atomic.AddUint64(&sm.diffCount, 1)
 
 		oldName := ""
 		if oldRule != nil {
-			oldName = fmt.Sprintf("%s(%v)", oldRule.Name, oldRule.Severity)
+			oldName = fmt.Sprintf("%s(%s)", oldRule.Name, oldRule.Severity.String())
 		}
 		newName := ""
 		if newRule != nil {
-			newName = fmt.Sprintf("%s(%v)", newRule.Name, newRule.Severity)
+			newName = fmt.Sprintf("%s(%s)", newRule.Name, newRule.Severity.String())
 		}
 
+		truncatedLine := truncateString(line, 200)
 		rec := DiscrepancyRecord{
 			Timestamp: time.Now(),
-			Line:      line,
+			Line:      truncatedLine,
 			OldHit:    oldHit,
 			OldRule:   oldName,
 			NewHit:    newHit,
@@ -147,10 +152,13 @@ func (sm *ShadowMatcher) MatchBoth(line string) (oldHit bool, oldRule *ErrorRule
 		sm.mu.Unlock()
 
 		// 仅前 20 条差异走 WARN（避免刷屏），其余降级为 Verbose；汇总差异率由执行器统一输出
-		if atomic.LoadUint64(&sm.diffCount) <= 20 {
-			logger.Warn("MatcherShadow", "-", "规则裁决差异! 行: %q, 旧规则: %s, 新规则: %s", line, oldName, newName)
-		} else {
-			logger.Verbose("MatcherShadow", "-", "规则裁决差异! 行: %q, 旧规则: %s, 新规则: %s", line, oldName, newName)
+		if cnt <= 20 {
+			logger.Warn("MatcherShadow", "-", "规则裁决差异(#%d)! 行: %q, 旧规则: %s, 新规则: %s", cnt, truncatedLine, oldName, newName)
+			if cnt == 20 {
+				logger.Warn("MatcherShadow", "-", "规则裁决差异已达 20 条告警上限，后续差异降级为 Verbose 输出")
+			}
+		} else if logger.IsVerboseEnabled() {
+			logger.Verbose("MatcherShadow", "-", "规则裁决差异(#%d)! 行: %q, 旧规则: %s, 新规则: %s", cnt, truncatedLine, oldName, newName)
 		}
 	}
 
