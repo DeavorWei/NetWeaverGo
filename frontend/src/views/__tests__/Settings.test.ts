@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from '../Settings.vue'
-import { SettingsAPI } from '../../services/api'
+import { SettingsAPI, type GlobalSettings } from '../../services/api'
 import { toast } from '@/shared/composables/useToast'
 
 enableAutoUnmount(afterEach)
@@ -68,14 +68,14 @@ describe('Settings.vue 程序运行日志设置', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(SettingsAPI.loadSettings).mockResolvedValue(baseSettings as any)
-    vi.mocked(SettingsAPI.saveSettings).mockResolvedValue(undefined as any)
+    vi.mocked(SettingsAPI.loadSettings).mockResolvedValue(baseSettings as unknown as GlobalSettings)
+    vi.mocked(SettingsAPI.saveSettings).mockResolvedValue(undefined)
     vi.mocked(SettingsAPI.getSSHAlgorithmOptions).mockResolvedValue({
       ciphers: [],
       keyExchanges: [],
       macs: [],
       hostKeyAlgorithms: [],
-    } as any)
+    })
   })
 
   it('渲染程序运行日志说明，并保留 0 值（永久保留 / 不限制）不被回退为默认值', async () => {
@@ -110,7 +110,10 @@ describe('Settings.vue 程序运行日志设置', () => {
     await flushPromises()
 
     expect(SettingsAPI.saveSettings).toHaveBeenCalledTimes(1)
-    const savedPayload = vi.mocked(SettingsAPI.saveSettings).mock.calls[0]![0] as any
+    const savedPayload = vi.mocked(SettingsAPI.saveSettings).mock.calls[0]![0] as unknown as {
+      logRetentionDays: number
+      logMaxArchiveSizeMB: number
+    }
     expect(savedPayload.logRetentionDays).toBe(14)
     expect(savedPayload.logMaxArchiveSizeMB).toBe(500)
     expect(toast.success).toHaveBeenCalledWith('设置已保存')

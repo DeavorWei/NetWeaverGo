@@ -176,6 +176,9 @@ func (pm *PathManager) rebuildDerivedPathsLocked() {
 }
 
 func (pm *PathManager) ensureDirectoriesLocked() error {
+	if strings.TrimSpace(pm.LogArchiveDir) == "" && strings.TrimSpace(pm.AppLogDir) != "" {
+		pm.LogArchiveDir = filepath.Join(pm.AppLogDir, logger.LogArchiveDirName)
+	}
 	dirs := []string{
 		pm.DBDir,
 		pm.AppLogDir,
@@ -189,6 +192,9 @@ func (pm *PathManager) ensureDirectoriesLocked() error {
 		pm.TopologyRawDir,
 	}
 	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			logger.Error("Config", "-", "创建存储目录失败: path=%s, err=%v", dir, err)
 			return err
@@ -275,6 +281,9 @@ func (pm *PathManager) GetFrontendLogPath() string {
 func (pm *PathManager) GetLogArchiveDir() string {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
+	if strings.TrimSpace(pm.LogArchiveDir) == "" && strings.TrimSpace(pm.AppLogDir) != "" {
+		return filepath.Join(pm.AppLogDir, logger.LogArchiveDirName)
+	}
 	return pm.LogArchiveDir
 }
 
