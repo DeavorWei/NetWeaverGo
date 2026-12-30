@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NetWeaverGo/core/internal/ceas"
@@ -23,6 +24,7 @@ type TaskExecutionService struct {
 	db             *gorm.DB
 	deviceRepo     repository.DeviceRepository
 	parserProvider parser.ParserProvider
+	startMu        sync.Mutex // 串行化直连 StartTask 的冲突校验与 Run 注册临界区
 }
 
 // NewTaskExecutionService 创建任务执行服务
@@ -32,9 +34,11 @@ func NewTaskExecutionService(db *gorm.DB, parserProvider parser.ParserProvider) 
 	snapshotHub := NewSnapshotHub(eventBus)
 	runtime := NewRuntimeManager(repo, eventBus, snapshotHub)
 
+	deviceRepo := repository.NewDeviceRepositoryWithDB(db)
+
 	// 注册编译器
 	compilerReg := NewCompilerRegistry()
-	compilerReg.Register(string(RunKindNormal), NewNormalTaskCompiler(nil))
+	compilerReg.Register(string(RunKindNormal), NewNormalTaskCompilerWithRepo(nil, deviceRepo))
 	compilerReg.Register(string(RunKindTopology), NewTopologyTaskCompiler(nil))
 	compilerReg.Register(string(RunKindBackup), NewBackupTaskCompiler(nil))
 	compilerReg.Register(string(RunKindCEAS), NewCEASTaskCompiler(nil))
@@ -60,7 +64,7 @@ func NewTaskExecutionService(db *gorm.DB, parserProvider parser.ParserProvider) 
 		snapshot:       snapshotHub,
 		repo:           repo,
 		db:             db,
-		deviceRepo:     repository.NewDeviceRepositoryWithDB(db),
+		deviceRepo:     deviceRepo,
 		parserProvider: parserProvider,
 	}
 
@@ -180,6 +184,17 @@ func (s *TaskExecutionService) StartTaskWithMetadata(ctx context.Context, def *T
 		return "", fmt.Errorf("fail to compile plan: %w", err)
 	}
 
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
+	if conflictIPs, conflictErr := s.findConflictingPlanTargets(ctx, plan); conflictErr != nil {
+		logger.Error("TaskExec", "-", "检查任务目标活跃冲突失败: runKind=%s, err=%v", plan.RunKind, conflictErr)
+		return "", fmt.Errorf("check active run conflict failed: %w", conflictErr)
+	} else if len(conflictIPs) > 0 {
+		logger.Warn("TaskExec", "-", "拒绝启动任务：目标设备存在活跃运行冲突: runKind=%s, conflicts=%v", plan.RunKind, conflictIPs)
+		return "", fmt.Errorf("目标设备存在活跃运行冲突: %s", strings.Join(conflictIPs, ", "))
+	}
+
 	run, err := s.runtime.Execute(ctx, plan, def, metadata)
 	if err != nil {
 		logger.Error("TaskExec", "-", "启动任务执行失败: runKind=%s, err=%v", plan.RunKind, err)
@@ -187,6 +202,58 @@ func (s *TaskExecutionService) StartTaskWithMetadata(ctx context.Context, def *T
 	}
 
 	return run.ID, nil
+}
+
+// findConflictingPlanTargets 检查已编译计划中的 device_ip 目标是否与当前活跃运行冲突，
+// 使直连 CreateNormalTask/StartTask 调用同样受目标冲突护栏保护。
+func (s *TaskExecutionService) findConflictingPlanTargets(ctx context.Context, plan *ExecutionPlan) ([]string, error) {
+	if plan == nil {
+		return nil, nil
+	}
+	targetSet := make(map[string]struct{})
+	for _, stage := range plan.Stages {
+		for _, unit := range stage.Units {
+			if unit.Target.Type != "device_ip" {
+				continue
+			}
+			if ip := strings.TrimSpace(unit.Target.Key); ip != "" {
+				targetSet[ip] = struct{}{}
+			}
+		}
+	}
+	if len(targetSet) == 0 {
+		return nil, nil
+	}
+
+	conflicts := make(map[string]struct{})
+	if s.runtime != nil {
+		for ip := range s.runtime.ActiveTargetIPs() {
+			if _, ok := targetSet[ip]; ok {
+				conflicts[ip] = struct{}{}
+			}
+		}
+	}
+	if s.repo != nil {
+		runs, err := s.repo.ListRunningRuns(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range runs {
+			units, unitErr := s.repo.GetUnitsByRun(ctx, run.ID)
+			if unitErr != nil {
+				return nil, unitErr
+			}
+			for _, unit := range units {
+				if unit.TargetType != "device_ip" || UnitStatus(unit.Status).IsTerminal() {
+					continue
+				}
+				if _, ok := targetSet[unit.TargetKey]; ok {
+					conflicts[unit.TargetKey] = struct{}{}
+				}
+			}
+		}
+	}
+	return mapKeysSorted(conflicts), nil
 }
 
 // CancelRun 取消运行

@@ -346,13 +346,12 @@ func (e *DeviceCommandExecutor) executeUnit(ctx RuntimeContext, stageID string, 
 	}
 
 	if len(commands) == 0 {
+		errMsg := fmt.Sprintf("设备 %s 未配置可执行命令", deviceIP)
 		logger.Warn("TaskExec", ctx.RunID(), "No commands to execute for device: %s", deviceIP)
-		doneSteps := 0
-		if err := completeUnitExecution(handler, ctx, unit.ID, string(UnitStatusCompleted), doneSteps, "写入空命令 Unit 完成状态", deviceIP); err != nil {
-			return string(UnitStatusFailed), err
-		}
-		recordLifecycle(recordNoCommands, "未配置可执行命令，直接完成", 0, 0)
-		return string(UnitStatusCompleted), nil
+		failUnitExecution(handler, ctx, unit.ID, deviceIP, errMsg, "写入空命令 Unit 失败状态", intPtrLocal(0))
+		recordLifecycle(recordNoCommands, errMsg, 0, 0)
+		emitProjectedUnitEvent(ctx, stageID, unit.ID, EventTypeUnitFinished, EventLevelError, errMsg)
+		return string(UnitStatusFailed), fmt.Errorf("%s", errMsg)
 	}
 
 	// Create device executor options (统一装配 DeviceProfile / JumpHost 隧道 / Proxy / ErrorMode)

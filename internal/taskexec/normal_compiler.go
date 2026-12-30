@@ -10,19 +10,29 @@ import (
 
 	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/logger"
+	"github.com/NetWeaverGo/core/internal/repository"
 )
 
 // NormalTaskCompiler 普通任务编译器
 type NormalTaskCompiler struct {
-	options *CompileOptions
+	options    *CompileOptions
+	deviceRepo repository.DeviceRepository
 }
 
 // NewNormalTaskCompiler 创建普通任务编译器
 func NewNormalTaskCompiler(options *CompileOptions) *NormalTaskCompiler {
+	return NewNormalTaskCompilerWithRepo(options, nil)
+}
+
+// NewNormalTaskCompilerWithRepo 创建带设备仓库的普通任务编译器（支持直连 API 仅提供 DeviceIDs 时解析 IP）
+func NewNormalTaskCompilerWithRepo(options *CompileOptions, deviceRepo repository.DeviceRepository) *NormalTaskCompiler {
 	if options == nil {
 		options = DefaultCompileOptions()
 	}
-	return &NormalTaskCompiler{options: options}
+	return &NormalTaskCompiler{
+		options:    options,
+		deviceRepo: deviceRepo,
+	}
 }
 
 // Compile 编译普通任务定义
@@ -52,7 +62,11 @@ func (c *NormalTaskCompiler) Supports(kind string) bool {
 
 // compileModeA 编译模式A：一组命令发送给所有设备
 func (c *NormalTaskCompiler) compileModeA(def *TaskDefinition, config *NormalTaskConfig) (*ExecutionPlan, error) {
-	deviceIPs := dedupeDeviceIPs(config.DeviceIPs)
+	deviceIPs, err := c.resolveTargetDeviceIPs(config.DeviceIPs, config.DeviceIDs)
+	if err != nil {
+		logger.Error("TaskCompiler", "-", "Mode A设备解析失败: task=%s, deviceIDs=%v, err=%v", def.Name, config.DeviceIDs, err)
+		return nil, fmt.Errorf("Mode A设备解析失败: %w", err)
+	}
 	logger.Debug("TaskCompiler", "-", "编译 Mode A: task=%s, deviceIDs=%d, deviceIPs=%d, commandGroupID=%s, directCommands=%d", def.Name, len(config.DeviceIDs), len(deviceIPs), config.CommandGroupID, len(config.Commands))
 	if len(deviceIPs) == 0 {
 		logger.Error("TaskCompiler", "-", "Mode A编译失败: task=%s, deviceIDs=%v, deviceIPs=%v, commandGroupID=%s", def.Name, config.DeviceIDs, config.DeviceIPs, config.CommandGroupID)
@@ -126,7 +140,10 @@ func (c *NormalTaskCompiler) compileModeB(def *TaskDefinition, config *NormalTas
 	errorMode := strings.ToLower(strings.TrimSpace(config.ErrorMode))
 
 	for itemIdx, item := range config.Items {
-		deviceIPs := dedupeDeviceIPs(item.DeviceIPs)
+		deviceIPs, err := c.resolveTargetDeviceIPs(item.DeviceIPs, item.DeviceIDs)
+		if err != nil {
+			return nil, fmt.Errorf("Mode B任务项 #%d 设备解析失败: %w", itemIdx+1, err)
+		}
 		commands := c.resolveItemCommands(&item)
 		if len(deviceIPs) > 0 && len(commands) == 0 {
 			return nil, fmt.Errorf("Mode B任务项 #%d 缺少可执行命令", itemIdx+1)
@@ -214,6 +231,43 @@ func (c *NormalTaskCompiler) resolveCommands(taskConfig *NormalTaskConfig) []str
 		return nil
 	}
 	return filterEmptyCommands(group.Commands)
+}
+
+// resolveTargetDeviceIPs 解析目标设备 IP：优先使用已解析的 deviceIPs；
+// 当 deviceIPs 为空且提供了 deviceIDs 时，若编译器配置了设备仓库则自动解析，否则返回明确错误而非误导性空设备报错。
+func (c *NormalTaskCompiler) resolveTargetDeviceIPs(deviceIPs []string, deviceIDs []uint) ([]string, error) {
+	ips := dedupeDeviceIPs(deviceIPs)
+	if len(ips) > 0 {
+		return ips, nil
+	}
+
+	validIDs := uniqueSortedUint(deviceIDs)
+	if len(validIDs) == 0 {
+		return nil, nil
+	}
+	if c.deviceRepo == nil {
+		return nil, fmt.Errorf("存在未解析的 deviceIDs (%v)，请先解析为 deviceIPs 或通过 TaskLaunchService 启动", validIDs)
+	}
+
+	resolved := make([]string, 0, len(validIDs))
+	var failedIDs []uint
+	for _, id := range validIDs {
+		device, err := c.deviceRepo.FindByID(id)
+		if err != nil || device == nil {
+			failedIDs = append(failedIDs, id)
+			continue
+		}
+		ip := strings.TrimSpace(device.IP)
+		if ip == "" {
+			failedIDs = append(failedIDs, id)
+			continue
+		}
+		resolved = append(resolved, ip)
+	}
+	if len(failedIDs) > 0 {
+		return nil, fmt.Errorf("存在无效或缺少管理IP的设备ID: %v", failedIDs)
+	}
+	return dedupeDeviceIPs(resolved), nil
 }
 
 // dedupeDeviceIPs 清洗并按首次出现顺序去重设备 IP（trim 后过滤空串）

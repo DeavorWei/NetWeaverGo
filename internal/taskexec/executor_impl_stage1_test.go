@@ -39,10 +39,23 @@ func TestDeviceCommandExecutor_Run_PartialFailureReturnsNil(t *testing.T) {
 	defer snapshotHub.Close()
 
 	deviceRepo := repository.NewMockDeviceRepository()
-	// 仅注册一台“不存在”设备 10.0.0.2（不入 repo）和一台空命令正常设备 10.0.0.1
+	// 10.0.0.1 通过 unitRunner 模拟执行成功；10.0.0.2 不在 repo 中，走真实 executeUnit 失败
 	deviceRepo.Devices[1] = models.DeviceAsset{ID: 1, IP: "10.0.0.1", Vendor: "huawei"}
 
-	exec := &DeviceCommandExecutor{repo: deviceRepo}
+	var exec *DeviceCommandExecutor
+	exec = &DeviceCommandExecutor{
+		repo: deviceRepo,
+		unitRunner: func(ctx RuntimeContext, stageID string, unit *UnitPlan, reportProgress func(doneSteps, totalSteps int)) (string, error) {
+			if unit.Target.Key == "10.0.0.1" {
+				handler := NewErrorHandler(ctx.RunID())
+				if err := completeUnitExecution(handler, ctx, unit.ID, string(UnitStatusCompleted), 1, "模拟成功", unit.Target.Key); err != nil {
+					return string(UnitStatusFailed), err
+				}
+				return string(UnitStatusCompleted), nil
+			}
+			return exec.executeUnit(ctx, stageID, unit, reportProgress)
+		},
+	}
 	now := time.Now()
 	run := &TaskRun{ID: "run-partial-test", Name: "partial", RunKind: string(RunKindNormal), Status: string(RunStatusRunning), CreatedAt: now, UpdatedAt: now}
 	require.NoError(t, taskRepo.CreateRun(context.Background(), run))

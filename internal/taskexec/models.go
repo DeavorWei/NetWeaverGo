@@ -23,7 +23,7 @@ type StagePlan struct {
 	Kind        string     `json:"kind"` // device_command / device_collect / parse / topology_build
 	Name        string     `json:"name"`
 	Order       int        `json:"order"`
-	Concurrency int        `json:"concurrency"` // 并发数，0表示不限制
+	Concurrency int        `json:"concurrency"` // 并发数（<=0 时默认回落为 10）
 	ErrorMode   string     `json:"errorMode,omitempty"`
 	Units       []UnitPlan `json:"units"`
 }
