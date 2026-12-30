@@ -11,14 +11,14 @@ if "%MODE%"=="" set "MODE=release"
 if /I "%MODE%"=="release" goto :mode_ok
 if /I "%MODE%"=="debug" goto :mode_ok
 echo Usage: build.bat [release^|debug]
-exit /b 1
+goto :fail
 :mode_ok
 
 for %%C in (go wails3 npm) do (
     where %%C >nul 2>nul
     if errorlevel 1 (
         echo [ERROR] %%C not found in PATH.
-        exit /b 1
+        goto :fail
     )
 )
 
@@ -138,4 +138,5 @@ cd /d "%ROOT%"
 del /Q "cmd\netweaver\*.syso" >nul 2>&1
 echo.
 echo [ERROR] Build failed.
+pause
 exit /b 1
