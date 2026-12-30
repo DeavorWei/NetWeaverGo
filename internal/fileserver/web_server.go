@@ -104,7 +104,7 @@ func (s *WebServer) Start(config *models.FileServerConfig) error {
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolHTTP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("HTTP 服务器已启动，监听 %s", addr),
+		Message:  formatServerStartedMessage("HTTP", ProtocolHTTP, bindHost, config.Port),
 	})
 
 	return nil

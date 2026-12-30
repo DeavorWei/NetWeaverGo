@@ -101,7 +101,7 @@ func (s *SFTPServer) Start(config *models.FileServerConfig) error {
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolSFTP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("SFTP 服务器已启动，监听 %s", addr),
+		Message:  formatServerStartedMessage("SFTP", ProtocolSFTP, bindHost, config.Port),
 	})
 
 	return nil

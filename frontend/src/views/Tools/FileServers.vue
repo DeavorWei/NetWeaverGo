@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Dialogs } from '@wailsio/runtime'
-import { FolderOpen } from '@lucide/vue'
+import { Check, Copy, FolderOpen, Globe, RefreshCw } from '@lucide/vue'
 import { Button, Checkbox, Input, PageHeader, Select } from '@/shared/components/ui'
 import { onDesktopEvent, type DesktopEventMap } from '@/shared/api/events'
 import { toast } from '@/shared/composables/useToast'
 import { getLogger } from '@/utils/logger'
 import * as FileServerService from '@/bindings/github.com/NetWeaverGo/core/internal/ui/fileserverservice'
+import type { LocalNetworkAddress } from '@/bindings/github.com/NetWeaverGo/core/internal/fileserver/models'
 import { FileServerConfig } from '@/bindings/github.com/NetWeaverGo/core/internal/models/models'
 
 const logger = getLogger()
@@ -24,6 +25,9 @@ interface LogEvent {
 const activeProtocol = ref<string>('sftp')
 const configs = ref<Record<string, FileServerConfig>>({})
 const runningStatus = ref<Record<string, boolean>>({ sftp: false, ftp: false, tftp: false, http: false })
+const localAddresses = ref<LocalNetworkAddress[]>([])
+const loadingAddresses = ref(false)
+const copiedEndpoint = ref<string | null>(null)
 const logs = ref<LogEvent[]>([])
 const maxLogs = 1000
 const autoScroll = ref(true)
@@ -33,6 +37,7 @@ function getDefaultConfig(protocol: string): FileServerConfig {
   const cfg = new FileServerConfig({
     protocol,
     enabled: false,
+    bindHost: '0.0.0.0',
     port: 2121,
     homeDir: '',
     username: 'huawei',
@@ -88,10 +93,98 @@ async function selectHomeDir() {
 }
 
 const currentConfig = computed(() => configs.value[activeProtocol.value])
+const currentBindHost = computed(() => currentConfig.value?.bindHost?.trim() || '0.0.0.0')
 const isRunning = computed(() => runningStatus.value[activeProtocol.value])
 const isFTP = computed(() => activeProtocol.value === 'ftp')
 const isHTTP = computed(() => activeProtocol.value === 'http')
 const httpAuthEnabled = ref(false)
+
+interface ConnectableEndpoint {
+  interfaceName: string
+  ip: string
+  address: string
+  url: string
+  isLoopback: boolean
+}
+
+const connectableEndpoints = computed<ConnectableEndpoint[]>(() => {
+  const port = Number(currentConfig.value?.port || 0)
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return []
+  }
+  const scheme = activeProtocol.value || 'sftp'
+  const bindHost = currentBindHost.value
+  const sourceAddresses: LocalNetworkAddress[] =
+    bindHost !== '0.0.0.0'
+      ? [{ interfaceName: '指定监听地址', ip: bindHost, isLoopback: bindHost === '127.0.0.1' }]
+      : localAddresses.value.length > 0
+        ? localAddresses.value
+        : [{ interfaceName: '本机回环', ip: '127.0.0.1', isLoopback: true }]
+
+  return sourceAddresses.map((item) => {
+    const address = `${item.ip}:${port}`
+    return {
+      interfaceName: item.interfaceName || (item.isLoopback ? '本机回环' : '本地网卡'),
+      ip: item.ip,
+      address,
+      url: `${scheme}://${address}`,
+      isLoopback: Boolean(item.isLoopback),
+    }
+  })
+})
+
+async function loadLocalAddresses(showToast = false) {
+  loadingAddresses.value = true
+  try {
+    const addrs = await FileServerService.GetLocalAddresses()
+    if (!isUnmounted) {
+      localAddresses.value = Array.isArray(addrs) ? addrs : []
+    }
+    if (showToast) {
+      toast.success('已刷新可连接地址')
+    }
+  } catch (err) {
+    logger.warn('获取本机网络地址失败', 'FileServers', err)
+    if (showToast) {
+      toast.error('刷新网络地址失败')
+    }
+  } finally {
+    if (!isUnmounted) {
+      loadingAddresses.value = false
+    }
+  }
+}
+
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyEndpoint(url: string) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(url)
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = url
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      document.body.removeChild(textarea)
+    }
+    copiedEndpoint.value = url
+    if (copiedTimer) {
+      clearTimeout(copiedTimer)
+    }
+    copiedTimer = setTimeout(() => {
+      copiedEndpoint.value = null
+      copiedTimer = null
+    }, 1500)
+    toast.success(`已复制地址: ${url}`)
+  } catch (err) {
+    logger.warn('复制连接地址失败', 'FileServers', err)
+    toast.error('复制地址失败')
+  }
+}
 
 const httpAuthOptions = [
   { label: '无认证', value: 'none' },
@@ -135,9 +228,10 @@ async function loadConfigAndStatus() {
 
 async function saveConfig() {
   if (!currentConfig.value) return
+  currentConfig.value.bindHost = '0.0.0.0'
   try {
     await FileServerService.SaveServerConfig(currentConfig.value)
-    logger.info(`保存文件服务器配置: protocol=${activeProtocol.value}, port=${currentConfig.value.port}`, 'FileServers')
+    logger.info(`保存文件服务器配置: protocol=${activeProtocol.value}, bindHost=${currentConfig.value.bindHost}, port=${currentConfig.value.port}`, 'FileServers')
     toast.success('配置已保存')
   } catch (err) {
     logger.error(`保存文件服务器配置失败: protocol=${activeProtocol.value}`, 'FileServers', err)
@@ -150,12 +244,14 @@ async function toggleServer() {
   const start = !isRunning.value
   try {
     if (start) {
+      currentConfig.value.bindHost = '0.0.0.0'
       await FileServerService.SaveServerConfig(currentConfig.value)
     }
     await FileServerService.ToggleServer(activeProtocol.value, start)
     runningStatus.value[activeProtocol.value] = start
 
     if (start) {
+      await loadLocalAddresses()
       const cfg = await FileServerService.GetServerConfig(activeProtocol.value)
       if (cfg) {
         configs.value[activeProtocol.value] = cfg
@@ -252,7 +348,7 @@ let isUnmounted = false
 
 onMounted(async () => {
   initConfigs()
-  await loadConfigAndStatus()
+  await Promise.all([loadConfigAndStatus(), loadLocalAddresses()])
   if (isUnmounted) return
   unlistenLogBatch = onDesktopEvent('fileserver:log-batch', (batch) => {
     handleLogBatch(batch)
@@ -261,6 +357,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isUnmounted = true
+  if (copiedTimer) {
+    clearTimeout(copiedTimer)
+    copiedTimer = null
+  }
   unlistenLogBatch?.()
   unlistenLogBatch = null
 })
@@ -275,7 +375,7 @@ onUnmounted(() => {
       <template #actions>
         <span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-text-secondary">
           <span class="size-1.5 rounded-full" :class="isRunning ? 'bg-success' : 'bg-text-muted/60'" aria-hidden="true" />
-          {{ isRunning ? '运行中' : '已停止' }} · 端口 <span class="font-mono tabular-nums">{{ currentConfig?.port || 0 }}</span>
+          {{ isRunning ? '运行中' : '已停止' }} · 监听 <span class="font-mono tabular-nums">{{ currentBindHost }}:{{ currentConfig?.port || 0 }}</span>
         </span>
       </template>
     </PageHeader>
@@ -388,6 +488,63 @@ onUnmounted(() => {
         <Button variant="outline" :disabled="!isRunning" @click="disconnectAll">
           断开所有连接
         </Button>
+      </div>
+
+      <!-- 可连接地址提示 -->
+      <div class="mt-4 rounded-lg border border-border/80 bg-muted/40 p-3" data-testid="connectable-addresses">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <Globe class="size-3.5 text-accent" aria-hidden="true" />
+            <span class="font-medium text-foreground">可连接地址</span>
+            <span class="text-text-secondary">
+              {{ isRunning ? `当前已监听 ${currentBindHost}:${currentConfig?.port || 0}（全网卡），以下地址可直接连接` : `启动后将监听 ${currentBindHost}:${currentConfig?.port || 0}（全网卡），可通过以下地址连接` }}
+            </span>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-7 px-2 text-xs text-text-secondary hover:text-foreground"
+            :disabled="loadingAddresses"
+            @click="loadLocalAddresses(true)"
+          >
+            <RefreshCw class="mr-1 size-3" :class="loadingAddresses ? 'animate-spin' : ''" aria-hidden="true" />
+            刷新地址
+          </Button>
+        </div>
+
+        <div v-if="connectableEndpoints.length === 0" class="text-xs text-text-muted">
+          请先配置有效端口号（1-65535）
+        </div>
+        <div v-else class="flex flex-wrap gap-2">
+          <button
+            v-for="endpoint in connectableEndpoints"
+            :key="endpoint.url"
+            type="button"
+            class="group inline-flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs transition-colors hover:border-accent/60 hover:bg-bg-hover/40"
+            :class="endpoint.isLoopback ? 'text-text-secondary' : 'text-foreground'"
+            :title="`点击复制 ${endpoint.url}`"
+            :aria-label="`复制连接地址 ${endpoint.url}`"
+            @click="copyEndpoint(endpoint.url)"
+          >
+            <span
+              class="rounded px-1.5 py-0.5 text-[11px] font-medium"
+              :class="endpoint.isLoopback ? 'bg-muted text-text-muted' : 'bg-accent/10 text-accent'"
+            >
+              {{ endpoint.interfaceName }}
+            </span>
+            <span class="font-mono tabular-nums">{{ endpoint.url }}</span>
+            <Check
+              v-if="copiedEndpoint === endpoint.url"
+              class="size-3.5 text-success"
+              aria-hidden="true"
+            />
+            <Copy
+              v-else
+              class="size-3.5 text-text-muted transition-colors group-hover:text-foreground"
+              aria-hidden="true"
+            />
+          </button>
+        </div>
       </div>
     </div>
 

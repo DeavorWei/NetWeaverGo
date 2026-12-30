@@ -95,7 +95,7 @@ func (s *TFTPServer) Start(config *models.FileServerConfig) error {
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolTFTP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("TFTP 服务器已启动，监听 %s", addr),
+		Message:  formatServerStartedMessage("TFTP", ProtocolTFTP, bindHost, config.Port),
 	})
 
 	return nil

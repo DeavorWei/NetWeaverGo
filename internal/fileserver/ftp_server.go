@@ -121,8 +121,8 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 	})
 
 	// 释放 s.mu 后再探测端口，避免阻塞 IsRunning/Stop 并杜绝与错误回调的锁竞争
-	addr := net.JoinHostPort(bindHost, strconv.Itoa(port))
-	if err := waitForPort(addr, 2*time.Second); err != nil {
+	probeAddr := resolveProbeAddr(bindHost, port)
+	if err := waitForPort(probeAddr, 2*time.Second); err != nil {
 		_ = srv.Stop()
 		s.mu.Lock()
 		if s.server == srv {
@@ -138,7 +138,7 @@ func (s *FTPServer) Start(config *models.FileServerConfig) error {
 		Level:    LogLevelSuccess,
 		Protocol: ProtocolFTP,
 		Action:   ActionConnect,
-		Message:  fmt.Sprintf("FTP 服务器已启动，监听 %s", addr),
+		Message:  formatServerStartedMessage("FTP", ProtocolFTP, bindHost, port),
 	})
 
 	return nil
@@ -286,8 +286,8 @@ func (s *FTPServer) DisconnectAll() error {
 	})
 
 	// 释放 s.mu 后等待重启完成
-	addr := net.JoinHostPort(bindHost, strconv.Itoa(port))
-	if err := waitForPort(addr, 2*time.Second); err != nil {
+	probeAddr := resolveProbeAddr(bindHost, port)
+	if err := waitForPort(probeAddr, 2*time.Second); err != nil {
 		_ = srv.Stop()
 		s.mu.Lock()
 		if s.server == srv {

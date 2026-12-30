@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/NetWeaverGo/core/internal/config"
@@ -63,8 +64,26 @@ func (s *FileServerService) ServiceStartup(ctx context.Context, options applicat
 			p.PublishFileServerLog(logEvent)
 		}
 	}))
+	s.normalizePersistedBindHosts()
 	logger.Info("FileServerService", "-", "文件服务器服务已启动")
 	return nil
+}
+
+// normalizePersistedBindHosts 将历史持久化配置中的非 0.0.0.0 监听地址（如 127.0.0.1 或空串）统一迁移为 0.0.0.0。
+func (s *FileServerService) normalizePersistedBindHosts() {
+	if s.db == nil {
+		return
+	}
+	res := s.db.Model(&models.FileServerConfig{}).
+		Where("bind_host IS NULL OR TRIM(bind_host) != ?", fileserver.DefaultBindHost).
+		Update("bind_host", fileserver.DefaultBindHost)
+	if res.Error != nil {
+		logger.Warn("FileServerService", "-", "迁移文件服务器历史监听地址失败: %v", res.Error)
+		return
+	}
+	if res.RowsAffected > 0 {
+		logger.Info("FileServerService", "-", "已将 %d 条历史文件服务器配置的监听地址迁移为 %s", res.RowsAffected, fileserver.DefaultBindHost)
+	}
 }
 
 // ServiceShutdown 先停止所有运行中的文件服务器，再在锁保护下关闭批量发布器，确保退出前刷出积压日志。
@@ -101,13 +120,24 @@ func (s *FileServerService) GetServerConfig(protocol string) (*models.FileServer
 		return nil, result.Error
 	}
 
-	logger.Verbose("FileServerService", "-", "找到 %s 配置: Port=%d, HomeDir=%s", protocol, cfg.Port, cfg.HomeDir)
+	if strings.TrimSpace(cfg.BindHost) != fileserver.DefaultBindHost {
+		oldHost := cfg.BindHost
+		cfg.BindHost = fileserver.DefaultBindHost
+		if err := s.db.Model(&cfg).Update("bind_host", cfg.BindHost).Error; err != nil {
+			logger.Warn("FileServerService", "-", "自动更新 %s 监听地址 (%q -> %s) 失败: %v", protocol, oldHost, cfg.BindHost, err)
+		} else {
+			logger.Info("FileServerService", "-", "已将 %s 监听地址从 %q 自动更新为 %s", protocol, oldHost, cfg.BindHost)
+		}
+	}
+
+	logger.Verbose("FileServerService", "-", "找到 %s 配置: BindHost=%s, Port=%d, HomeDir=%s", protocol, cfg.BindHost, cfg.Port, cfg.HomeDir)
 	return &cfg, nil
 }
 
 // SaveServerConfig 保存服务器配置
 func (s *FileServerService) SaveServerConfig(cfg models.FileServerConfig) error {
-	logger.Debug("FileServerService", "-", "SaveServerConfig 被调用: protocol=%s, port=%d, homeDir=%s", cfg.Protocol, cfg.Port, cfg.HomeDir)
+	cfg.BindHost = fileserver.DefaultBindHost
+	logger.Debug("FileServerService", "-", "SaveServerConfig 被调用: protocol=%s, bindHost=%s, port=%d, homeDir=%s", cfg.Protocol, cfg.BindHost, cfg.Port, cfg.HomeDir)
 
 	// 验证协议类型
 	if !isValidProtocol(cfg.Protocol) {
@@ -368,6 +398,14 @@ func (s *FileServerService) GetDefaultHomeDir() (string, error) {
 	defaultHome := defaultFileServerHomeDir()
 	logger.Verbose("FileServerService", "-", "返回独立默认根目录: %s", defaultHome)
 	return defaultHome, nil
+}
+
+// GetLocalAddresses 获取本机所有可连接的 IPv4 网络地址列表
+func (s *FileServerService) GetLocalAddresses() ([]fileserver.LocalNetworkAddress, error) {
+	logger.Debug("FileServerService", "-", "GetLocalAddresses 被调用")
+	addrs := fileserver.ListLocalIPv4Addresses()
+	logger.Verbose("FileServerService", "-", "GetLocalAddresses 返回 %d 个地址", len(addrs))
+	return addrs, nil
 }
 
 // StopAll 停止所有服务器（应用退出时调用）
