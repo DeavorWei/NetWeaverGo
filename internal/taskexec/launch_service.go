@@ -41,6 +41,7 @@ type CanonicalLaunchSpec struct {
 	Concurrency       int                  `json:"concurrency"`
 	TimeoutSec        int                  `json:"timeoutSec"`
 	EnableRawLog      bool                 `json:"enableRawLog"`
+	ErrorMode         string               `json:"errorMode,omitempty"`
 	TopologyVendor    string               `json:"topologyVendor,omitempty"`
 	AutoBuildTopology bool                 `json:"autoBuildTopology,omitempty"`
 	Normal            *CanonicalNormal     `json:"normal,omitempty"`
@@ -194,6 +195,7 @@ func (n *LaunchNormalizer) NormalizeTaskGroup(taskGroup *models.TaskGroup) (*Can
 		Concurrency:       taskGroup.MaxWorkers,
 		TimeoutSec:        taskGroup.Timeout,
 		EnableRawLog:      taskGroup.EnableRawLog,
+		ErrorMode:         strings.ToLower(strings.TrimSpace(taskGroup.ErrorMode)),
 		TopologyVendor:    strings.TrimSpace(taskGroup.TopologyVendor),
 		AutoBuildTopology: taskGroup.AutoBuildTopology,
 	}
@@ -269,6 +271,7 @@ func (n *LaunchNormalizer) normalizeNormal(taskGroup *models.TaskGroup) (*Canoni
 			ips, failedIDs := n.lookupDeviceIPs(item.DeviceIDs)
 			if len(failedIDs) > 0 {
 				logger.Warn("TaskLaunchService", "-", "普通任务(group)存在设备解析失败: taskGroupID=%d, failedDeviceIDs=%v", taskGroup.ID, failedIDs)
+				return nil, fmt.Errorf("普通任务(group)存在无效或缺少管理IP的设备ID: %v", failedIDs)
 			}
 			deviceIPs = append(deviceIPs, ips...)
 		}
@@ -280,7 +283,7 @@ func (n *LaunchNormalizer) normalizeNormal(taskGroup *models.TaskGroup) (*Canoni
 		logger.Verbose("TaskLaunchService", "-", "普通任务归一化完成(group): taskGroupID=%d, commandGroupID=%s, deviceIDs=%d, deviceIPs=%d, commands=%d", taskGroup.ID, normal.GroupCommandID, len(normal.DeviceIDs), len(normal.DeviceIPs), len(normal.GroupCommands))
 	case "binding":
 		items := make([]CanonicalNormalItem, 0, len(taskGroup.Items))
-		for _, item := range taskGroup.Items {
+		for itemIdx, item := range taskGroup.Items {
 			commands, commandGroupID, err := n.resolveTaskItemCommands(item)
 			if err != nil {
 				return nil, err
@@ -288,6 +291,7 @@ func (n *LaunchNormalizer) normalizeNormal(taskGroup *models.TaskGroup) (*Canoni
 			ips, failedIDs := n.lookupDeviceIPs(item.DeviceIDs)
 			if len(failedIDs) > 0 {
 				logger.Warn("TaskLaunchService", "-", "普通任务(binding)存在设备解析失败: taskGroupID=%d, failedDeviceIDs=%v", taskGroup.ID, failedIDs)
+				return nil, fmt.Errorf("普通任务(binding)任务项 #%d 存在无效或缺少管理IP的设备ID: %v", itemIdx+1, failedIDs)
 			}
 			items = append(items, CanonicalNormalItem{
 				DeviceIDs:      uniqueSortedUint(item.DeviceIDs),
@@ -648,6 +652,7 @@ func (s *TaskExecutionService) CreateTaskDefinitionFromLaunchSpec(spec *Canonica
 			Concurrency:    spec.Concurrency,
 			TimeoutSec:     spec.TimeoutSec,
 			EnableRawLog:   spec.EnableRawLog,
+			ErrorMode:      strings.ToLower(strings.TrimSpace(spec.ErrorMode)),
 		}
 		if mode == "binding" {
 			config.Items = make([]NormalTaskItem, 0, len(spec.Normal.Items))

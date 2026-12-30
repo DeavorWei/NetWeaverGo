@@ -453,6 +453,30 @@
           </div>
         </div>
 
+        <div v-if="selectedTaskType === 'normal'" class="space-y-1.5">
+          <label class="block text-xs font-medium text-text-secondary">错误处理策略</label>
+          <Select v-model="createModal.errorMode" :options="errorModeOptions" />
+          <p
+            v-if="createModal.errorMode === '' || createModal.errorMode === 'pause'"
+            class="text-[11px] text-muted-foreground"
+          >
+            挂起审批期间会占用并发槽；定时调度触发时将自动转为非阻塞处理。
+          </p>
+        </div>
+
+        <div v-if="selectedTaskType === 'normal'" class="space-y-1.5">
+          <label class="block text-xs font-medium text-text-secondary">单设备总超时（秒）</label>
+          <Input
+            v-model.number="createModal.timeout"
+            type="number"
+            min="0"
+            placeholder="默认 300，0 表示不限"
+          />
+          <p class="text-[11px] text-muted-foreground">
+            单台设备完整执行的总超时上限，0 表示不限；单条命令超时在系统设置中配置。
+          </p>
+        </div>
+
         <div class="bg-bg-panel border border-border rounded-lg p-3 space-y-2 w-full">
           <h4 class="text-sm font-medium">绑定预览</h4>
           <template v-if="selectedTaskType === 'normal' && normalMode === 'binding'">
@@ -673,7 +697,16 @@ const createModal = ref({
   tags: [] as string[],
   newTag: "",
   enableRawLog: false,
+  errorMode: "",
+  timeout: 300,
 });
+
+const errorModeOptions = [
+  { label: "跟随全局设置", value: "" },
+  { label: "挂起询问", value: "pause" },
+  { label: "跳过继续", value: "skip" },
+  { label: "终止执行", value: "abort" },
+];
 
 function generateDefaultName() {
   const now = new Date();
@@ -696,6 +729,8 @@ function openCreateModal() {
     tags: [],
     newTag: "",
     enableRawLog: false,
+    errorMode: "",
+    timeout: 300,
   };
 }
 
@@ -777,7 +812,16 @@ async function confirmCreate() {
       deviceGroup: "",
       commandGroup: isBindingMode ? "" : selectedCommandGroup.value?.name || "",
       maxWorkers: 10,
-      timeout: 60,
+      timeout:
+        selectedTaskType.value === "normal"
+          ? Math.max(
+              0,
+              Number.isFinite(Number(createModal.value.timeout))
+                ? Number(createModal.value.timeout)
+                : 300,
+            )
+          : 60,
+      errorMode: selectedTaskType.value === "normal" ? createModal.value.errorMode : "",
       taskType: selectedTaskType.value,
       topologyVendor:
         selectedTaskType.value === "topology" ? topologyVendor.value : "",

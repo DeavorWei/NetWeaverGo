@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/NetWeaverGo/core/internal/models"
 )
 
@@ -176,6 +178,7 @@ type TaskGroupListView struct {
 	TaskType            string            `json:"taskType"`
 	TopologyVendor      string            `json:"topologyVendor"`
 	AutoBuildTopology   bool              `json:"autoBuildTopology"`
+	ErrorMode           string            `json:"errorMode,omitempty"`
 	Mode                string            `json:"mode"`
 	Items               []models.TaskItem `json:"items"`
 	Status              string            `json:"status"`
@@ -208,6 +211,7 @@ type SaveTaskGroupRequest struct {
 	TopologyVendor         string                             `json:"topologyVendor"`
 	TopologyFieldOverrides []models.TopologyTaskFieldOverride `json:"topologyFieldOverrides"`
 	AutoBuildTopology      bool                               `json:"autoBuildTopology"`
+	ErrorMode              string                             `json:"errorMode,omitempty"`
 	Mode                   string                             `json:"mode"`
 	Items                  []models.TaskItem                  `json:"items"`
 	Tags                   []string                           `json:"tags"`
@@ -232,6 +236,7 @@ func (r SaveTaskGroupRequest) toModel() models.TaskGroup {
 		TaskType:              r.TaskType,
 		TopologyVendor:        r.TopologyVendor,
 		AutoBuildTopology:     r.AutoBuildTopology,
+		ErrorMode:             strings.ToLower(strings.TrimSpace(r.ErrorMode)),
 		Mode:                  r.Mode,
 		EnableRawLog:          r.EnableRawLog,
 		BackupSaveRootPath:    r.BackupSaveRootPath,

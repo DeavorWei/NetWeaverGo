@@ -57,17 +57,51 @@ func (e *DeviceExecutor) ExecutePlaybookWithReport(
 	return e.executeInternal(ctx, plan, eventCallback)
 }
 
+// ExecutePlannedCommandsWithReport 执行已规划命令并返回完整报告。
+// 与 ExecutePlaybookWithReport 相比，保留每个 PlannedCommand 的 Key（CommandKey），
+// 避免任务项命令标识被 cmd_<index> 覆盖，从而保证步骤级归因。
+func (e *DeviceExecutor) ExecutePlannedCommandsWithReport(
+	ctx context.Context,
+	plannedCmds []PlannedCommand,
+	cmdTimeout time.Duration,
+	eventCallback func(event ExecutionEvent),
+) (*ExecutionReport, error) {
+	logger.Debug("Executor", e.IP, "开始执行 Playbook (%d 条)", len(plannedCmds))
+	if e.conn == nil && e.Client == nil {
+		return nil, fmt.Errorf("执行器未安全建连")
+	}
+
+	plan := e.buildPlaybookPlanFromPlanned(plannedCmds, cmdTimeout)
+	return e.executeInternal(ctx, plan, eventCallback)
+}
+
 func (e *DeviceExecutor) buildPlaybookPlan(commands []string, cmdTimeout time.Duration) ExecutionPlan {
 	// Leave PlannedCommand.Timeout == 0 so deviceProfile.Commands[spec].TimeoutSec
 	// takes precedence over the playbook default timeout (4-tier precedence).
 	plannedCmds := make([]PlannedCommand, len(commands))
 	for i, cmd := range commands {
 		plannedCmds[i] = PlannedCommand{
-			Key:             fmt.Sprintf("cmd_%d", i),
-			Command:         cmd,
-			Timeout:         0,
-			ContinueOnError: true,
+			Key:     fmt.Sprintf("cmd_%d", i),
+			Command: cmd,
+			Timeout: 0,
 		}
+	}
+	return e.buildPlaybookPlanFromPlanned(plannedCmds, cmdTimeout)
+}
+
+// buildPlaybookPlanFromPlanned 从已规划命令构建 Playbook 计划。
+// 保留传入的 PlannedCommand.Key（仅当为空时回退为 cmd_<index>）以及原 Timeout 值；
+// Timeout 为 0 时仍由 runner 按 画像 > 计划默认 的 4 档优先级解析。
+func (e *DeviceExecutor) buildPlaybookPlanFromPlanned(plannedCmds []PlannedCommand, cmdTimeout time.Duration) ExecutionPlan {
+	commands := make([]PlannedCommand, len(plannedCmds))
+	for i, cmd := range plannedCmds {
+		key := cmd.Key
+		if key == "" {
+			key = fmt.Sprintf("cmd_%d", i)
+		}
+		planned := cmd
+		planned.Key = key
+		commands[i] = planned
 	}
 
 	continueOnCmdError := true
@@ -76,7 +110,7 @@ func (e *DeviceExecutor) buildPlaybookPlan(commands []string, cmdTimeout time.Du
 	}
 	return ExecutionPlan{
 		Name:                  "playbook",
-		Commands:              plannedCmds,
+		Commands:              commands,
 		DefaultTimeout:        cmdTimeout,
 		ContinueOnCmdError:    continueOnCmdError,
 		AbortOnTransportErr:   true,
@@ -108,7 +142,7 @@ func (e *DeviceExecutor) ExecuteCommandSync(ctx context.Context, cmd string, def
 	plan := ExecutionPlan{
 		Name: "single-cmd",
 		Commands: []PlannedCommand{
-			{Key: "cmd", Command: cmd, Timeout: defaultTimeout, ContinueOnError: true},
+			{Key: "cmd", Command: cmd, Timeout: defaultTimeout},
 		},
 		DefaultTimeout:        defaultTimeout,
 		ContinueOnCmdError:    true,

@@ -22,11 +22,10 @@ func (e *DeviceExecutor) buildInitCommandGroups(commands []PlannedCommand) (preC
 			continue
 		}
 		preCmds = append(preCmds, PlannedCommand{
-			Key:             fmt.Sprintf("__init_pre_%d", i),
-			Command:         cmd,
-			Timeout:         initTimeout,
-			ContinueOnError: false,
-			StopOnError:     true,
+			Key:         fmt.Sprintf("__init_pre_%d", i),
+			Command:     cmd,
+			Timeout:     initTimeout,
+			StopOnError: true,
 		})
 	}
 
@@ -37,10 +36,9 @@ func (e *DeviceExecutor) buildInitCommandGroups(commands []PlannedCommand) (preC
 				continue
 			}
 			disablePagerCmds = append(disablePagerCmds, PlannedCommand{
-				Key:             fmt.Sprintf("__init_disable_pager_%d", i),
-				Command:         cmd,
-				Timeout:         initTimeout,
-				ContinueOnError: true,
+				Key:     fmt.Sprintf("__init_disable_pager_%d", i),
+				Command: cmd,
+				Timeout: initTimeout,
 			})
 		}
 		for i, cmd := range e.deviceProfile.Init.ExtraCommands {
@@ -49,10 +47,9 @@ func (e *DeviceExecutor) buildInitCommandGroups(commands []PlannedCommand) (preC
 				continue
 			}
 			extraCmds = append(extraCmds, PlannedCommand{
-				Key:             fmt.Sprintf("__init_extra_%d", i),
-				Command:         cmd,
-				Timeout:         initTimeout,
-				ContinueOnError: true,
+				Key:     fmt.Sprintf("__init_extra_%d", i),
+				Command: cmd,
+				Timeout: initTimeout,
 			})
 		}
 	}

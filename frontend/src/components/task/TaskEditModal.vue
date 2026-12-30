@@ -159,9 +159,22 @@
                 <Input v-model.number="executionForm.maxWorkers" type="number" min="1" />
               </div>
               <div class="space-y-1">
-                <label class="block text-xs font-medium text-text-secondary">全局超时(秒)</label>
-                <Input v-model.number="executionForm.timeout" type="number" min="1" />
+                <label class="flex items-center gap-1 text-xs font-medium text-text-secondary">
+                  单设备总超时(秒)
+                  <HelpTip text="单台设备执行完整任务的总超时上限（0 表示不限）；单条命令超时请在系统设置中配置。" />
+                </label>
+                <Input v-model.number="executionForm.timeout" type="number" min="0" placeholder="0 表示不限" />
               </div>
+            </div>
+            <div v-if="!isTopologyTaskValue && !isBackupTaskValue" class="space-y-1">
+              <label class="block text-xs font-medium text-text-secondary">错误处理策略</label>
+              <Select v-model="executionForm.errorMode" :options="errorModeOptions" />
+              <p
+                v-if="executionForm.errorMode === '' || executionForm.errorMode === 'pause'"
+                class="text-[11px] text-muted-foreground"
+              >
+                挂起审批期间会占用并发槽；定时调度触发时将自动转为非阻塞处理。
+              </p>
             </div>
             <div class="flex items-center justify-between gap-3 rounded-lg border border-border/80 bg-card px-3 py-2.5">
               <div class="min-w-0">
@@ -743,6 +756,7 @@ import type {
 } from '../../services/api'
 import BindingItemsEditor from './BindingItemsEditor.vue'
 import DeviceSelectorModal from './DeviceSelectorModal.vue'
+import HelpTip from '../common/HelpTip.vue'
 import {
   bindingDraftsToTaskItems,
   createEmptyBindingDraft,
@@ -787,8 +801,16 @@ const form = reactive({
 
 const executionForm = reactive({
   maxWorkers: 10,
-  timeout: 60,
+  timeout: 300,
+  errorMode: '',
 })
+
+const errorModeOptions = [
+  { label: '跟随全局设置', value: '' },
+  { label: '挂起询问（阻塞审批）', value: 'pause' },
+  { label: '跳过继续', value: 'skip' },
+  { label: '终止执行', value: 'abort' },
+]
 
 const topologyForm = reactive({
   vendor: '',
@@ -1027,7 +1049,11 @@ function hydrateForm(task: TaskGroup) {
   form.tags = [...task.tags]
   form.enableRawLog = Boolean(task.enableRawLog)
   executionForm.maxWorkers = Number(task.maxWorkers || 10)
-  executionForm.timeout = Number(task.timeout || 60)
+  executionForm.timeout =
+    typeof task.timeout === 'number' && Number.isFinite(task.timeout) && task.timeout >= 0
+      ? task.timeout
+      : 300
+  executionForm.errorMode = String((task as { errorMode?: string }).errorMode || '')
   topologyForm.vendor = task.topologyVendor || ''
   topologyForm.autoBuildTopology = Boolean(task.autoBuildTopology)
   topologyOverrides.value = cloneTopologyOverrides(topologyTask.topologyFieldOverrides)
@@ -1238,8 +1264,9 @@ function submit() {
     activeTab.value = 'basic'
     return
   }
-  if (executionForm.timeout <= 0) {
-    formError.value = '超时时间必须大于 0'
+  executionForm.timeout = Number(executionForm.timeout)
+  if (!Number.isFinite(executionForm.timeout) || executionForm.timeout < 0) {
+    formError.value = '单设备总超时不能小于 0（0 表示不限）'
     activeTab.value = 'basic'
     return
   }
@@ -1328,6 +1355,9 @@ function submit() {
     commandGroup: props.task.commandGroup,
     maxWorkers: executionForm.maxWorkers,
     timeout: executionForm.timeout,
+    errorMode: (!isTopologyTaskValue.value && !isBackupTaskValue.value)
+      ? executionForm.errorMode
+      : '',
     taskType: props.task.taskType,
     topologyVendor: isTopologyTaskValue.value
       ? topologyForm.vendor

@@ -178,9 +178,9 @@ func TestRunner_ConfigViewGuard_BlocksChildCommandsEvenUnderContinue(t *testing.
 	rep, err := e.ExecutePlan(context.Background(), ExecutionPlan{
 		Name: "config-push",
 		Commands: []PlannedCommand{
-			{Key: "sys", Command: "system-view", ContinueOnError: true},
-			{Key: "intf", Command: "interface GE0/0/99", ContinueOnError: true},
-			{Key: "shut", Command: "shutdown", ContinueOnError: true},
+			{Key: "sys", Command: "system-view"},
+			{Key: "intf", Command: "interface GE0/0/99"},
+			{Key: "shut", Command: "shutdown"},
 		},
 		ContinueOnCmdError:    true,
 		AbortOnTransportErr:   true,
@@ -223,7 +223,7 @@ func TestRunner_LastCommandRiskBlock_NoDeadlock(t *testing.T) {
 	rep, err := e.ExecutePlan(ctx, ExecutionPlan{
 		Name: "last-blocked",
 		Commands: []PlannedCommand{
-			{Key: "fmt", Command: "format flash:", ContinueOnError: true},
+			{Key: "fmt", Command: "format flash:"},
 		},
 		ContinueOnCmdError:    true,
 		AbortOnTransportErr:   true,

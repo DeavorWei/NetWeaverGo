@@ -50,6 +50,7 @@ func TestSaveTaskGroupRequestJSONContractHasNoTimeFields(t *testing.T) {
 		"topologyVendor":         true,
 		"topologyFieldOverrides": true,
 		"autoBuildTopology":      true,
+		"errorMode":              true,
 		"mode":                   true,
 		"items":                  true,
 		"tags":                   true,
@@ -75,7 +76,7 @@ func TestSaveTaskGroupRequestJSONContractHasNoTimeFields(t *testing.T) {
 		"scheduleError":      true,
 	}
 
-	require.Equal(t, 19, typ.NumField(), "SaveTaskGroupRequest 必须且仅包含 19 个业务配置字段")
+	require.Equal(t, 20, typ.NumField(), "SaveTaskGroupRequest 必须且仅包含 20 个业务配置字段")
 	seenTags := make(map[string]bool, typ.NumField())
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)

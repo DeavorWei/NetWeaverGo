@@ -49,6 +49,8 @@ export interface UnitSnapshot {
   kind: string
   targetType: string
   targetKey: string
+  /** 子任务标签（模式 B 同设备拆分独立 Unit 时用于区分） */
+  unitLabel?: string
   status: string
   progress: number
   totalSteps: number
@@ -146,5 +148,4 @@ export const StatusBgClasses: Record<string, string> = {
   'aborted': 'bg-error/20',
   'skipped': 'bg-bg-panel'
 }
-
 

@@ -10,7 +10,7 @@
         <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
           <span>共 {{ modelValue.length }} 个子任务 · {{ validation.uniqueDeviceCount }} 台设备</span>
           <Badge v-if="validation.duplicateDeviceCount > 0" size="sm" variant="info">
-            {{ validation.duplicateDeviceCount }} 台合并
+            {{ validation.duplicateDeviceCount }} 台串行
           </Badge>
         </div>
         <div class="flex items-center gap-1.5">
@@ -88,7 +88,7 @@
               {{ statusFor(entry.index)?.sourceLabel ?? '待配置命令' }}
             </span>
             <Badge v-if="itemHasDuplicateDevice(entry.index)" size="sm" variant="info" class="px-1 text-[10px] leading-4">
-              含合并
+              含串行
             </Badge>
           </div>
 
@@ -365,7 +365,7 @@
                 v-if="currentMergedDeviceCount > 0"
                 class="shrink-0 text-[11px] text-muted-foreground"
               >
-                含 {{ currentMergedDeviceCount }} 台跨子任务设备，执行时将按子任务顺序在单会话内合并下发
+                含 {{ currentMergedDeviceCount }} 台跨子任务设备，执行时将按子任务顺序依次建立独立会话串行执行
               </div>
             </div>
           </template>
@@ -383,7 +383,7 @@
                 有效命令 {{ currentStatus?.commandCount ?? 0 }} 条 · 每行一条，保存时自动忽略空行
               </span>
               <span v-if="currentMergedDeviceCount > 0">
-                含 {{ currentMergedDeviceCount }} 台跨子任务设备，执行时将按子任务顺序在单会话内合并下发
+                含 {{ currentMergedDeviceCount }} 台跨子任务设备，执行时将按子任务顺序依次建立独立会话串行执行
               </span>
             </div>
           </template>
@@ -411,7 +411,7 @@
   <Dialog v-model:open="conflictDialogOpen" title="检测到重复设备" size="md">
     <div class="space-y-3">
       <Alert variant="warning">
-        以下设备已存在于其他子任务中。同一设备若保留在多个子任务中，执行时将在同一会话按子任务顺序合并下发。
+        以下设备已存在于其他子任务中。同一设备若保留在多个子任务中，执行时将按子任务顺序依次建立独立会话串行执行，避免跨子任务视图互相影响。
       </Alert>
       <div data-testid="conflict-device-list" class="scrollbar-custom max-h-48 space-y-1.5 overflow-y-auto">
         <div
@@ -639,7 +639,7 @@ const conflictSkipDisabled = computed(() => {
   return pending.devices.every((device) => conflictIDs.has(device.id))
 })
 const conflictConfirmLabel = computed(() =>
-  pendingConflict.value?.mode === 'split' ? '仍作为新子任务添加' : '仍然绑定（按顺序合并）',
+  pendingConflict.value?.mode === 'split' ? '仍作为新子任务添加' : '仍然绑定（按顺序串行）',
 )
 
 watch(conflictDialogOpen, (open) => {
@@ -725,7 +725,7 @@ function duplicateChipTooltip(deviceID: number): string {
   const labels = duplicateIndicesFor(deviceID)
     .map((index) => '#' + (index + 1))
     .join('、')
-  return '同时位于子任务 ' + labels + '，执行时将在同一会话按顺序合并下发'
+  return '同时位于子任务 ' + labels + '，执行时将按子任务顺序依次建立独立会话串行执行'
 }
 
 function updateCurrent(patch: Partial<BindingDraftItem>): void {

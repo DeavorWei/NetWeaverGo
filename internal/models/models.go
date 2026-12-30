@@ -144,9 +144,11 @@ type GlobalSettings struct {
 	StorageRoot    string `json:"storageRoot"`    // 统一数据根目录
 	ErrorMode      string `json:"errorMode"`      // "pause" | "skip" | "abort"
 
-	// 调试日志开关
-	Debug   bool `json:"debug"`   // 启用 DEBUG 级别日志
-	Verbose bool `json:"verbose"` // 启用 VERBOSE 级别日志（包含详细调试信息）
+	// 调试日志开关与程序运行日志归档保留策略（仅作用于 app.log / frontend.log，不包含任务执行日志）
+	Debug               bool `json:"debug"`                                              // 启用 DEBUG 级别日志
+	Verbose             bool `json:"verbose"`                                            // 启用 VERBOSE 级别日志（包含详细调试信息）
+	LogRetentionDays    int  `json:"logRetentionDays" gorm:"not null;default:30"`        // 历史运行日志保存周期（天），0 表示永久保留
+	LogMaxArchiveSizeMB int  `json:"logMaxArchiveSizeMB" gorm:"not null;default:200"`    // logfiles 历史日志总容量上限（MB），0 表示不限制
 
 	// SSH算法配置
 	SSHAlgorithms SSHAlgorithmSettings `json:"sshAlgorithms" gorm:"type:text;serializer:json"`
@@ -177,6 +179,9 @@ type GlobalSettings struct {
 
 	// 巡检编排模式：single（默认，单阶段内联） | three_stage（采集/解析/判定三阶段）
 	InspectionPipelineMode string `json:"inspectionPipelineMode"`
+
+	// 挂起审批等待超时秒数（默认 300 秒）
+	SuspendTimeoutSec int `json:"suspendTimeoutSec"`
 }
 
 // TableName 指定表名
@@ -221,6 +226,7 @@ type TaskGroup struct {
 	TopologyVendor         string                      `json:"topologyVendor"` // 拓扑采集厂商（可选，空=自动）
 	TopologyFieldOverrides []TopologyTaskFieldOverride `json:"topologyFieldOverrides" gorm:"serializer:json"`
 	AutoBuildTopology      bool                        `json:"autoBuildTopology"`            // 拓扑采集完成后自动构建拓扑
+	ErrorMode              string                      `json:"errorMode"`                    // 任务级错误处理模式："" 跟随全局 / "pause" / "skip" / "abort"
 	Mode                   string                      `json:"mode"`                         // "group" 模式A | "binding" 模式B
 	Items                  []TaskItem                  `json:"items" gorm:"serializer:json"` // 任务项列表
 	Status                 string                      `json:"status"`                       // "pending" | "running" | "completed" | "failed"

@@ -24,6 +24,7 @@ type StagePlan struct {
 	Name        string     `json:"name"`
 	Order       int        `json:"order"`
 	Concurrency int        `json:"concurrency"` // 并发数，0表示不限制
+	ErrorMode   string     `json:"errorMode,omitempty"`
 	Units       []UnitPlan `json:"units"`
 }
 
@@ -32,6 +33,8 @@ type UnitPlan struct {
 	ID            string        `json:"id"`
 	Kind          string        `json:"kind"` // device / run / dataset
 	Target        TargetRef     `json:"target"`
+	Label         string        `json:"label,omitempty"` // 子任务项标签（模式 B 用于标识所属任务项，模式 A 为空）
+	ErrorMode     string        `json:"errorMode,omitempty"`
 	Timeout       time.Duration `json:"timeout"`
 	Steps         []StepPlan    `json:"steps"`
 	InitialStatus string        `json:"initialStatus,omitempty"`
@@ -132,10 +135,11 @@ type TaskRunUnit struct {
 	ID             string `gorm:"primaryKey" json:"id"`
 	TaskRunID      string `gorm:"index" json:"taskRunId"`
 	TaskRunStageID string `gorm:"index" json:"taskRunStageId"`
-	UnitKind       string `json:"unitKind"`   // device / run / dataset
-	TargetType     string `json:"targetType"` // device_ip / task_run / dataset_key
-	TargetKey      string `json:"targetKey"`  // 目标标识
-	Status         string `json:"status"`     // pending / running / completed / partial / failed / cancelled
+	UnitKind       string `json:"unitKind"`            // device / run / dataset
+	TargetType     string `json:"targetType"`          // device_ip / task_run / dataset_key
+	TargetKey      string `json:"targetKey"`           // 目标标识
+	UnitLabel      string `json:"unitLabel,omitempty"` // 子任务项标签（模式 B 归因，老数据为空串）
+	Status         string `json:"status"`              // pending / running / completed / partial / failed / cancelled
 	TotalSteps     int    `json:"totalSteps"`
 	DoneSteps      int    `json:"doneSteps"`
 	ErrorMessage   string `json:"errorMessage"`

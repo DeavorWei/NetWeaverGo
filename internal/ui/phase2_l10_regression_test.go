@@ -41,6 +41,7 @@ func TestDeleteTaskGroupUnregistersSchedule(t *testing.T) {
 		Name:            "l10-scheduled-group",
 		TaskType:        "normal",
 		Mode:            "group",
+		Items:           []models.TaskItem{{DeviceIDs: []uint{1}, Commands: []string{"display version"}}},
 		ScheduleEnabled: true,
 		ScheduleType:    "cron",
 		CronExpression:  "*/5 * * * *",

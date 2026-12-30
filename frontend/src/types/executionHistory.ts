@@ -15,6 +15,8 @@ export type FileType = 'detail' | 'raw' | 'summary' | 'journal' | 'report'
 // 设备执行详情（与后端 DeviceExecutionView 对应）
 export interface DeviceExecutionView {
   unitId: string
+  /** 子任务标签（模式 B 同设备拆分独立 Unit 时用于区分） */
+  unitLabel?: string
   deviceIp: string
   status: string // Changed to string to match Wails generated models
   progress: number // 0-100

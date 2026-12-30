@@ -342,12 +342,8 @@ func TestNormalizeTaskGroup_ModeBMixedCommandSourcesEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, plan.Stages, 1)
 	units := plan.Stages[0].Units
-	require.Len(t, units, 3)
+	require.Len(t, units, 4)
 
-	unitsByIP := make(map[string]UnitPlan, len(units))
-	for _, unit := range units {
-		unitsByIP[unit.Target.Key] = unit
-	}
 	stepCommands := func(unit UnitPlan) []string {
 		cmds := make([]string, 0, len(unit.Steps))
 		for _, step := range unit.Steps {
@@ -356,18 +352,25 @@ func TestNormalizeTaskGroup_ModeBMixedCommandSourcesEndToEnd(t *testing.T) {
 		return cmds
 	}
 
-	combined := append(append([]string{}, groupCommands...), customCommands...)
-	unit1, ok := unitsByIP["10.0.0.1"]
-	require.True(t, ok, "设备 1 应合并为单个 Unit")
-	assert.Equal(t, combined, stepCommands(unit1), "设备 1 命令顺序应为命令组命令 → 自定义命令")
+	groupLabel := fmt.Sprintf("子任务 #1 (命令组 %d)", seededID)
 
-	unit2, ok := unitsByIP["10.0.0.2"]
-	require.True(t, ok, "设备 2 应存在 Unit")
-	assert.Equal(t, groupCommands, stepCommands(unit2), "设备 2 仅执行命令组命令")
+	// 任务项 1（命令组）：10.0.0.1、10.0.0.2 各自独立 Unit
+	assert.Equal(t, "10.0.0.1", units[0].Target.Key)
+	assert.Equal(t, groupLabel, units[0].Label)
+	assert.Equal(t, groupCommands, stepCommands(units[0]))
 
-	unit3, ok := unitsByIP["10.0.0.3"]
-	require.True(t, ok, "设备 3 应存在 Unit")
-	assert.Equal(t, customCommands, stepCommands(unit3), "设备 3 仅执行自定义命令")
+	assert.Equal(t, "10.0.0.2", units[1].Target.Key)
+	assert.Equal(t, groupLabel, units[1].Label)
+	assert.Equal(t, groupCommands, stepCommands(units[1]))
+
+	// 任务项 2（自定义命令）：10.0.0.1、10.0.0.3 各自独立 Unit，不与任务项 1 合并
+	assert.Equal(t, "10.0.0.1", units[2].Target.Key)
+	assert.Equal(t, "子任务 #2", units[2].Label)
+	assert.Equal(t, customCommands, stepCommands(units[2]))
+
+	assert.Equal(t, "10.0.0.3", units[3].Target.Key)
+	assert.Equal(t, "子任务 #2", units[3].Label)
+	assert.Equal(t, customCommands, stepCommands(units[3]))
 }
 
 func TestNormalizeTaskGroup_ModeBRejectsMissingCommandGroup(t *testing.T) {

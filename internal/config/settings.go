@@ -21,10 +21,12 @@ func DefaultSettings() models.GlobalSettings {
 		ConnectTimeout:    "10s",
 		CommandTimeout:    "30s",
 		StorageRoot:       GetPathManager().GetStorageRoot(),
-		ErrorMode:         "pause",
-		Debug:             false,
-		Verbose:           false,
-		SSHHostKeyPolicy:  "accept_new",
+		ErrorMode:           "pause",
+		Debug:               false,
+		Verbose:             false,
+		LogRetentionDays:    logger.DefaultLogRetentionDays,
+		LogMaxArchiveSizeMB: logger.DefaultLogMaxArchiveSizeMB,
+		SSHHostKeyPolicy:    "accept_new",
 		SSHKnownHostsPath: GetPathManager().GetSSHKnownHostsPath(),
 		SSHAlgorithms: models.SSHAlgorithmSettings{
 			PresetMode: "secure", // 默认使用安全模式
@@ -48,6 +50,9 @@ func DefaultSettings() models.GlobalSettings {
 
 		// 巡检编排模式：默认 single（对齐红线 6：自动/新编排默认最保守档）
 		InspectionPipelineMode: "single",
+
+		// 挂起审批等待超时默认 300 秒（5 分钟）
+		SuspendTimeoutSec: 300,
 	}
 }
 
@@ -90,8 +95,9 @@ func loadSettingsFromDB() (*models.GlobalSettings, bool, error) {
 				logger.Error("Config", "-", "写入默认全局设置失败: %v", createErr)
 				return nil, false, createErr
 			}
-			// 应用默认调试设置
+			// 应用默认调试与日志保留设置
 			ApplyDebugSettings(st.Debug, st.Verbose)
+			ApplyLogRetentionSettings(st.LogRetentionDays, st.LogMaxArchiveSizeMB)
 			return &st, true, nil
 		}
 		logger.Error("Config", "-", "从数据库加载全局设置失败: %v", err)
@@ -119,9 +125,19 @@ func loadSettingsFromDB() (*models.GlobalSettings, bool, error) {
 	if st.RawBufferLimitMB <= 0 {
 		st.RawBufferLimitMB = 8
 	}
+	if st.SuspendTimeoutSec <= 0 {
+		st.SuspendTimeoutSec = 300
+	}
+	if st.LogRetentionDays < 0 {
+		st.LogRetentionDays = logger.DefaultLogRetentionDays
+	}
+	if st.LogMaxArchiveSizeMB < 0 {
+		st.LogMaxArchiveSizeMB = logger.DefaultLogMaxArchiveSizeMB
+	}
 
-	// 应用数据库中的调试设置
+	// 应用数据库中的调试与日志保留设置
 	ApplyDebugSettings(st.Debug, st.Verbose)
+	ApplyLogRetentionSettings(st.LogRetentionDays, st.LogMaxArchiveSizeMB)
 	return &st, false, nil
 }
 
@@ -152,6 +168,32 @@ func ApplyDebugSettings(debug, verbose bool) {
 
 	if prevDebug != newDebug || prevVerbose != newVerbose {
 		logger.Info("Config", "-", "日志级别已更新: debug=%v, verbose=%v", newDebug, newVerbose)
+	}
+}
+
+// ApplyLogRetentionSettings 应用程序运行日志归档保留策略并立即执行一次清理
+func ApplyLogRetentionSettings(retentionDays, maxArchiveSizeMB int) {
+	if retentionDays < 0 {
+		retentionDays = 0
+	}
+	if maxArchiveSizeMB < 0 {
+		maxArchiveSizeMB = 0
+	}
+
+	prev := logger.GetLogRetentionPolicy()
+	next := logger.LogRetentionPolicy{
+		RetentionDays:    retentionDays,
+		MaxArchiveSizeMB: maxArchiveSizeMB,
+	}
+	logger.SetLogRetentionPolicy(next)
+
+	if prev != next {
+		logger.Info("Config", "-", "程序运行日志保留策略已更新: retentionDays=%d, maxArchiveSizeMB=%d",
+			next.RetentionDays, next.MaxArchiveSizeMB)
+	}
+
+	if err := logger.CleanupActiveLogArchives(); err != nil {
+		logger.Warn("Config", "-", "清理程序运行历史日志失败: %v", err)
 	}
 }
 
@@ -190,6 +232,15 @@ func SaveSettings(settings models.GlobalSettings) error {
 	if strings.TrimSpace(settings.SSHKnownHostsPath) == "" {
 		settings.SSHKnownHostsPath = GetPathManager().GetSSHKnownHostsPath()
 	}
+	if settings.SuspendTimeoutSec <= 0 {
+		settings.SuspendTimeoutSec = 300
+	}
+	if settings.LogRetentionDays < 0 {
+		settings.LogRetentionDays = 0
+	}
+	if settings.LogMaxArchiveSizeMB < 0 {
+		settings.LogMaxArchiveSizeMB = 0
+	}
 
 	settings.ID = 1
 	err := DB.Save(&settings).Error
@@ -222,8 +273,9 @@ func SaveSettings(settings models.GlobalSettings) error {
 		logger.Info("Config", "-", "存储根目录已更新: oldRoot=%s, newRoot=%s", currentStorageRoot, settings.StorageRoot)
 	}
 
-	// 保存后立即应用调试设置
+	// 保存后立即应用调试与程序运行日志保留设置
 	ApplyDebugSettings(settings.Debug, settings.Verbose)
+	ApplyLogRetentionSettings(settings.LogRetentionDays, settings.LogMaxArchiveSizeMB)
 
 	settingsMu.Lock()
 	cachedSettings = &settings

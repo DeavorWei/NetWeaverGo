@@ -99,6 +99,20 @@ func buildDeviceExecutorOptions(
 	errorMode string,
 	profileOverride *config.DeviceProfile,
 ) (executor.ExecutorOptions, error) {
+	return buildDeviceExecutorOptionsWithUnattended(repo, device, settings, logSession, runID, errorMode, profileOverride, false)
+}
+
+// buildDeviceExecutorOptionsWithUnattended 在 buildDeviceExecutorOptions 基础上支持无人值守决策策略。
+func buildDeviceExecutorOptionsWithUnattended(
+	repo repository.DeviceRepository,
+	device *models.DeviceAsset,
+	settings *models.GlobalSettings,
+	logSession *report.DeviceLogSession,
+	runID string,
+	errorMode string,
+	profileOverride *config.DeviceProfile,
+	unattended bool,
+) (executor.ExecutorOptions, error) {
 	if device == nil {
 		return executor.ExecutorOptions{}, fmt.Errorf("device is nil")
 	}
@@ -131,8 +145,8 @@ func buildDeviceExecutorOptions(
 		ErrorMode:     errorMode,
 	}
 	if errorMode != "" {
-		opts.DecisionHandler = BuildDefaultDecisionHandler(runID, errorMode)
-		opts.SuspendHandler = BuildDefaultSuspendHandler(runID, errorMode)
+		opts.DecisionHandler = BuildDecisionHandlerWithMode(runID, errorMode, unattended)
+		opts.SuspendHandler = BuildSuspendHandlerWithMode(runID, errorMode, unattended)
 	}
 	if logger.IsDebugEnabled() || logger.IsVerboseEnabled() {
 		logger.Debug("TaskExec", runID, "已解析设备连接配置: device=%s, mode=%s, vendor=%s, protocol=%s, hasJumpHost=%t, hasProxy=%t, hasProfile=%t",

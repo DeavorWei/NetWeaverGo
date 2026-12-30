@@ -112,6 +112,7 @@ func UpdateTaskGroup(id uint, group models.TaskGroup) (*models.TaskGroup, error)
 		"topology_vendor",
 		"topology_field_overrides",
 		"auto_build_topology",
+		"error_mode",
 		"mode",
 		"items",
 		"status",
@@ -252,6 +253,10 @@ func validateTaskGroup(group *models.TaskGroup) error {
 	if mode != "" && mode != "group" && mode != "binding" {
 		return fmt.Errorf("不支持的任务模式: %s", group.Mode)
 	}
+	errorMode := strings.ToLower(strings.TrimSpace(group.ErrorMode))
+	if errorMode != "" && errorMode != "pause" && errorMode != "skip" && errorMode != "abort" {
+		return fmt.Errorf("不支持的错误处理模式: %s", group.ErrorMode)
+	}
 	if mode == "binding" && taskType != "normal" {
 		return fmt.Errorf("任务类型 %s 不支持分别绑定模式 (binding)", taskType)
 	}
@@ -280,6 +285,37 @@ func validateTaskGroup(group *models.TaskGroup) error {
 			}
 			if !hasCommandSource {
 				return fmt.Errorf("子任务 #%d 需要选择命令组或配置至少一条命令", i+1)
+			}
+		}
+	}
+	if taskType == "normal" && (mode == "" || mode == "group") {
+		if len(group.Items) == 0 {
+			return fmt.Errorf("统一执行模式 (group) 至少需要配置一个任务项")
+		}
+		validDeviceCount := 0
+		for _, item := range group.Items {
+			for _, deviceID := range item.DeviceIDs {
+				if deviceID > 0 {
+					validDeviceCount++
+				}
+			}
+		}
+		if validDeviceCount == 0 {
+			return fmt.Errorf("统一执行模式 (group) 至少需要选择一台设备")
+		}
+		for _, item := range group.Items {
+			commandGroupID, commands := normalizeCommandSource(item)
+			if commandGroupID == "" && len(commands) == 0 {
+				return fmt.Errorf("统一执行模式 (group) 需要选择命令组或配置至少一条命令")
+			}
+		}
+		if len(group.Items) > 1 {
+			firstCommandGroupID, firstCommands := normalizeCommandSource(group.Items[0])
+			for _, item := range group.Items[1:] {
+				commandGroupID, commands := normalizeCommandSource(item)
+				if commandGroupID != firstCommandGroupID || !equalStringSlices(commands, firstCommands) {
+					return fmt.Errorf("统一执行模式 (group) 存在多个不一致的命令源，请改用分别绑定模式 (binding)")
+				}
 			}
 		}
 	}
@@ -351,6 +387,31 @@ func validateTaskGroup(group *models.TaskGroup) error {
 	return nil
 }
 
+// normalizeCommandSource 返回任务项的命令源规范化结果：去除命令组 ID 首尾空白，
+// 并仅保留去除空白后非空的直接命令列表。
+func normalizeCommandSource(item models.TaskItem) (string, []string) {
+	commands := make([]string, 0, len(item.Commands))
+	for _, cmd := range item.Commands {
+		trimmed := strings.TrimSpace(cmd)
+		if trimmed != "" {
+			commands = append(commands, trimmed)
+		}
+	}
+	return strings.TrimSpace(item.CommandGroupID), commands
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func normalizeTaskGroup(group *models.TaskGroup) {
 	if group == nil {
 		return
@@ -373,6 +434,7 @@ func normalizeTaskGroup(group *models.TaskGroup) {
 	if group.Mode == "" {
 		group.Mode = "group"
 	}
+	group.ErrorMode = strings.ToLower(strings.TrimSpace(group.ErrorMode))
 	if group.Items == nil {
 		group.Items = make([]models.TaskItem, 0)
 	}

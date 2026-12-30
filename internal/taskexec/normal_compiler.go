@@ -52,7 +52,7 @@ func (c *NormalTaskCompiler) Supports(kind string) bool {
 
 // compileModeA 编译模式A：一组命令发送给所有设备
 func (c *NormalTaskCompiler) compileModeA(def *TaskDefinition, config *NormalTaskConfig) (*ExecutionPlan, error) {
-	deviceIPs := normalizeDeviceIPs(config.DeviceIPs)
+	deviceIPs := dedupeDeviceIPs(config.DeviceIPs)
 	logger.Debug("TaskCompiler", "-", "编译 Mode A: task=%s, deviceIDs=%d, deviceIPs=%d, commandGroupID=%s, directCommands=%d", def.Name, len(config.DeviceIDs), len(deviceIPs), config.CommandGroupID, len(config.Commands))
 	if len(deviceIPs) == 0 {
 		logger.Error("TaskCompiler", "-", "Mode A编译失败: task=%s, deviceIDs=%v, deviceIPs=%v, commandGroupID=%s", def.Name, config.DeviceIDs, config.DeviceIPs, config.CommandGroupID)
@@ -66,6 +66,7 @@ func (c *NormalTaskCompiler) compileModeA(def *TaskDefinition, config *NormalTas
 	}
 
 	// 创建一个Stage，包含所有设备作为Units
+	errorMode := strings.ToLower(strings.TrimSpace(config.ErrorMode))
 	units := make([]UnitPlan, 0, len(deviceIPs))
 	for i, deviceIP := range deviceIPs {
 		steps := make([]StepPlan, 0, len(commands))
@@ -80,11 +81,12 @@ func (c *NormalTaskCompiler) compileModeA(def *TaskDefinition, config *NormalTas
 		}
 
 		units = append(units, UnitPlan{
-			ID:      fmt.Sprintf("unit-%d", i),
-			Kind:    string(UnitKindDevice),
-			Target:  TargetRef{Type: "device_ip", Key: deviceIP},
-			Timeout: time.Duration(config.TimeoutSec) * time.Second,
-			Steps:   steps,
+			ID:        fmt.Sprintf("unit-%d", i),
+			Kind:      string(UnitKindDevice),
+			Target:    TargetRef{Type: "device_ip", Key: deviceIP},
+			ErrorMode: errorMode,
+			Timeout:   time.Duration(config.TimeoutSec) * time.Second,
+			Steps:     steps,
 		})
 	}
 
@@ -99,6 +101,7 @@ func (c *NormalTaskCompiler) compileModeA(def *TaskDefinition, config *NormalTas
 		Name:        "命令执行",
 		Order:       1,
 		Concurrency: concurrency,
+		ErrorMode:   errorMode,
 		Units:       units,
 	}
 
@@ -117,32 +120,33 @@ func (c *NormalTaskCompiler) compileModeB(def *TaskDefinition, config *NormalTas
 		return nil, fmt.Errorf("Mode B需要至少一个任务项")
 	}
 
-	// 按 deviceIP 出现顺序合并跨任务项的命令步骤为单 Unit，避免同设备并发 SSH 会话造成配置锁冲突与日志交叉覆盖
-	unitByIP := make(map[string]*UnitPlan)
-	deviceOrder := make([]string, 0)
+	// 按（子任务项 × 设备）生成独立 Unit，保留任务项边界与归因；
+	// 同设备跨任务项的串行由调度层同目标队列保证。
+	units := make([]UnitPlan, 0)
+	errorMode := strings.ToLower(strings.TrimSpace(config.ErrorMode))
 
 	for itemIdx, item := range config.Items {
+		deviceIPs := dedupeDeviceIPs(item.DeviceIPs)
 		commands := c.resolveItemCommands(&item)
-		if len(commands) == 0 {
-			continue
+		if len(deviceIPs) > 0 && len(commands) == 0 {
+			return nil, fmt.Errorf("Mode B任务项 #%d 缺少可执行命令", itemIdx+1)
+		}
+		if len(deviceIPs) == 0 {
+			if len(commands) == 0 {
+				return nil, fmt.Errorf("Mode B任务项 #%d 缺少目标设备和命令", itemIdx+1)
+			}
+			return nil, fmt.Errorf("Mode B任务项 #%d 缺少目标设备", itemIdx+1)
 		}
 
-		deviceIPs := normalizeDeviceIPs(item.DeviceIPs)
-		for _, deviceIP := range deviceIPs {
-			unit, exists := unitByIP[deviceIP]
-			if !exists {
-				unit = &UnitPlan{
-					ID:      fmt.Sprintf("unit-%d-%s", len(deviceOrder), deviceIP),
-					Kind:    string(UnitKindDevice),
-					Target:  TargetRef{Type: "device_ip", Key: deviceIP},
-					Timeout: time.Duration(config.TimeoutSec) * time.Second,
-					Steps:   make([]StepPlan, 0, len(commands)),
-				}
-				unitByIP[deviceIP] = unit
-				deviceOrder = append(deviceOrder, deviceIP)
-			}
+		label := fmt.Sprintf("子任务 #%d", itemIdx+1)
+		if strings.TrimSpace(item.CommandGroupID) != "" {
+			label = fmt.Sprintf("子任务 #%d (命令组 %s)", itemIdx+1, strings.TrimSpace(item.CommandGroupID))
+		}
+
+		for devIdx, deviceIP := range deviceIPs {
+			steps := make([]StepPlan, 0, len(commands))
 			for cmdIdx, cmd := range commands {
-				unit.Steps = append(unit.Steps, StepPlan{
+				steps = append(steps, StepPlan{
 					ID:         fmt.Sprintf("step-%d-%d", itemIdx, cmdIdx),
 					Kind:       "command",
 					Name:       fmt.Sprintf("任务%d-命令%d", itemIdx+1, cmdIdx+1),
@@ -150,12 +154,16 @@ func (c *NormalTaskCompiler) compileModeB(def *TaskDefinition, config *NormalTas
 					CommandKey: fmt.Sprintf("item%d_cmd%d", itemIdx, cmdIdx),
 				})
 			}
+			units = append(units, UnitPlan{
+				ID:        fmt.Sprintf("unit-item%d-%d-%s", itemIdx, devIdx, deviceIP),
+				Kind:      string(UnitKindDevice),
+				Target:    TargetRef{Type: "device_ip", Key: deviceIP},
+				Label:     label,
+				ErrorMode: errorMode,
+				Timeout:   time.Duration(config.TimeoutSec) * time.Second,
+				Steps:     steps,
+			})
 		}
-	}
-
-	units := make([]UnitPlan, 0, len(deviceOrder))
-	for _, deviceIP := range deviceOrder {
-		units = append(units, *unitByIP[deviceIP])
 	}
 
 	if len(units) == 0 {
@@ -173,6 +181,7 @@ func (c *NormalTaskCompiler) compileModeB(def *TaskDefinition, config *NormalTas
 		Name:        "命令执行",
 		Order:       1,
 		Concurrency: concurrency,
+		ErrorMode:   errorMode,
 		Units:       units,
 	}
 
@@ -207,13 +216,19 @@ func (c *NormalTaskCompiler) resolveCommands(taskConfig *NormalTaskConfig) []str
 	return filterEmptyCommands(group.Commands)
 }
 
-func normalizeDeviceIPs(deviceIPs []string) []string {
+// dedupeDeviceIPs 清洗并按首次出现顺序去重设备 IP（trim 后过滤空串）
+func dedupeDeviceIPs(deviceIPs []string) []string {
 	result := make([]string, 0, len(deviceIPs))
+	seen := make(map[string]struct{}, len(deviceIPs))
 	for _, ip := range deviceIPs {
 		value := strings.TrimSpace(ip)
 		if value == "" {
 			continue
 		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
 		result = append(result, value)
 	}
 	return result
@@ -244,9 +259,11 @@ func (c *NormalTaskCompiler) resolveItemCommands(item *NormalTaskItem) []string 
 func filterEmptyCommands(commands []string) []string {
 	result := make([]string, 0, len(commands))
 	for _, cmd := range commands {
-		if cmd != "" {
-			result = append(result, cmd)
+		trimmed := strings.TrimSpace(cmd)
+		if trimmed == "" {
+			continue
 		}
+		result = append(result, trimmed)
 	}
 	return result
 }

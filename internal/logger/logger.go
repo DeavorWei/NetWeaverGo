@@ -10,13 +10,12 @@ import (
 )
 
 var (
-	appLogPath       = filepath.Join("logs", "app.log")
-	appLogFile       *os.File
-	appLogSize       int64
-	appLogMu         sync.Mutex
-	appLogWriteErrs  atomic.Uint64
-	maxAppLogSize    int64 = 20 * 1024 * 1024 // 20MB
-	maxAppLogBackups int   = 5
+	appLogPath      = filepath.Join("logs", "app.log")
+	appLogFile      *os.File
+	appLogSize      int64
+	appLogMu        sync.Mutex
+	appLogWriteErrs atomic.Uint64
+	maxAppLogSize   int64 = DefaultLogArchiveMaxFileSize // 单文件固定 10MB 触发归档
 
 	enableDebug   atomic.Bool // 调试日志开关 (Debug级别)
 	enableVerbose atomic.Bool // 详细日志开关 (Verbose级别，包含所有Debug日志)
@@ -86,7 +85,7 @@ func CloseGlobalLogger() error {
 	return err
 }
 
-func openGlobalLogFile(logPath string, truncate bool) error {
+func openGlobalLogFile(logPath string, archiveExisting bool) error {
 	appLogMu.Lock()
 	defer appLogMu.Unlock()
 
@@ -97,8 +96,14 @@ func openGlobalLogFile(logPath string, truncate bool) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("无法创建日志目录: %w", err)
 	}
+	archiveDir := ResolveLogArchiveDir(logPath)
+	if archiveDir != "" {
+		if err := os.MkdirAll(archiveDir, 0755); err != nil {
+			return fmt.Errorf("无法创建历史日志目录: %w", err)
+		}
+	}
 
-	// 若目标路径与当前已打开日志文件为同一文件，先关闭旧句柄再重新打开，避免 Windows 下截断/句柄冲突
+	// 若目标路径与当前已打开日志文件为同一文件，先关闭旧句柄再归档/重新打开，避免 Windows 下重命名/句柄冲突
 	if appLogFile != nil {
 		sameFile := false
 		if oldInfo, err1 := appLogFile.Stat(); err1 == nil {
@@ -113,8 +118,17 @@ func openGlobalLogFile(logPath string, truncate bool) error {
 		}
 	}
 
+	var archivedPath string
+	if archiveExisting {
+		var archiveErr error
+		archivedPath, archiveErr = ArchiveLogFile(logPath)
+		if archiveErr != nil {
+			fmt.Fprintf(os.Stderr, "[Logger] 启动归档全局日志文件失败 (%s): %v\n", logPath, archiveErr)
+		}
+	}
+
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
-	if truncate {
+	if archiveExisting {
 		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	}
 
@@ -137,6 +151,10 @@ func openGlobalLogFile(logPath string, truncate bool) error {
 	appLogSize = stat.Size()
 	appLogWriteErrs.Store(0)
 
+	if archivedPath != "" {
+		_ = CleanupLogArchives(archiveDir, GetLogRetentionPolicy())
+	}
+
 	return nil
 }
 
@@ -147,41 +165,27 @@ func GetGlobalLogPath() string {
 	return appLogPath
 }
 
-// rotateAppLogLocked 按大小轮转全局日志文件（调用前必须持有 appLogMu）
+// rotateAppLogLocked 按大小归档全局日志文件到 logfiles 目录（调用前必须持有 appLogMu）
 func rotateAppLogLocked() {
 	if appLogFile == nil {
 		return
 	}
 
 	if err := appLogFile.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "[Logger] 轮转关闭全局日志文件失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[Logger] 归档前关闭全局日志文件失败: %v\n", err)
 	}
 	appLogFile = nil
 	appLogSize = 0
 
-	if maxAppLogBackups > 0 {
-		oldestBackup := fmt.Sprintf("%s.%d", appLogPath, maxAppLogBackups)
-		if err := os.Remove(oldestBackup); err != nil && !os.IsNotExist(err) {
-			fmt.Fprintf(os.Stderr, "[Logger] 删除最旧全局日志备份失败 (%s): %v\n", oldestBackup, err)
-		}
-
-		for i := maxAppLogBackups - 1; i >= 1; i-- {
-			oldPath := fmt.Sprintf("%s.%d", appLogPath, i)
-			newPath := fmt.Sprintf("%s.%d", appLogPath, i+1)
-			if err := os.Rename(oldPath, newPath); err != nil && !os.IsNotExist(err) {
-				fmt.Fprintf(os.Stderr, "[Logger] 重命名全局日志备份失败 (%s -> %s): %v\n", oldPath, newPath, err)
-			}
-		}
-
-		backupPath := fmt.Sprintf("%s.1", appLogPath)
-		if err := os.Rename(appLogPath, backupPath); err != nil && !os.IsNotExist(err) {
-			fmt.Fprintf(os.Stderr, "[Logger] 轮转全局日志文件失败 (%s -> %s): %v\n", appLogPath, backupPath, err)
-		}
+	if _, err := ArchiveLogFile(appLogPath); err != nil {
+		fmt.Fprintf(os.Stderr, "[Logger] 归档全局日志文件失败 (%s): %v\n", appLogPath, err)
+	} else {
+		_ = CleanupLogArchives(ResolveLogArchiveDir(appLogPath), GetLogRetentionPolicy())
 	}
 
 	file, err := os.OpenFile(appLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0640)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[Logger] 轮转后无法创建新全局日志文件 (%s): %v\n", appLogPath, err)
+		fmt.Fprintf(os.Stderr, "[Logger] 归档后无法创建新全局日志文件 (%s): %v\n", appLogPath, err)
 		return
 	}
 	appLogFile = file
@@ -222,7 +226,7 @@ func writeGlobalLog(level string, module string, ip string, format string, args 
 			return
 		}
 		appLogSize += int64(n)
-		if maxAppLogSize > 0 && appLogSize >= maxAppLogSize {
+		if maxAppLogSize > 0 && appLogSize > maxAppLogSize {
 			rotateAppLogLocked()
 		}
 	}

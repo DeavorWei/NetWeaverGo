@@ -91,6 +91,11 @@ func run() error {
 	}()
 	defer logger.CloseFrontendLogWriter()
 
+	// 启动数据库后立即加载全局设置，尽早应用 Debug/Verbose 与程序运行日志保留策略（触发启动期超期清理）
+	if _, _, loadErr := config.LoadSettings(); loadErr != nil {
+		logger.Warn("System", "-", "启动期加载全局设置失败: %v", loadErr)
+	}
+
 	// 脱敏引擎启动自检（P2-3）：输出有效/损坏规则清单，损坏规则逐条 WARN
 	report.LogSanitizerHealth()
 

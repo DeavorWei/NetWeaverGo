@@ -522,7 +522,7 @@ describe('BindingExcelImportModal', () => {
       '跳过已有设备（仅导入其余 2 个新子任务）',
     )
     expect(wrapper.get('[data-testid="excel-conflict-strategy-keep"]').text()).toContain(
-      '保留全部（同设备按顺序合并下发）',
+      '保留全部（同设备按顺序串行执行，独立会话）',
     )
     expect(wrapper.get('[data-testid="excel-footer-summary"]').text()).toContain(
       '将追加 3 个子任务（共 6 条命令）',

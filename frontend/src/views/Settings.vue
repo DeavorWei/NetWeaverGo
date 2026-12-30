@@ -47,6 +47,15 @@
                 { label: '终止执行', value: 'abort' }
               ]"
             />
+            <p class="text-xs text-text-muted">
+              挂起询问期间设备会阻塞等待审批并占用并发槽；定时调度任务在无人值守时将自动采用非阻塞中止策略。
+            </p>
+          </div>
+
+          <!-- 挂起审批超时 -->
+          <div class="space-y-2">
+            <label class="settings-label">挂起审批超时（秒） <HelpTip text="挂起询问模式下等待人工审批的最长时间（默认 300 秒），超时后该设备将自动中止。" /></label>
+            <Input v-model.number="settings.suspendTimeoutSec" type="number" min="10" max="3600" placeholder="300" />
           </div>
         </div>
       </div>
@@ -115,9 +124,9 @@
         </div>
       </div>
 
-      <!-- 调试日志设置 -->
+      <!-- 程序运行日志设置 -->
       <div class="settings-card bg-bg-card border border-border rounded-xl p-5 shadow-card settings-panel-card">
-        <h3 class="text-sm font-semibold text-text-secondary mb-4 flex items-center gap-2">
+        <h3 class="text-sm font-semibold text-text-secondary mb-2 flex items-center gap-2">
           <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
             <polyline points="14 2 14 8 20 8"/>
@@ -125,8 +134,11 @@
             <line x1="16" y1="17" x2="8" y2="17"/>
             <polyline points="10 9 9 9 8 9"/>
           </svg>
-          调试日志
+          程序运行日志
         </h3>
+        <p class="text-xs text-text-muted mb-4">
+          仅作用于程序运行日志（app.log、frontend.log 及 logfiles 历史归档），不包含任务执行的设备回显与业务信息日志。
+        </p>
         <div class="space-y-4">
           <!-- Debug 开关 -->
           <div class="flex items-center justify-between p-3 rounded-lg bg-bg-panel/50 border border-border/50">
@@ -156,6 +168,43 @@
             </div>
           </div>
 
+          <!-- 历史日志保留与容量限制 -->
+          <div class="settings-auto-grid">
+            <div class="space-y-2">
+              <label class="settings-label">
+                日志保存周期（天）
+                <HelpTip text="历史归档日志的自动保留天数，超过后自动清理；填 0 表示永久保留（默认 30 天）。" />
+              </label>
+              <Input
+                v-model.number="settings.logRetentionDays"
+                type="number"
+                min="0"
+                max="3650"
+                placeholder="30"
+              />
+              <p class="text-xs text-text-muted">
+                填 0 表示永久保留；程序启动、触发归档及保存设置时自动清理超期文件。
+              </p>
+            </div>
+
+            <div class="space-y-2">
+              <label class="settings-label">
+                历史日志总大小限制（MB）
+                <HelpTip text="logs/logfiles 目录所有历史归档日志的总容量上限，超限后按时间优先删除最旧文件；填 0 表示不限制（默认 200 MB）。" />
+              </label>
+              <Input
+                v-model.number="settings.logMaxArchiveSizeMB"
+                type="number"
+                min="0"
+                max="102400"
+                placeholder="200"
+              />
+              <p class="text-xs text-text-muted">
+                单文件固定达到 10 MB 或重启时自动归档；填 0 表示不限制总大小。
+              </p>
+            </div>
+          </div>
+
           <!-- 提示信息 -->
           <div class="p-3 rounded-lg bg-info/10 border border-info/30">
             <div class="flex items-start gap-2">
@@ -165,7 +214,7 @@
                 <line x1="12" y1="8" x2="12.01" y2="8"/>
               </svg>
               <p class="text-xs text-info break-words">
-                启用 Verbose 会自动同时启用 Debug。日志文件保存在 <code class="bg-bg-panel px-1 py-0.5 rounded break-all">{{ settings.storageRoot || './netWeaverGoData' }}/logs/app.log</code>
+                启用 Verbose 会自动同时启用 Debug。实时日志保存在 <code class="bg-bg-panel px-1 py-0.5 rounded break-all">{{ settings.storageRoot || './netWeaverGoData' }}/logs/</code>（app.log / frontend.log），历史归档保存在 <code class="bg-bg-panel px-1 py-0.5 rounded break-all">{{ settings.storageRoot || './netWeaverGoData' }}/logs/logfiles/</code>。
               </p>
             </div>
           </div>
@@ -417,8 +466,11 @@ interface GlobalSettings {
   commandTimeout: string
   storageRoot: string
   errorMode: string
+  suspendTimeoutSec: number
   debug: boolean
   verbose: boolean
+  logRetentionDays: number
+  logMaxArchiveSizeMB: number
   theme: string
   sshAlgorithms: SSHAlgorithmSettings
 }
@@ -497,8 +549,11 @@ const settings = ref<GlobalSettings>({
   commandTimeout: '30s',
   storageRoot: './netWeaverGoData',
   errorMode: 'pause',
+  suspendTimeoutSec: 300,
   debug: false,
   verbose: false,
+  logRetentionDays: 30,
+  logMaxArchiveSizeMB: 200,
   theme: 'system',
   sshAlgorithms: { ...defaultSSHAlgorithms }
 })
@@ -508,10 +563,20 @@ const defaultSettings: GlobalSettings = {
   commandTimeout: '30s',
   storageRoot: './netWeaverGoData',
   errorMode: 'pause',
+  suspendTimeoutSec: 300,
   debug: false,
   verbose: false,
+  logRetentionDays: 30,
+  logMaxArchiveSizeMB: 200,
   theme: 'system',
   sshAlgorithms: { ...defaultSSHAlgorithms }
+}
+
+function normalizeNonNegativeInt(val: unknown, fallback: number): number {
+  if (val === null || val === undefined || val === '') return fallback
+  const num = Number(val)
+  if (!Number.isFinite(num) || num < 0) return fallback
+  return Math.floor(num)
 }
 
 // 预设模式说明
@@ -673,8 +738,11 @@ async function loadSettings() {
         commandTimeout: result.commandTimeout || '30s',
         storageRoot: rawResult.storageRoot || './netWeaverGoData',
         errorMode: result.errorMode || 'pause',
+        suspendTimeoutSec: Number(rawResult.suspendTimeoutSec) || 300,
         debug: rawResult.debug || false,
         verbose: rawResult.verbose || false,
+        logRetentionDays: normalizeNonNegativeInt(rawResult.logRetentionDays, 30),
+        logMaxArchiveSizeMB: normalizeNonNegativeInt(rawResult.logMaxArchiveSizeMB, 200),
         theme: rawResult.theme || 'system',
         sshAlgorithms: rawResult.sshAlgorithms || { ...defaultSSHAlgorithms }
       }
@@ -697,8 +765,11 @@ function toBackendSettings(frontend: GlobalSettings, existing: BackendSettings |
     commandTimeout: frontend.commandTimeout,
     storageRoot: frontend.storageRoot,
     errorMode: frontend.errorMode,
+    suspendTimeoutSec: Math.max(10, Number(frontend.suspendTimeoutSec) || 300),
     debug: frontend.debug,
     verbose: frontend.verbose,
+    logRetentionDays: normalizeNonNegativeInt(frontend.logRetentionDays, 30),
+    logMaxArchiveSizeMB: normalizeNonNegativeInt(frontend.logMaxArchiveSizeMB, 200),
     theme: frontend.theme,
     sshAlgorithms: {
       presetMode: frontend.sshAlgorithms.presetMode,
@@ -718,7 +789,7 @@ async function saveSettings() {
     await SettingsAPI.saveSettings(backendSettings)
     const minLevel = settings.value.debug || settings.value.verbose ? 'debug' : 'info'
     logger.configure({ minLevel })
-    logger.info(`保存应用设置成功: errorMode=${settings.value.errorMode}, debug=${settings.value.debug}, verbose=${settings.value.verbose}, theme=${settings.value.theme}`, 'Settings')
+    logger.info(`保存应用设置成功: errorMode=${settings.value.errorMode}, debug=${settings.value.debug}, verbose=${settings.value.verbose}, logRetentionDays=${settings.value.logRetentionDays}, logMaxArchiveSizeMB=${settings.value.logMaxArchiveSizeMB}, theme=${settings.value.theme}`, 'Settings')
     showToast('设置已保存')
   } catch (err) {
     logger.error('保存设置失败', 'Settings', err)

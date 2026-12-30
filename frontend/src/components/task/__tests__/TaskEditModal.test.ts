@@ -69,6 +69,7 @@ function makeNormalTask(): TaskGroup {
     commandGroup: '巡检',
     maxWorkers: 10,
     timeout: 60,
+    errorMode: '',
     taskType: 'normal',
     topologyVendor: '',
     topologyFieldOverrides: [],
@@ -187,6 +188,57 @@ describe('TaskEditModal', () => {
     await nextTick()
     expect(wrapper.text()).toContain('已选 1 台')
     expect(wrapper.text()).not.toContain('192.168.58.200')
+  })
+
+  it('loads an existing task-level errorMode and emits the updated value on save', async () => {
+    const selectStub = {
+      props: ['modelValue', 'options'],
+      emits: ['update:modelValue'],
+      template: `<select :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><option v-for="option in options" :key="String(option.value)" :value="option.value">{{ option.label }}</option></select>`,
+    }
+
+    const wrapper = mount(TaskEditModal, {
+      props: {
+        modelValue: true,
+        task: { ...makeNormalTask(), errorMode: 'skip' } as unknown as TaskGroup,
+        allDevices: sampleDevices,
+        commandGroups: sampleCommandGroups,
+        loading: false,
+        saving: false,
+      },
+      global: {
+        stubs: {
+          Dialog: dialogStub,
+          DeviceSelectorModal: true,
+          Select: selectStub,
+        },
+      },
+    })
+
+    await nextTick()
+
+    const selects = wrapper.findAll('select')
+    const errorModeSelect = selects.find((select) =>
+      select.findAll('option').some((option) => option.text() === '跟随全局设置'),
+    )
+    expect(errorModeSelect).toBeDefined()
+    expect((errorModeSelect!.element as HTMLSelectElement).value).toBe('skip')
+    expect(wrapper.text()).not.toContain('挂起审批期间会占用并发槽')
+
+    await errorModeSelect!.setValue('pause')
+    await nextTick()
+    expect(wrapper.text()).toContain('挂起审批期间会占用并发槽')
+
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存任务'))
+    expect(saveBtn).toBeDefined()
+    await saveBtn!.trigger('click')
+    await nextTick()
+
+    const emitted = wrapper.emitted('save')
+    expect(emitted).toHaveLength(1)
+    const payload = emitted![0]![0] as SaveTaskGroupRequest
+    expect(payload).toBeInstanceOf(SaveTaskGroupRequest)
+    expect(payload.errorMode).toBe('pause')
   })
 
   it('renders inline overrides tab for topology tasks without nested override dialog and emits updated overrides', async () => {
@@ -376,5 +428,52 @@ describe('TaskEditModal', () => {
 
     const blankItem = wrapper.get('[data-testid="binding-item-2"]')
     expect(blankItem.attributes('aria-current')).toBe('true')
+  })
+
+  it('labels 单设备总超时(秒), preserves timeout 0 on save, and blocks negative timeout', async () => {
+    const wrapper = mount(TaskEditModal, {
+      props: {
+        modelValue: true,
+        task: { ...makeNormalTask(), timeout: 0 } as unknown as TaskGroup,
+        allDevices: sampleDevices,
+        commandGroups: sampleCommandGroups,
+        loading: false,
+        saving: false,
+      },
+      global: {
+        stubs: {
+          Dialog: dialogStub,
+          DeviceSelectorModal: true,
+        },
+      },
+    })
+
+    await nextTick()
+
+    expect(wrapper.text()).toContain('单设备总超时(秒)')
+    const timeoutInput = wrapper.get('input[placeholder="0 表示不限"]')
+    expect((timeoutInput.element as HTMLInputElement).value).toBe('0')
+
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存任务'))
+    expect(saveBtn).toBeDefined()
+
+    // timeout: 0 表示不限总超时，应保留为 0 且允许保存
+    await saveBtn!.trigger('click')
+    await nextTick()
+
+    const emitted = wrapper.emitted('save')
+    expect(emitted).toHaveLength(1)
+    const payload = emitted![0]![0] as SaveTaskGroupRequest
+    expect(payload).toBeInstanceOf(SaveTaskGroupRequest)
+    expect(payload.timeout).toBe(0)
+
+    // 输入负数时阻断保存并展示错误提示
+    await timeoutInput.setValue('-1')
+    await nextTick()
+    await saveBtn!.trigger('click')
+    await nextTick()
+
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    expect(wrapper.get('[role="alert"]').text()).toContain('单设备总超时不能小于 0（0 表示不限）')
   })
 })

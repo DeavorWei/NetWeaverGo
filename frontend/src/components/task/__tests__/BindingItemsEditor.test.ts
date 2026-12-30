@@ -498,20 +498,20 @@ describe('BindingItemsEditor', () => {
       draft({ deviceIDs: [999], sourceType: 'custom', commandsText: 'stale' }),
     ])
 
-    expect(wrapper.text()).toContain('1 台合并')
-    expect(wrapper.get('[data-testid="binding-item-0"]').text()).toContain('含合并')
-    expect(wrapper.get('[data-testid="binding-item-1"]').text()).toContain('含合并')
-    expect(wrapper.get('[data-testid="binding-item-2"]').text()).not.toContain('含合并')
+    expect(wrapper.text()).toContain('1 台串行')
+    expect(wrapper.get('[data-testid="binding-item-0"]').text()).toContain('含串行')
+    expect(wrapper.get('[data-testid="binding-item-1"]').text()).toContain('含串行')
+    expect(wrapper.get('[data-testid="binding-item-2"]').text()).not.toContain('含串行')
     expect(wrapper.text()).toContain('×2')
     const duplicateTooltip = wrapper.find(
       '[data-testid="binding-items-editor"] [data-content*="同时位于子任务"]',
     )
     expect(duplicateTooltip.exists()).toBe(true)
     expect(duplicateTooltip.attributes('data-content')).toBe(
-      '同时位于子任务 #1、#2，执行时将在同一会话按顺序合并下发',
+      '同时位于子任务 #1、#2，执行时将按子任务顺序依次建立独立会话串行执行',
     )
     expect(wrapper.text()).toContain(
-      '含 1 台跨子任务设备，执行时将按子任务顺序在单会话内合并下发',
+      '含 1 台跨子任务设备，执行时将按子任务顺序依次建立独立会话串行执行',
     )
 
     await wrapper.get('[data-testid="binding-item-2"]').trigger('click')
@@ -531,8 +531,8 @@ describe('BindingItemsEditor', () => {
     expect(next[0]).toMatchObject({ deviceIDs: [] })
     expect(next[1]!.deviceIDs).toEqual([1])
     await applyLatestModel(wrapper)
-    expect(wrapper.text()).not.toContain('1 台合并')
-    expect(wrapper.text()).not.toContain('含合并')
+    expect(wrapper.text()).not.toContain('1 台串行')
+    expect(wrapper.text()).not.toContain('含串行')
     expect(wrapper.text()).not.toContain('×2')
   })
 
@@ -747,7 +747,7 @@ describe('BindingItemsEditor', () => {
     expect(conflictList.text()).toContain('192.168.58.201')
     expect(conflictList.text()).toContain('已存在于子任务 #2')
     expect(wrapper.get('[data-testid="conflict-confirm"]').text()).toBe(
-      '仍然绑定（按顺序合并）',
+      '仍然绑定（按顺序串行）',
     )
 
     await wrapper.get('[data-testid="conflict-confirm"]').trigger('click')

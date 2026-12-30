@@ -25,15 +25,15 @@ type FrontendLogEntry struct {
 type FrontendLogWriterConfig struct {
 	BufferSize     int           // 缓冲队列大小，默认 1000
 	FlushInterval  time.Duration // 刷新间隔，默认 500ms
-	MaxFileSize    int64         // 单文件最大大小，默认 10MB
-	MaxBackupFiles int           // 保留历史文件数，默认 5
+	MaxFileSize    int64         // 单文件最大大小，固定默认 10MB
+	MaxBackupFiles int           // 已废弃：保留用于结构兼容，实际清理策略由 LogRetentionPolicy 统一控制
 }
 
 // DefaultFrontendLogWriterConfig 默认配置
 var DefaultFrontendLogWriterConfig = FrontendLogWriterConfig{
 	BufferSize:     1000,
 	FlushInterval:  500 * time.Millisecond,
-	MaxFileSize:    10 * 1024 * 1024, // 10MB
+	MaxFileSize:    DefaultLogArchiveMaxFileSize, // 10MB
 	MaxBackupFiles: 5,
 }
 
@@ -60,8 +60,9 @@ type FrontendLogWriter struct {
 var globalFrontendWriter *FrontendLogWriter
 var frontendWriterMu sync.Mutex
 
-// InitFrontendLogWriter 初始化前端日志写入器
-func InitFrontendLogWriter(logPath string, config FrontendLogWriterConfig, truncate bool) error {
+// InitFrontendLogWriter 初始化前端日志写入器。
+// 当 archiveExisting 为 true（程序启动）时，先将已有非空日志归档到同级 logfiles/ 目录，再创建新日志文件。
+func InitFrontendLogWriter(logPath string, config FrontendLogWriterConfig, archiveExisting bool) error {
 	if logPath == "" {
 		return fmt.Errorf("日志路径不能为空")
 	}
@@ -74,30 +75,42 @@ func InitFrontendLogWriter(logPath string, config FrontendLogWriterConfig, trunc
 		config.FlushInterval = DefaultFrontendLogWriterConfig.FlushInterval
 	}
 	if config.MaxFileSize <= 0 {
-		config.MaxFileSize = DefaultFrontendLogWriterConfig.MaxFileSize
-	}
-	if config.MaxBackupFiles <= 0 {
-		config.MaxBackupFiles = DefaultFrontendLogWriterConfig.MaxBackupFiles
+		config.MaxFileSize = DefaultLogArchiveMaxFileSize
 	}
 
-	// 确保目录存在
+	// 确保日志与历史归档目录存在
 	dir := filepath.Dir(logPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("无法创建前端日志目录: %w", err)
+	}
+	archiveDir := ResolveLogArchiveDir(logPath)
+	if archiveDir != "" {
+		if err := os.MkdirAll(archiveDir, 0755); err != nil {
+			return fmt.Errorf("无法创建前端历史日志目录: %w", err)
+		}
 	}
 
 	frontendWriterMu.Lock()
 	defer frontendWriterMu.Unlock()
 
-	// 先关闭旧实例，避免 Windows 上同一路径 truncate 重开时句柄冲突
+	// 先关闭旧实例，避免 Windows 上同一路径归档/重开时句柄冲突
 	if globalFrontendWriter != nil {
 		globalFrontendWriter.Close()
 		globalFrontendWriter = nil
 	}
 
+	var archivedPath string
+	if archiveExisting {
+		var archiveErr error
+		archivedPath, archiveErr = ArchiveLogFile(logPath)
+		if archiveErr != nil {
+			Warn("FrontendLog", "-", "启动归档前端日志文件失败 (%s): %v", logPath, archiveErr)
+		}
+	}
+
 	// 打开文件
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
-	if truncate {
+	if archiveExisting {
 		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	}
 	file, err := os.OpenFile(logPath, flags, 0640)
@@ -130,6 +143,11 @@ func InitFrontendLogWriter(logPath string, config FrontendLogWriterConfig, trunc
 	go writer.flushLoop()
 
 	globalFrontendWriter = writer
+
+	if archivedPath != "" {
+		_ = CleanupLogArchives(archiveDir, GetLogRetentionPolicy())
+	}
+
 	return nil
 }
 
@@ -334,8 +352,8 @@ func (w *FrontendLogWriter) writeToFile(lines []string) {
 		}
 		w.currentSize += int64(n)
 
-		// 检查是否需要轮转
-		if w.currentSize >= w.maxFileSize {
+		// 检查是否需要归档（单文件大于阈值时触发归档）
+		if w.maxFileSize > 0 && w.currentSize > w.maxFileSize {
 			w.rotateFileLocked()
 			if w.file == nil {
 				return
@@ -344,39 +362,25 @@ func (w *FrontendLogWriter) writeToFile(lines []string) {
 	}
 }
 
-// rotateFileLocked 日志轮转（调用前必须持有锁）
+// rotateFileLocked 按大小归档前端日志文件到 logfiles 目录（调用前必须持有锁）
 func (w *FrontendLogWriter) rotateFileLocked() {
 	if w.file == nil {
 		return
 	}
 
-	// 关闭当前文件
+	// 关闭当前文件以释放句柄
 	_ = w.file.Close()
 	w.file = nil
+	w.currentSize = 0
 
-	// 删除最旧的备份文件
-	oldestBackup := fmt.Sprintf("%s.%d", w.filePath, w.maxBackups)
-	if err := os.Remove(oldestBackup); err != nil && !os.IsNotExist(err) {
-		Warn("FrontendLog", "-", "删除最旧前端日志备份失败 (%s): %v", oldestBackup, err)
-	}
-
-	// 重命名现有备份文件
-	for i := w.maxBackups - 1; i >= 1; i-- {
-		oldPath := fmt.Sprintf("%s.%d", w.filePath, i)
-		newPath := fmt.Sprintf("%s.%d", w.filePath, i+1)
-		if err := os.Rename(oldPath, newPath); err != nil && !os.IsNotExist(err) {
-			Warn("FrontendLog", "-", "重命名前端日志备份失败 (%s -> %s): %v", oldPath, newPath, err)
-		}
-	}
-
-	// 重命名当前文件为 .1
-	backupPath := fmt.Sprintf("%s.1", w.filePath)
-	if err := os.Rename(w.filePath, backupPath); err != nil && !os.IsNotExist(err) {
-		Warn("FrontendLog", "-", "轮转前端日志文件失败 (%s -> %s): %v", w.filePath, backupPath, err)
+	if _, err := ArchiveLogFile(w.filePath); err != nil {
+		Warn("FrontendLog", "-", "归档前端日志文件失败 (%s): %v", w.filePath, err)
+	} else {
+		_ = CleanupLogArchives(ResolveLogArchiveDir(w.filePath), GetLogRetentionPolicy())
 	}
 
 	// 创建新文件
-	file, err := os.OpenFile(w.filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0640)
+	file, err := os.OpenFile(w.filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0640)
 	if err != nil {
 		Error("FrontendLog", "-", "无法创建新前端日志文件 (%s): %v", w.filePath, err)
 		return
@@ -420,6 +424,16 @@ func GetFrontendLogWriter() *FrontendLogWriter {
 	frontendWriterMu.Lock()
 	defer frontendWriterMu.Unlock()
 	return globalFrontendWriter
+}
+
+// GetFrontendLogPath 返回当前全局前端日志文件路径
+func GetFrontendLogPath() string {
+	frontendWriterMu.Lock()
+	defer frontendWriterMu.Unlock()
+	if globalFrontendWriter == nil {
+		return ""
+	}
+	return globalFrontendWriter.filePath
 }
 
 // CloseFrontendLogWriter 关闭全局前端日志写入器

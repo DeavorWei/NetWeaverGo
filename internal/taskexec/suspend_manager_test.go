@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/executor"
+	"github.com/NetWeaverGo/core/internal/models"
 )
 
 func TestSuspendManager_RegisterAndResolve(t *testing.T) {
@@ -182,6 +184,119 @@ func TestBuildDefaultDecisionHandler_SkipCannotBypassSecurityGuards(t *testing.T
 		}
 	case <-time.After(time.Second):
 		t.Fatal("DecisionInteractiveConfirm did not honor context cancel")
+	}
+}
+
+func TestBuildDecisionHandlerWithMode_UnattendedNeverBlocks(t *testing.T) {
+	ctx := context.Background()
+
+	// pause + unattended 遇到普通设备错误必须毫秒级立即返回 ActionAbort，绝不挂起等待人工。
+	pauseDecision := BuildDecisionHandlerWithMode("run-unattended-pause", "pause", true)
+	start := time.Now()
+	act := pauseDecision(ctx, executor.DecisionRequest{
+		Kind:     executor.DecisionDeviceError,
+		DeviceIP: "10.0.0.1",
+		Command:  "display bogus",
+		Detail:   "Unrecognized command",
+	})
+	if act != executor.ActionAbort {
+		t.Fatalf("unattended pause DecisionDeviceError should abort immediately, got %v", act)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("unattended pause DecisionDeviceError should return immediately, took %s", elapsed)
+	}
+
+	// skip + unattended 仅普通设备错误放行。
+	skipDecision := BuildDecisionHandlerWithMode("run-unattended-skip", "skip", true)
+	act = skipDecision(ctx, executor.DecisionRequest{
+		Kind:     executor.DecisionDeviceError,
+		DeviceIP: "10.0.0.1",
+		Command:  "display bogus",
+		Detail:   "Unrecognized command",
+	})
+	if act != executor.ActionContinue {
+		t.Fatalf("unattended skip DecisionDeviceError should continue, got %v", act)
+	}
+
+	// skip + unattended 对安全敏感决策绝不挂起也绝不放行，立即安全中止。
+	sensitiveKinds := []executor.DecisionKind{
+		executor.DecisionRiskApproval,
+		executor.DecisionInteractiveConfirm,
+		executor.DecisionViewShiftFailed,
+		executor.DecisionTimeout,
+	}
+	for _, kind := range sensitiveKinds {
+		start := time.Now()
+		act := skipDecision(ctx, executor.DecisionRequest{
+			Kind:     kind,
+			DeviceIP: "10.0.0.1",
+			Command:  "reboot",
+			Prompt:   "Continue? [Y/N]:",
+			Detail:   "high risk",
+		})
+		if act != executor.ActionAbort {
+			t.Fatalf("unattended skip %v MUST abort immediately, got %v", kind, act)
+		}
+		if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+			t.Fatalf("unattended skip %v should return immediately, took %s", kind, elapsed)
+		}
+	}
+}
+
+func TestBuildSuspendHandlerWithMode_UnattendedNeverBlocks(t *testing.T) {
+	ctx := context.Background()
+
+	skipHandler := BuildSuspendHandlerWithMode("run-unattended-suspend-skip", "skip", true)
+	if act := skipHandler(ctx, "10.0.0.1", "prompt", "cmd"); act != executor.ActionContinue {
+		t.Fatalf("unattended skip suspend should continue, got %v", act)
+	}
+
+	for _, mode := range []string{"pause", "abort", ""} {
+		handler := BuildSuspendHandlerWithMode("run-unattended-suspend", mode, true)
+		start := time.Now()
+		if act := handler(ctx, "10.0.0.1", "prompt", "cmd"); act != executor.ActionAbort {
+			t.Fatalf("unattended %q suspend should abort, got %v", mode, act)
+		}
+		if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+			t.Fatalf("unattended %q suspend should return immediately, took %s", mode, elapsed)
+		}
+	}
+}
+
+func TestResolveSuspendTimeout_Configurable(t *testing.T) {
+	oldSettings := *config.GetGlobalSettings()
+	t.Cleanup(func() { config.SetGlobalSettings(oldSettings) })
+
+	// 1. 全局配置 1 秒生效
+	custom := oldSettings
+	custom.SuspendTimeoutSec = 1
+	config.SetGlobalSettings(custom)
+	if got := resolveSuspendTimeout(nil); got != time.Second {
+		t.Fatalf("expected 1s from global settings, got %s", got)
+	}
+
+	// 2. 显式传入 settings 优先
+	if got := resolveSuspendTimeout(&models.GlobalSettings{SuspendTimeoutSec: 2}); got != 2*time.Second {
+		t.Fatalf("expected 2s from explicit settings, got %s", got)
+	}
+
+	// 3. <=0 回退 300 秒
+	if got := resolveSuspendTimeout(&models.GlobalSettings{SuspendTimeoutSec: 0}); got != 5*time.Minute {
+		t.Fatalf("expected 5m fallback for 0, got %s", got)
+	}
+	if got := resolveSuspendTimeout(&models.GlobalSettings{SuspendTimeoutSec: -10}); got != 5*time.Minute {
+		t.Fatalf("expected 5m fallback for negative, got %s", got)
+	}
+
+	// 4. waitViaSuspendManager 实际按配置超时返回 ActionAbortTimeout
+	start := time.Now()
+	act := waitViaSuspendManager(context.Background(), "run-suspend-timeout-test", "10.0.0.99", "等待审批", "display version")
+	elapsed := time.Since(start)
+	if act != executor.ActionAbortTimeout {
+		t.Fatalf("expected ActionAbortTimeout, got %v", act)
+	}
+	if elapsed < 700*time.Millisecond || elapsed > 5*time.Second {
+		t.Fatalf("expected timeout around 1s, took %s", elapsed)
 	}
 }
 

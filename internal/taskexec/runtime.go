@@ -42,21 +42,45 @@ type RuntimeContext interface {
 	GetDeviceLogPaths(targetKey string) report.DeviceLogPaths
 }
 
+// TriggerSourceProvider 可选扩展接口：实现者可提供运行触发来源（如 manual / schedule）。
+// 采用可选接口而非向 RuntimeContext 直接加方法，避免破坏测试中的 mock 实现。
+type TriggerSourceProvider interface {
+	TriggerSource() string
+}
+
+// runtimeTriggerSource 解析运行时触发来源；未实现扩展接口或为空时回退为 manual。
+func runtimeTriggerSource(ctx RuntimeContext) string {
+	if provider, ok := ctx.(TriggerSourceProvider); ok {
+		if source := strings.ToLower(strings.TrimSpace(provider.TriggerSource())); source != "" {
+			return source
+		}
+	}
+	return "manual"
+}
+
 // defaultRuntimeContext 默认运行时上下文实现
 type defaultRuntimeContext struct {
-	runID       string
-	ctx         context.Context
-	cancel      context.CancelFunc
-	repo        Repository
-	eventBus    *EventBus
-	logger      RuntimeLogger
-	logStore    *report.ExecutionLogStore
-	snapshotHub *SnapshotHub
+	runID         string
+	ctx           context.Context
+	cancel        context.CancelFunc
+	repo          Repository
+	eventBus      *EventBus
+	logger        RuntimeLogger
+	logStore      *report.ExecutionLogStore
+	snapshotHub   *SnapshotHub
+	triggerSource string
+	// M4: Unit 进入终态时回调 RuntimeManager 释放其占用的活跃目标（Unit 级）。
+	onUnitTerminal func(unitID string)
 }
 
 // RunID 获取RunID
 func (c *defaultRuntimeContext) RunID() string {
 	return c.runID
+}
+
+// TriggerSource 获取触发来源
+func (c *defaultRuntimeContext) TriggerSource() string {
+	return c.triggerSource
 }
 
 // Context 获取上下文
@@ -103,6 +127,9 @@ func (c *defaultRuntimeContext) UpdateUnit(unitID string, patch *UnitPatch) erro
 	}
 	if !c.applyUnitPatchToSnapshot(unitID, patch) {
 		c.refreshSnapshot()
+	}
+	if patch != nil && patch.Status != nil && UnitStatus(*patch.Status).IsTerminal() && c.onUnitTerminal != nil {
+		c.onUnitTerminal(unitID)
 	}
 	return nil
 }
@@ -173,10 +200,13 @@ type RuntimeManager struct {
 	executorReg    *ExecutorRegistry
 	loggerFactory  LoggerFactory
 
-	runningRuns   map[string]*defaultRuntimeContext
-	logStores     map[string]*report.ExecutionLogStore
-	activeTargets map[string]map[string]struct{} // runID -> 内存活跃目标 device_ip 集合
-	mu            sync.RWMutex
+	runningRuns       map[string]*defaultRuntimeContext
+	logStores         map[string]*report.ExecutionLogStore
+	activeTargets     map[string]map[string]struct{}            // runID -> 内存活跃目标 device_ip 集合
+	activeTargetUnits map[string]map[string]map[string]struct{} // M4: runID -> device_ip -> 非终态 unitID 集合
+	unitTargetIndex   map[string]activeUnitTargetRef            // M4: unitID -> {runID, device_ip}
+	materializedRuns  map[string]bool                           // M4: 已完成首个 device_ip Stage 整批物化的 runID
+	mu                sync.RWMutex
 
 	// 周期性终态快照淘汰协程控制（L-11）
 	evictStopCh    chan struct{}
@@ -188,17 +218,26 @@ type RuntimeManager struct {
 	stopping bool
 }
 
+// activeUnitTargetRef 记录已物化 Unit 与其所属 Run 及目标 device_ip 的映射，用于终态时 O(1) 释放活跃目标。
+type activeUnitTargetRef struct {
+	runID string
+	ip    string
+}
+
 // NewRuntimeManager 创建运行时管理器
 func NewRuntimeManager(repo Repository, eventBus *EventBus, snapshotHub *SnapshotHub) *RuntimeManager {
 	manager := &RuntimeManager{
-		repo:          repo,
-		eventBus:      eventBus,
-		snapshotHub:   snapshotHub,
-		executorReg:   NewExecutorRegistry(),
-		runningRuns:   make(map[string]*defaultRuntimeContext),
-		logStores:     make(map[string]*report.ExecutionLogStore),
-		activeTargets: make(map[string]map[string]struct{}),
-		evictStopCh:   make(chan struct{}),
+		repo:              repo,
+		eventBus:          eventBus,
+		snapshotHub:       snapshotHub,
+		executorReg:       NewExecutorRegistry(),
+		runningRuns:       make(map[string]*defaultRuntimeContext),
+		logStores:         make(map[string]*report.ExecutionLogStore),
+		activeTargets:     make(map[string]map[string]struct{}),
+		activeTargetUnits: make(map[string]map[string]map[string]struct{}),
+		unitTargetIndex:   make(map[string]activeUnitTargetRef),
+		materializedRuns:  make(map[string]bool),
+		evictStopCh:       make(chan struct{}),
 	}
 	if repo != nil && eventBus != nil {
 		manager.eventProjector = NewAsyncTaskEventProjector(repo)
@@ -290,6 +329,125 @@ func (m *RuntimeManager) ActiveTargetIPs() map[string]struct{} {
 		}
 	}
 	return result
+}
+
+// registerMaterializedStageUnits 将整批已物化的 device_ip Unit 注册到 Unit 级活跃目标跟踪中（M4）。
+// 仅非终态 Unit 会加入活跃集合；若本次是该 Run 首个包含 device_ip 的 Stage 整批物化完成，
+// 会按已物化的非终态 device_ip Unit 同步刷新 activeTargets[runID]，既避免物化中途活跃目标短暂缩水，
+// 又避免初始即终态（如 unsupported）的设备被误留为活跃目标。
+func (m *RuntimeManager) registerMaterializedStageUnits(runID string, units []*TaskRunUnit) {
+	if m == nil || runID == "" || len(units) == 0 {
+		return
+	}
+	hasDeviceUnit := false
+	for _, unit := range units {
+		if unit != nil && unit.TargetType == "device_ip" {
+			hasDeviceUnit = true
+			break
+		}
+	}
+	if !hasDeviceUnit {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.activeTargets == nil {
+		m.activeTargets = make(map[string]map[string]struct{})
+	}
+	if m.activeTargetUnits == nil {
+		m.activeTargetUnits = make(map[string]map[string]map[string]struct{})
+	}
+	if m.unitTargetIndex == nil {
+		m.unitTargetIndex = make(map[string]activeUnitTargetRef)
+	}
+	if m.materializedRuns == nil {
+		m.materializedRuns = make(map[string]bool)
+	}
+
+	firstDeviceStageMaterialization := !m.materializedRuns[runID]
+	unitsByIP := m.activeTargetUnits[runID]
+	if unitsByIP == nil {
+		unitsByIP = make(map[string]map[string]struct{})
+		m.activeTargetUnits[runID] = unitsByIP
+	}
+	targets := m.activeTargets[runID]
+	if targets == nil {
+		targets = make(map[string]struct{})
+		m.activeTargets[runID] = targets
+	}
+
+	for _, unit := range units {
+		if unit == nil || unit.TargetType != "device_ip" {
+			continue
+		}
+		ip := strings.TrimSpace(unit.TargetKey)
+		if ip == "" || UnitStatus(unit.Status).IsTerminal() {
+			continue
+		}
+		unitSet := unitsByIP[ip]
+		if unitSet == nil {
+			unitSet = make(map[string]struct{})
+			unitsByIP[ip] = unitSet
+		}
+		unitSet[unit.ID] = struct{}{}
+		m.unitTargetIndex[unit.ID] = activeUnitTargetRef{runID: runID, ip: ip}
+		targets[ip] = struct{}{}
+	}
+
+	if firstDeviceStageMaterialization {
+		m.materializedRuns[runID] = true
+		if len(unitsByIP) == 0 {
+			delete(m.activeTargetUnits, runID)
+			delete(m.activeTargets, runID)
+			return
+		}
+		refreshed := make(map[string]struct{}, len(unitsByIP))
+		for ip := range unitsByIP {
+			refreshed[ip] = struct{}{}
+		}
+		m.activeTargets[runID] = refreshed
+	}
+}
+
+// markUnitTargetTerminal 在 Unit 进入终态时释放其 Unit 级活跃目标占用（M4）。
+// 仅当同一 Run 同一 device_ip 下所有 Unit 均已终态时，才从 activeTargets 移除该 IP。
+func (m *RuntimeManager) markUnitTargetTerminal(unitID string) {
+	if m == nil || unitID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	ref, ok := m.unitTargetIndex[unitID]
+	if !ok {
+		return
+	}
+	delete(m.unitTargetIndex, unitID)
+
+	unitsByIP := m.activeTargetUnits[ref.runID]
+	if unitsByIP == nil {
+		return
+	}
+	unitSet := unitsByIP[ref.ip]
+	if unitSet == nil {
+		return
+	}
+	delete(unitSet, unitID)
+	if len(unitSet) > 0 {
+		return
+	}
+	delete(unitsByIP, ref.ip)
+	if len(unitsByIP) == 0 {
+		delete(m.activeTargetUnits, ref.runID)
+	}
+	if targets := m.activeTargets[ref.runID]; targets != nil {
+		delete(targets, ref.ip)
+		if len(targets) == 0 {
+			delete(m.activeTargets, ref.runID)
+		}
+	}
 }
 
 func collectPlanTargetIPs(plan *ExecutionPlan) map[string]struct{} {
@@ -433,13 +591,15 @@ func (m *RuntimeManager) Execute(ctx context.Context, plan *ExecutionPlan, def *
 	// 创建运行时上下文
 	runCtx, cancel := context.WithCancel(ctx)
 	runtimeCtx := &defaultRuntimeContext{
-		runID:       run.ID,
-		ctx:         runCtx,
-		cancel:      cancel,
-		repo:        m.repo,
-		eventBus:    m.eventBus,
-		logger:      newNoopRuntimeLogger(),
-		snapshotHub: m.snapshotHub,
+		runID:          run.ID,
+		triggerSource:  run.TriggerSource,
+		ctx:            runCtx,
+		cancel:         cancel,
+		repo:           m.repo,
+		eventBus:       m.eventBus,
+		logger:         newNoopRuntimeLogger(),
+		snapshotHub:    m.snapshotHub,
+		onUnitTerminal: m.markUnitTargetTerminal,
 	}
 
 	enableRawLog := extractEnableRawLog(def)
@@ -541,6 +701,15 @@ func (m *RuntimeManager) finalizeRunResources(runID string, fallbackCtx *default
 	delete(m.runningRuns, runID)
 	delete(m.logStores, runID)
 	delete(m.activeTargets, runID)
+	delete(m.materializedRuns, runID)
+	if unitsByIP, ok := m.activeTargetUnits[runID]; ok {
+		for _, unitIDs := range unitsByIP {
+			for unitID := range unitIDs {
+				delete(m.unitTargetIndex, unitID)
+			}
+		}
+		delete(m.activeTargetUnits, runID)
+	}
 	m.mu.Unlock()
 
 	if runtimeCtx != nil && runtimeCtx.cancel != nil {

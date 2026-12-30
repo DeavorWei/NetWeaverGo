@@ -21,9 +21,10 @@ type NormalTaskConfig struct {
 	Items []NormalTaskItem `json:"items"` // 每个任务项绑定设备和命令
 
 	// 执行选项
-	Concurrency  int  `json:"concurrency"`  // 并发数
-	TimeoutSec   int  `json:"timeoutSec"`   // 超时(秒)
-	EnableRawLog bool `json:"enableRawLog"` // 是否启用raw日志
+	Concurrency  int    `json:"concurrency"`         // 并发数
+	TimeoutSec   int    `json:"timeoutSec"`          // 超时(秒)
+	EnableRawLog bool   `json:"enableRawLog"`        // 是否启用raw日志
+	ErrorMode    string `json:"errorMode,omitempty"` // 任务级错误处理模式
 }
 
 // NormalTaskItem 普通任务项 (Mode B)

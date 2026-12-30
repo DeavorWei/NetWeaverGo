@@ -36,6 +36,7 @@ type PathManager struct {
 	AppLogPath        string
 	FrontendLogDir    string
 	FrontendLogPath   string
+	LogArchiveDir     string
 	BackupConfigDir   string
 	DBBackupDir       string
 	SSHDir            string
@@ -161,6 +162,7 @@ func (pm *PathManager) rebuildDerivedPathsLocked() {
 	pm.AppLogPath = filepath.Join(pm.AppLogDir, "app.log")
 	pm.FrontendLogDir = filepath.Join(pm.StorageRoot, "logs")
 	pm.FrontendLogPath = filepath.Join(pm.FrontendLogDir, "frontend.log")
+	pm.LogArchiveDir = filepath.Join(pm.AppLogDir, logger.LogArchiveDirName)
 	pm.BackupConfigDir = filepath.Join(pm.StorageRoot, "backup", "config")
 	pm.DBBackupDir = filepath.Join(pm.StorageRoot, "backup", "db")
 	pm.SSHDir = filepath.Join(pm.StorageRoot, "ssh")
@@ -178,6 +180,7 @@ func (pm *PathManager) ensureDirectoriesLocked() error {
 		pm.DBDir,
 		pm.AppLogDir,
 		pm.FrontendLogDir,
+		pm.LogArchiveDir,
 		pm.BackupConfigDir,
 		pm.DBBackupDir,
 		pm.SSHDir,
@@ -266,6 +269,13 @@ func (pm *PathManager) GetFrontendLogPath() string {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 	return pm.FrontendLogPath
+}
+
+// GetLogArchiveDir 获取程序运行日志历史归档目录（<StorageRoot>/logs/logfiles）
+func (pm *PathManager) GetLogArchiveDir() string {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	return pm.LogArchiveDir
 }
 
 func (pm *PathManager) GetBackupDir() string {
@@ -435,6 +445,8 @@ func (pm *PathManager) GetAllPaths() map[string]string {
 		"storageRoot":        pm.StorageRoot,
 		"dbPath":             pm.DBPath,
 		"appLogPath":         pm.AppLogPath,
+		"frontendLogPath":    pm.FrontendLogPath,
+		"logArchiveDir":      pm.LogArchiveDir,
 		"backupConfigDir":    pm.BackupConfigDir,
 		"sshKnownHostsPath":  pm.SSHKnownHostsPath,
 	}

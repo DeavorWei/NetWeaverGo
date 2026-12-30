@@ -19,7 +19,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestNormalTaskCompiler_ModeBMergesSameDevice(t *testing.T) {
+func TestNormalTaskCompiler_ModeBSplitsSameDevicePerItem(t *testing.T) {
 	cfg := NormalTaskConfig{
 		Mode:       "binding",
 		TimeoutSec: 30,
@@ -41,18 +41,32 @@ func TestNormalTaskCompiler_ModeBMergesSameDevice(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, plan.Stages, 1)
 
-	// 10.0.0.1 跨两个 Item 应合并为单个 Unit，且命令保持原顺序
+	// 按（子任务项 × 设备）拆分为独立 Unit，顺序为 item0 的设备顺序再 item1
 	units := plan.Stages[0].Units
-	require.Len(t, units, 2)
+	require.Len(t, units, 3)
+
 	assert.Equal(t, "10.0.0.1", units[0].Target.Key)
-	require.Len(t, units[0].Steps, 4)
+	assert.Equal(t, "unit-item0-0-10.0.0.1", units[0].ID)
+	assert.Equal(t, "子任务 #1", units[0].Label)
+	require.Len(t, units[0].Steps, 2)
 	assert.Equal(t, "system-view", units[0].Steps[0].Command)
 	assert.Equal(t, "vlan 10", units[0].Steps[1].Command)
-	assert.Equal(t, "quit", units[0].Steps[2].Command)
-	assert.Equal(t, "save", units[0].Steps[3].Command)
+	assert.Equal(t, "item0_cmd0", units[0].Steps[0].CommandKey)
 
 	assert.Equal(t, "10.0.0.2", units[1].Target.Key)
+	assert.Equal(t, "unit-item0-1-10.0.0.2", units[1].ID)
+	assert.Equal(t, "子任务 #1", units[1].Label)
 	require.Len(t, units[1].Steps, 2)
+	assert.Equal(t, "system-view", units[1].Steps[0].Command)
+	assert.Equal(t, "vlan 10", units[1].Steps[1].Command)
+
+	assert.Equal(t, "10.0.0.1", units[2].Target.Key)
+	assert.Equal(t, "unit-item1-0-10.0.0.1", units[2].ID)
+	assert.Equal(t, "子任务 #2", units[2].Label)
+	require.Len(t, units[2].Steps, 2)
+	assert.Equal(t, "quit", units[2].Steps[0].Command)
+	assert.Equal(t, "save", units[2].Steps[1].Command)
+	assert.Equal(t, "item1_cmd0", units[2].Steps[0].CommandKey)
 }
 
 func setupStage3CommandGroupDB(t *testing.T, commands []string) uint {
@@ -79,7 +93,7 @@ func setupStage3CommandGroupDB(t *testing.T, commands []string) uint {
 	return seed.ID
 }
 
-func TestNormalTaskCompiler_ModeBMixedCommandGroupAndDirectCommands(t *testing.T) {
+func TestNormalTaskCompiler_ModeBSplitsMixedCommandGroupAndDirectCommands(t *testing.T) {
 	groupCommands := []string{"display version", "display vlan"}
 	customCommands := []string{"display clock", "display arp"}
 	seededID := setupStage3CommandGroupDB(t, groupCommands)
@@ -106,9 +120,7 @@ func TestNormalTaskCompiler_ModeBMixedCommandGroupAndDirectCommands(t *testing.T
 	require.Len(t, plan.Stages, 1)
 
 	units := plan.Stages[0].Units
-	require.Len(t, units, 2)
-	assert.Equal(t, "10.0.0.1", units[0].Target.Key)
-	assert.Equal(t, "10.0.0.2", units[1].Target.Key)
+	require.Len(t, units, 3)
 
 	stepCommands := func(unit UnitPlan) []string {
 		cmds := make([]string, 0, len(unit.Steps))
@@ -118,12 +130,20 @@ func TestNormalTaskCompiler_ModeBMixedCommandGroupAndDirectCommands(t *testing.T
 		return cmds
 	}
 
-	// 10.0.0.1 同时出现在命令组项与直接命令项中，应合并为单个 Unit，命令组命令在前、直接命令在后
-	combined := append(append([]string{}, groupCommands...), customCommands...)
-	assert.Equal(t, combined, stepCommands(units[0]))
+	// 任务项 1：10.0.0.1 命令组独立 Unit
+	assert.Equal(t, "10.0.0.1", units[0].Target.Key)
+	assert.Equal(t, fmt.Sprintf("子任务 #1 (命令组 %d)", seededID), units[0].Label)
+	assert.Equal(t, groupCommands, stepCommands(units[0]))
 
-	// 10.0.0.2 仅出现在直接命令项中
+	// 任务项 2：10.0.0.1 直接命令独立 Unit
+	assert.Equal(t, "10.0.0.1", units[1].Target.Key)
+	assert.Equal(t, "子任务 #2", units[1].Label)
 	assert.Equal(t, customCommands, stepCommands(units[1]))
+
+	// 任务项 2：10.0.0.2 直接命令独立 Unit
+	assert.Equal(t, "10.0.0.2", units[2].Target.Key)
+	assert.Equal(t, "子任务 #2", units[2].Label)
+	assert.Equal(t, customCommands, stepCommands(units[2]))
 }
 
 func TestLaunchValidator_SkipsTerminalUnitsAndChecksMemoryActiveTargets(t *testing.T) {

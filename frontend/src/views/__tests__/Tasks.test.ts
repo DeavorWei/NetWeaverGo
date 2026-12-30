@@ -314,7 +314,7 @@ describe('Tasks 任务创建页', () => {
     expect(payload.backupStartupCommand).toBe('')
     expect(payload.backupSftpTimeoutSec).toBe(0)
     expect(payload.maxWorkers).toBe(10)
-    expect(payload.timeout).toBe(60)
+    expect(payload.timeout).toBe(300)
     expect(routerPush).toHaveBeenCalledWith(
       expect.objectContaining({ path: '/task-execution' }),
     )

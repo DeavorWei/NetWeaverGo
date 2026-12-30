@@ -110,6 +110,7 @@ func (s *TaskGroupService) ListTaskGroups() ([]TaskGroupListView, error) {
 			TaskType:            strings.TrimSpace(group.TaskType),
 			TopologyVendor:      strings.TrimSpace(group.TopologyVendor),
 			AutoBuildTopology:   group.AutoBuildTopology,
+			ErrorMode:           strings.TrimSpace(group.ErrorMode),
 			Mode:                strings.TrimSpace(group.Mode),
 			Items:               append([]models.TaskItem(nil), group.Items...),
 			Status:              status,
@@ -198,6 +199,12 @@ func (s *TaskGroupService) UpdateTaskGroup(id uint, req SaveTaskGroupRequest) (*
 	group.ID = existing.ID
 	group.CreatedAt = existing.CreatedAt
 	group.Status = ""
+	if requestedMode := strings.TrimSpace(req.Mode); requestedMode != "" && requestedMode != strings.TrimSpace(existing.Mode) {
+		logger.Warn("TaskGroupService", "-", "更新任务组忽略模式变更: id=%d, 请求模式=%s, 已保留原模式=%s", id, requestedMode, existing.Mode)
+	}
+	if requestedTaskType := strings.TrimSpace(req.TaskType); requestedTaskType != "" && requestedTaskType != strings.TrimSpace(existing.TaskType) {
+		logger.Warn("TaskGroupService", "-", "更新任务组忽略任务类型变更: id=%d, 请求类型=%s, 已保留原类型=%s", id, requestedTaskType, existing.TaskType)
+	}
 	group.Mode = existing.Mode
 	group.TaskType = existing.TaskType
 

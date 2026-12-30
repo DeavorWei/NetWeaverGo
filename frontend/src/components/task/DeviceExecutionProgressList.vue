@@ -37,6 +37,12 @@
               {{ device.deviceIp }}
             </span>
             <span
+              v-if="device.unitLabel"
+              class="shrink-0 rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-text-secondary"
+            >
+              {{ device.unitLabel }}
+            </span>
+            <span
               class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
               :class="statusBadgeClass(device.status)"
             >

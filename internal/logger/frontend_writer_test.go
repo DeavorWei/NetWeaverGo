@@ -51,10 +51,10 @@ func TestFrontendLogWriter_TruncateAndAppend(t *testing.T) {
 		t.Errorf("expected %q, got %q", expected1, string(content))
 	}
 
-	// 2. Re-init with truncate = true (should clear the file)
+	// 2. Re-init with archiveExisting = true (should archive previous file into logfiles/ and start fresh)
 	err = InitFrontendLogWriter(logPath, config, true)
 	if err != nil {
-		t.Fatalf("failed to init log writer with truncate: %v", err)
+		t.Fatalf("failed to init log writer with archive: %v", err)
 	}
 	writer = GetFrontendLogWriter()
 	entry2 := FrontendLogEntry{
@@ -74,6 +74,21 @@ func TestFrontendLogWriter_TruncateAndAppend(t *testing.T) {
 	expected2 := "[2026/05/23 12:00:01] [Info] [Test] Second message\n"
 	if string(content) != expected2 {
 		t.Errorf("expected %q, got %q", expected2, string(content))
+	}
+	// Verify first message was archived in logfiles/
+	archivedEntries, err := os.ReadDir(ResolveLogArchiveDir(logPath))
+	if err != nil {
+		t.Fatalf("failed to read archive dir: %v", err)
+	}
+	if len(archivedEntries) != 1 {
+		t.Fatalf("expected 1 archived frontend log, got %d", len(archivedEntries))
+	}
+	archivedContent, err := os.ReadFile(filepath.Join(ResolveLogArchiveDir(logPath), archivedEntries[0].Name()))
+	if err != nil {
+		t.Fatalf("failed to read archived frontend log: %v", err)
+	}
+	if string(archivedContent) != expected1 {
+		t.Errorf("expected archived content %q, got %q", expected1, string(archivedContent))
 	}
 
 	// 3. Re-init with truncate = false (should append)

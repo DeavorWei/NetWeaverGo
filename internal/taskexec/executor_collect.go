@@ -330,10 +330,9 @@ func (e *DeviceCollectExecutor) executeCollect(ctx RuntimeContext, stageID strin
 		commandKeys = append(commandKeys, cmd.FieldKey)
 		resolvedCommandMap[cmd.FieldKey] = cmd
 		commands = append(commands, executor.PlannedCommand{
-			Key:             cmd.FieldKey,
-			Command:         cmd.Command,
-			Timeout:         timeout,
-			ContinueOnError: true,
+			Key:     cmd.FieldKey,
+			Command: cmd.Command,
+			Timeout: timeout,
 		})
 	}
 	logger.Verbose("TaskExec", ctx.RunID(), "拓扑采集命令计划: device=%s, vendor=%s, commandCount=%d, commandKeys=%v", deviceIP, resolution.ResolvedVendor, len(commands), commandKeys)

@@ -6,19 +6,19 @@ import (
 
 // ExecutionSnapshot 执行快照 - 前端消费的唯一视图
 type ExecutionSnapshot struct {
-	RunID                string            `json:"runId"`
-	TaskName             string            `json:"taskName"`
-	RunKind              string            `json:"runKind"`  // normal / topology
-	Status               string            `json:"status"`   // pending / running / completed / partial / failed / cancelled
-	Progress             int               `json:"progress"` // 0-100
-	Revision             uint64            `json:"revision"`
-	LastRunSeq           uint64            `json:"lastRunSeq"`
-	UpdatedAt            time.Time         `json:"updatedAt"`
-	CurrentStage         string            `json:"currentStage"`
-	Stages               []StageSnapshot   `json:"stages"`
-	Units                []UnitSnapshot    `json:"units"`
-	StartedAt            *time.Time        `json:"startedAt"`
-	FinishedAt           *time.Time        `json:"finishedAt"`
+	RunID        string          `json:"runId"`
+	TaskName     string          `json:"taskName"`
+	RunKind      string          `json:"runKind"`  // normal / topology
+	Status       string          `json:"status"`   // pending / running / completed / partial / failed / cancelled
+	Progress     int             `json:"progress"` // 0-100
+	Revision     uint64          `json:"revision"`
+	LastRunSeq   uint64          `json:"lastRunSeq"`
+	UpdatedAt    time.Time       `json:"updatedAt"`
+	CurrentStage string          `json:"currentStage"`
+	Stages       []StageSnapshot `json:"stages"`
+	Units        []UnitSnapshot  `json:"units"`
+	StartedAt    *time.Time      `json:"startedAt"`
+	FinishedAt   *time.Time      `json:"finishedAt"`
 	// Events 最近事件快照，按时间倒序排列（最新在前，最多保留 50 条），
 	// 与 SnapshotHub.AppendEvent / GetEventsByRun 及前端 unshift 约定保持一致。
 	Events               []EventSnapshot   `json:"events"`
@@ -51,6 +51,7 @@ type UnitSnapshot struct {
 	Kind           string     `json:"kind"`
 	TargetType     string     `json:"targetType"`
 	TargetKey      string     `json:"targetKey"`
+	UnitLabel      string     `json:"unitLabel,omitempty"`
 	Status         string     `json:"status"`
 	Progress       int        `json:"progress"` // 基于 steps 计算
 	TotalSteps     int        `json:"totalSteps"`
@@ -219,6 +220,7 @@ func NewUnitSnapshotFromModel(unit *TaskRunUnit) UnitSnapshot {
 		Kind:           unit.UnitKind,
 		TargetType:     unit.TargetType,
 		TargetKey:      unit.TargetKey,
+		UnitLabel:      unit.UnitLabel,
 		Status:         unit.Status,
 		Progress:       progress,
 		TotalSteps:     unit.TotalSteps,

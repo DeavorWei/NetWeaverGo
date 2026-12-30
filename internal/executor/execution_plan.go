@@ -18,11 +18,10 @@ const (
 
 // PlannedCommand 计划化命令
 type PlannedCommand struct {
-	Key             string        // 命令标识: version, lldp_neighbor等
-	Command         string        // 实际命令文本
-	Timeout         time.Duration // 显式命令级超时（0 表示依次回退到画像级/计划默认级）
-	ContinueOnError bool          // 错误时是否继续（兼容字段）
-	StopOnError     bool          // 强制覆盖计划级 ContinueOnCmdError：此命令失败即停止/挂起
+	Key         string        // 命令标识: version, lldp_neighbor等
+	Command     string        // 实际命令文本
+	Timeout     time.Duration // 显式命令级超时（0 表示依次回退到画像级/计划默认级）
+	StopOnError bool          // 强制覆盖计划级 ContinueOnCmdError：此命令失败即停止/挂起
 }
 
 // ExecutionPlan 执行计划

@@ -231,7 +231,7 @@
           data-testid="excel-duplicate-ip-alert"
           title="工作表内存在重复 IP 列"
         >
-          同工作表内存在重复 IP 列（<span class="font-mono">{{ activeSheet.duplicateIpsInSheet.join('、') }}</span>），导入后将生成独立子任务，并在执行时按顺序合并下发。
+          同工作表内存在重复 IP 列（<span class="font-mono">{{ activeSheet.duplicateIpsInSheet.join('、') }}</span>），导入后将生成独立子任务，执行时同设备按顺序串行执行（独立会话）。
         </Alert>
 
         <Alert
@@ -266,7 +266,7 @@
                 :class="conflictStrategy === 'keep' ? 'border-primary/50 bg-card text-foreground shadow-xs' : 'border-border/70 bg-card/60 text-text-secondary hover:text-foreground'"
                 @click="setConflictStrategy('keep')"
               >
-                保留全部（同设备按顺序合并下发）
+                保留全部（同设备按顺序串行执行，独立会话）
               </button>
               <button
                 type="button"
@@ -721,7 +721,7 @@ function columnStatus(column: BindingSpreadsheetColumn): ColumnStatusInfo {
     return {
       label: '与现有重复',
       variant: 'info',
-      description: '该设备已存在于现有子任务，导入后将在执行阶段按顺序合并下发。',
+      description: '该设备已存在于现有子任务，导入后在执行阶段同设备按顺序串行执行（独立会话）。',
     }
   }
   if (column.duplicateInSheet) {
@@ -733,7 +733,7 @@ function columnStatus(column: BindingSpreadsheetColumn): ColumnStatusInfo {
       label: '表内重复',
       variant: 'info',
       description:
-        '同工作表内与 ' + letters + ' IP 重复，导入后将生成独立子任务并在执行时按顺序合并下发。',
+        '同工作表内与 ' + letters + ' IP 重复，导入后将生成独立子任务，执行时同设备按顺序串行执行（独立会话）。',
     }
   }
   return {

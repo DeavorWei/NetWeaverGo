@@ -47,6 +47,7 @@ func TestCanEditTaskGroupDetectsActiveRunBeyond200History(t *testing.T) {
 		Name:     "l23-active-group",
 		TaskType: "normal",
 		Mode:     "group",
+		Items:    []models.TaskItem{{DeviceIDs: []uint{1}, Commands: []string{"display version"}}},
 	})
 	require.NoError(t, err)
 
@@ -164,6 +165,7 @@ func TestScheduleUIServiceExpiredOnceRejectsAndClearsStaleError(t *testing.T) {
 		Name:            "sched-ui-h2",
 		TaskType:        "normal",
 		Mode:            "group",
+		Items:           []models.TaskItem{{DeviceIDs: []uint{1}, Commands: []string{"display version"}}},
 		ScheduleEnabled: true,
 		ScheduleType:    "cron",
 		CronExpression:  "*/5 * * * *",
@@ -209,6 +211,7 @@ func TestScheduleUIServiceExpiredOnceRejectsAndClearsStaleError(t *testing.T) {
 		Name:            "disabled-expired-once",
 		TaskType:        "normal",
 		Mode:            "group",
+		Items:           []models.TaskItem{{DeviceIDs: []uint{1}, Commands: []string{"display version"}}},
 		ScheduleEnabled: false,
 		ScheduleType:    "once",
 		OnceScheduledAt: &past,

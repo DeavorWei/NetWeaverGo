@@ -1,9 +1,9 @@
 package logger
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -14,11 +14,11 @@ func saveAndRestoreLoggerState(t *testing.T) {
 	origDebug := IsDebugEnabled()
 	origVerbose := IsVerboseEnabled()
 	origMuted := IsConsoleMuted()
+	origPolicy := GetLogRetentionPolicy()
 
 	appLogMu.Lock()
 	origPath := appLogPath
 	origMaxSize := maxAppLogSize
-	origMaxBackups := maxAppLogBackups
 	appLogMu.Unlock()
 
 	t.Cleanup(func() {
@@ -26,9 +26,9 @@ func saveAndRestoreLoggerState(t *testing.T) {
 		appLogMu.Lock()
 		appLogPath = origPath
 		maxAppLogSize = origMaxSize
-		maxAppLogBackups = origMaxBackups
 		appLogMu.Unlock()
 
+		SetLogRetentionPolicy(origPolicy)
 		SetDebugEnabled(origDebug)
 		SetVerboseEnabled(origVerbose)
 		SetConsoleMuted(origMuted)
@@ -112,7 +112,7 @@ func TestGlobalLogger_InitReconfigureClose(t *testing.T) {
 	}
 	Info("TestMod", "10.0.0.1", "first boot message")
 
-	// 2. 同一路径再次 InitGlobalLogger（truncate=true，验证 Windows 同路径重开无句柄冲突）
+	// 2. 同一路径再次 InitGlobalLogger（应先将首次日志归档到 logfiles/，再创建新 app.log）
 	if err := InitGlobalLogger(logPath1); err != nil {
 		t.Fatalf("re-InitGlobalLogger(logPath1) failed: %v", err)
 	}
@@ -126,10 +126,24 @@ func TestGlobalLogger_InitReconfigureClose(t *testing.T) {
 		t.Fatalf("read logPath1 failed: %v", err)
 	}
 	if strings.Contains(string(content1), "first boot message") {
-		t.Errorf("expected logPath1 to be truncated, got: %s", string(content1))
+		t.Errorf("expected logPath1 to contain only new boot log, got: %s", string(content1))
 	}
 	if !strings.Contains(string(content1), "second boot message") {
 		t.Errorf("expected second boot message in logPath1, got: %s", string(content1))
+	}
+	archivedEntries, err := os.ReadDir(ResolveLogArchiveDir(logPath1))
+	if err != nil {
+		t.Fatalf("read archive dir failed: %v", err)
+	}
+	if len(archivedEntries) != 1 {
+		t.Fatalf("expected 1 archived log from first boot, got %d", len(archivedEntries))
+	}
+	archivedData, err := os.ReadFile(filepath.Join(ResolveLogArchiveDir(logPath1), archivedEntries[0].Name()))
+	if err != nil {
+		t.Fatalf("read archived log failed: %v", err)
+	}
+	if !strings.Contains(string(archivedData), "first boot message") {
+		t.Errorf("expected archived log to preserve first boot message, got: %s", string(archivedData))
 	}
 
 	// 3. ReconfigureGlobalLogger 切换到新路径（append 模式）
@@ -224,11 +238,11 @@ func TestGlobalLogger_DebugVerboseFiltering(t *testing.T) {
 func TestGlobalLogger_SizeRotation(t *testing.T) {
 	saveAndRestoreLoggerState(t)
 	SetConsoleMuted(true)
+	SetLogRetentionPolicy(LogRetentionPolicy{RetentionDays: 30, MaxArchiveSizeMB: 200})
 
-	// 临时调小单文件上限与备份数，确定性验证轮转
+	// 临时调小单文件上限，确定性验证超过阈值归档至 logfiles/
 	appLogMu.Lock()
 	maxAppLogSize = 180
-	maxAppLogBackups = 3
 	appLogMu.Unlock()
 
 	logPath := filepath.Join(t.TempDir(), "app.log")
@@ -236,7 +250,7 @@ func TestGlobalLogger_SizeRotation(t *testing.T) {
 		t.Fatalf("InitGlobalLogger failed: %v", err)
 	}
 
-	// 写入足够多的日志触发多次轮转（含敏感信息验证脱敏）
+	// 写入足够多的日志触发多次归档（含敏感信息验证脱敏）
 	for i := 1; i <= 25; i++ {
 		Info("RotateTest", "192.168.1.10", "rotation entry #%02d payload password=SecretVal%d padding-0123456789abcdef", i, i)
 	}
@@ -245,33 +259,45 @@ func TestGlobalLogger_SizeRotation(t *testing.T) {
 		t.Fatalf("CloseGlobalLogger failed: %v", err)
 	}
 
-	// 当前文件与 .1/.2/.3 均应存在
-	for _, path := range []string{
-		logPath,
-		fmt.Sprintf("%s.1", logPath),
-		fmt.Sprintf("%s.2", logPath),
-		fmt.Sprintf("%s.3", logPath),
-	} {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("expected rotated log file %s to exist: %v", path, err)
+	// 当前文件应存在
+	if _, err := os.Stat(logPath); err != nil {
+		t.Errorf("expected active log file %s to exist: %v", logPath, err)
+	}
+
+	// 旧式 .1 备份不应产生
+	legacyBackup := logPath + ".1"
+	if _, err := os.Stat(legacyBackup); !os.IsNotExist(err) {
+		t.Errorf("expected legacy backup %s not to exist, got err=%v", legacyBackup, err)
+	}
+
+	archiveDir := ResolveLogArchiveDir(logPath)
+	entries, err := os.ReadDir(archiveDir)
+	if err != nil {
+		t.Fatalf("read archiveDir failed: %v", err)
+	}
+	if len(entries) < 3 {
+		t.Fatalf("expected multiple archived logs in %s, got %d", archiveDir, len(entries))
+	}
+
+	namePattern := regexp.MustCompile(`^app_\d{8}_\d{6}(_\d+)?\.log$`)
+	var foundSanitized bool
+	for _, entry := range entries {
+		if !namePattern.MatchString(entry.Name()) {
+			t.Errorf("unexpected archive filename %q", entry.Name())
+		}
+		data, readErr := os.ReadFile(filepath.Join(archiveDir, entry.Name()))
+		if readErr != nil {
+			t.Fatalf("read archive %s failed: %v", entry.Name(), readErr)
+		}
+		text := string(data)
+		if strings.Contains(text, "SecretVal") {
+			t.Errorf("archive %s leaked raw password: %s", entry.Name(), text)
+		}
+		if strings.Contains(text, "password=****") {
+			foundSanitized = true
 		}
 	}
-
-	// .4 不应存在（超过 maxAppLogBackups=3）
-	overflowBackup := fmt.Sprintf("%s.4", logPath)
-	if _, err := os.Stat(overflowBackup); !os.IsNotExist(err) {
-		t.Errorf("expected %s not to exist, got err=%v", overflowBackup, err)
-	}
-
-	// 检查备份文件内容已完成脱敏且无明文密码泄漏
-	backup1, err := os.ReadFile(fmt.Sprintf("%s.1", logPath))
-	if err != nil {
-		t.Fatalf("read .1 backup failed: %v", err)
-	}
-	if strings.Contains(string(backup1), "SecretVal") {
-		t.Errorf("backup .1 leaked raw password: %s", string(backup1))
-	}
-	if !strings.Contains(string(backup1), "password=****") {
-		t.Errorf("backup .1 missing sanitized marker: %s", string(backup1))
+	if !foundSanitized {
+		t.Errorf("expected archived logs to contain sanitized marker password=****")
 	}
 }

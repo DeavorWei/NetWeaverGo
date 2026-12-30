@@ -166,6 +166,15 @@ func projectStageCompletionWithTotal(units []TaskRunUnit, plannedTotal int, runt
 	if total == 0 && runtimeCancelled {
 		result.Status = string(StageStatusCancelled)
 	}
+	// L3 修复：存在非终态残留单元（pending/running）或未完整物化导致终态单元数小于分母时，
+	// 绝不能判为 completed；无任何终态单元时判为 failed，否则已有部分终态单元时降级为 partial。
+	if !runtimeCancelled && total > 0 && result.CompletedUnits < denominator {
+		if result.CompletedUnits == 0 {
+			result.Status = string(StageStatusFailed)
+		} else if result.Status == string(StageStatusCompleted) {
+			result.Status = string(StageStatusPartial)
+		}
+	}
 
 	return result
 }

@@ -356,6 +356,12 @@ func (m *RuntimeManager) materializeStageUnits(runtimeCtx *defaultRuntimeContext
 
 	now := time.Now()
 	pCtx := runtimeCtx.persistenceCtx()
+	materializedDeviceUnits := make([]*TaskRunUnit, 0, len(stagePlan.Units))
+	defer func() {
+		if len(materializedDeviceUnits) > 0 {
+			m.registerMaterializedStageUnits(runID, materializedDeviceUnits)
+		}
+	}()
 	for _, unitPlan := range stagePlan.Units {
 		// L-04 修复：物化循环内显式检查取消，写库改用 persistenceCtx 避免半截错误
 		if runtimeCtx.IsCancelled() {
@@ -372,6 +378,7 @@ func (m *RuntimeManager) materializeStageUnits(runtimeCtx *defaultRuntimeContext
 			UnitKind:       unitPlan.Kind,
 			TargetType:     unitPlan.Target.Type,
 			TargetKey:      unitPlan.Target.Key,
+			UnitLabel:      unitPlan.Label,
 			Status:         initialStatus,
 			ErrorMessage:   unitPlan.ErrorMessage,
 			TotalSteps:     len(unitPlan.Steps),
@@ -384,6 +391,9 @@ func (m *RuntimeManager) materializeStageUnits(runtimeCtx *defaultRuntimeContext
 		}
 		if m.snapshotHub != nil {
 			m.snapshotHub.UpsertUnit(runID, runtimeUnit)
+		}
+		if runtimeUnit.TargetType == "device_ip" {
+			materializedDeviceUnits = append(materializedDeviceUnits, runtimeUnit)
 		}
 
 		execUnit := unitPlan

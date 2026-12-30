@@ -566,16 +566,17 @@ type DeviceDetailsRequest struct {
 
 // DeviceExecutionView 设备执行详情视图
 type DeviceExecutionView struct {
-	UnitID       string `json:"unitId"`       // 调度单元ID
-	DeviceIP     string `json:"deviceIp"`     // 设备IP
-	Status       string `json:"status"`       // 状态: pending/running/completed/failed/cancelled
-	Progress     int    `json:"progress"`     // 进度 0-100（根据 DoneSteps/TotalSteps 计算）
-	TotalSteps   int    `json:"totalSteps"`   // 总步骤数
-	DoneSteps    int    `json:"doneSteps"`    // 已完成步骤数
-	ErrorMessage string `json:"errorMessage"` // 错误信息
-	StartedAt    string `json:"startedAt"`    // 开始时间
-	FinishedAt   string `json:"finishedAt"`   // 结束时间
-	DurationMs   int64  `json:"durationMs"`   // 执行时长
+	UnitID       string `json:"unitId"`              // 调度单元ID
+	DeviceIP     string `json:"deviceIp"`            // 设备IP
+	UnitLabel    string `json:"unitLabel,omitempty"` // 子任务项标签（模式 B 归因）
+	Status       string `json:"status"`              // 状态: pending/running/completed/failed/cancelled
+	Progress     int    `json:"progress"`            // 进度 0-100（根据 DoneSteps/TotalSteps 计算）
+	TotalSteps   int    `json:"totalSteps"`          // 总步骤数
+	DoneSteps    int    `json:"doneSteps"`           // 已完成步骤数
+	ErrorMessage string `json:"errorMessage"`        // 错误信息
+	StartedAt    string `json:"startedAt"`           // 开始时间
+	FinishedAt   string `json:"finishedAt"`          // 结束时间
+	DurationMs   int64  `json:"durationMs"`          // 执行时长
 
 	// 日志文件路径
 	DetailLogPath  string `json:"detailLogPath"`  // 详细日志路径
@@ -688,6 +689,7 @@ func (s *ExecutionHistoryService) GetDeviceDetails(req DeviceDetailsRequest) (*D
 		device := DeviceExecutionView{
 			UnitID:         unit.ID,
 			DeviceIP:       unit.TargetKey,
+			UnitLabel:      unit.UnitLabel,
 			Status:         unit.Status,
 			Progress:       calculateUnitProgress(unit),
 			TotalSteps:     unit.TotalSteps,

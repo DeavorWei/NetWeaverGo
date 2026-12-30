@@ -36,6 +36,8 @@ export interface TaskGroup {
   status: "pending" | "running" | "completed" | "failed";
   createdAt: string;
   updatedAt: string;
+  // 任务级错误处理策略：'' 跟随全局 | 'pause' | 'skip' | 'abort'
+  errorMode?: string;
   // 备份任务相关字段
   taskType?: string;
   backupStartupCommand?: string;

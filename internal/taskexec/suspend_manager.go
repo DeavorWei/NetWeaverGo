@@ -7,8 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NetWeaverGo/core/internal/config"
 	"github.com/NetWeaverGo/core/internal/executor"
 	"github.com/NetWeaverGo/core/internal/logger"
+	"github.com/NetWeaverGo/core/internal/models"
 )
 
 // SuspendRequest 挂起决策请求
@@ -166,7 +168,21 @@ func (m *SuspendManager) WaitDecision(ctx context.Context, req *SuspendRequest, 
 
 // BuildDefaultSuspendHandler 为任务执行构建生产 SuspendHandler
 func BuildDefaultSuspendHandler(runID string, errorMode string) executor.SuspendHandler {
+	return BuildSuspendHandlerWithMode(runID, errorMode, false)
+}
+
+// BuildSuspendHandlerWithMode 构建支持无人值守模式的 SuspendHandler。
+// unattended=true（如定时调度）时绝不阻塞等待人工，一律按策略非阻塞决议。
+func BuildSuspendHandlerWithMode(runID string, errorMode string, unattended bool) executor.SuspendHandler {
 	return func(ctx context.Context, ip string, deviceLog string, failedCmd string) executor.ErrorAction {
+		if unattended {
+			if errorMode == "skip" {
+				logger.Info("TaskExec", runID, "[无人值守放行] 设备 %s 遇到挂起提示，根据 errorMode=skip 自动放行: %s", ip, deviceLog)
+				return executor.ActionContinue
+			}
+			logger.Warn("TaskExec", runID, "[无人值守终止] 设备 %s 遇到挂起提示，无人值守场景禁止阻塞等待人工，立即终止: %s", ip, deviceLog)
+			return executor.ActionAbort
+		}
 		// 1. 若配置为忽略错误并继续
 		if errorMode == "skip" {
 			logger.Info("TaskExec", runID, "[策略放行] 设备 %s 遇到挂起提示，根据 errorMode=skip 自动放行: %s", ip, deviceLog)
@@ -192,7 +208,24 @@ func BuildDefaultSuspendHandler(runID string, errorMode string) executor.Suspend
 //   - DecisionInteractiveConfirm: abort/空 -> 拒绝；pause/skip -> 人工确认（绝不自动发送 Y）。
 //   - DecisionTimeout: 通道已 tainted，始终返回 ActionAbort。
 func BuildDefaultDecisionHandler(runID string, errorMode string) executor.DecisionHandler {
+	return BuildDecisionHandlerWithMode(runID, errorMode, false)
+}
+
+// BuildDecisionHandlerWithMode 构建支持无人值守模式的分类型安全决策处理器。
+// unattended=true（如定时调度）时绝不挂起等待人工；仅普通设备错误在 skip 下放行，
+// 其余高危/确认/视图/超时决策一律立即安全中止。
+func BuildDecisionHandlerWithMode(runID string, errorMode string, unattended bool) executor.DecisionHandler {
 	return func(ctx context.Context, req executor.DecisionRequest) executor.ErrorAction {
+		if unattended {
+			if req.Kind == executor.DecisionDeviceError && errorMode == "skip" {
+				logger.Info("TaskExec", runID, "[无人值守放行] 设备 %s 命令报错，根据 errorMode=skip 自动跳过并保留失败记录: %s",
+					req.DeviceIP, req.Detail)
+				return executor.ActionContinue
+			}
+			logger.Warn("TaskExec", runID, "[无人值守终止] 设备 %s 决策类型 %v 在无人值守场景禁止阻塞等待人工，立即中止 (errorMode=%s, command=%q)",
+				req.DeviceIP, req.Kind, errorMode, req.Command)
+			return executor.ActionAbort
+		}
 		switch req.Kind {
 		case executor.DecisionTimeout:
 			logger.Warn("TaskExec", runID, "[超时熔断] 设备 %s 命令 %q 超时，会话已污染，中止执行", req.DeviceIP, req.Command)
@@ -267,6 +300,18 @@ func waitViaSuspendManager(ctx context.Context, runID, ip, prompt, cmd string) e
 	mgr := GetGlobalSuspendManager()
 	mgr.Register(req)
 
-	// 等待工程师决策或 5 分钟超时
-	return mgr.WaitDecision(ctx, req, 5*time.Minute)
+	// 等待工程师决策或可配置超时（默认 5 分钟）
+	return mgr.WaitDecision(ctx, req, resolveSuspendTimeout(nil))
+}
+
+// resolveSuspendTimeout 解析挂起审批等待超时。
+// settings 为 nil 时读取全局缓存设置；配置非法/缺失时回退 5 分钟。
+func resolveSuspendTimeout(settings *models.GlobalSettings) time.Duration {
+	if settings == nil {
+		settings = config.GetGlobalSettings()
+	}
+	if settings != nil && settings.SuspendTimeoutSec > 0 {
+		return time.Duration(settings.SuspendTimeoutSec) * time.Second
+	}
+	return 5 * time.Minute
 }

@@ -227,12 +227,15 @@
               <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                 <div
                   v-for="unit in visibleUnits"
-                  :key="unit.targetKey"
+                  :key="unit.id || unit.targetKey"
                   class="overflow-hidden rounded-xl border bg-card shadow-card transition-colors"
                   :class="statusBorder(unit.status)"
                 >
                   <div class="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3.5 py-2">
-                    <span class="truncate font-mono text-sm font-semibold">{{ unit.targetKey }}</span>
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <span class="truncate font-mono text-sm font-semibold">{{ unit.targetKey }}</span>
+                      <Badge v-if="unit.unitLabel" size="sm" variant="outline" class="shrink-0">{{ unit.unitLabel }}</Badge>
+                    </div>
                     <div class="flex shrink-0 items-center gap-2">
                       <span class="font-mono text-xs text-text-muted tabular-nums" title="命令步骤进度">
                         {{ unit.doneSteps }}/{{ unit.totalSteps }}
@@ -576,6 +579,19 @@
       @cancel="handleCancelDelete"
     />
 
+    <!-- 停止任务确认弹窗 -->
+    <ConfirmDialog
+      v-model:open="stopConfirm.open"
+      title="停止任务"
+      message="确定要停止当前执行任务吗？"
+      confirm-text="停止任务"
+      cancel-text="取消"
+      variant="destructive"
+      :loading="stopConfirm.loading"
+      @confirm="handleConfirmStopExecution"
+      @cancel="handleCancelStopExecution"
+    />
+
     <!-- 执行历史抽屉 -->
     <ExecutionHistoryDrawer
       v-model="historyDrawer.show"
@@ -709,6 +725,18 @@ const deleteConfirm = ref({
   open: false,
   loading: false,
   task: null as TaskGroupListView | null,
+});
+
+const stopConfirm = ref<{
+  open: boolean;
+  loading: boolean;
+  runId: string;
+  resolver: ((stopped: boolean) => void) | null;
+}>({
+  open: false,
+  loading: false,
+  runId: "",
+  resolver: null,
 });
 
 // 执行历史抽屉
@@ -911,36 +939,69 @@ const deviceCardUnits = computed<UnitSnapshot[]>(() => {
     groups.get(key)!.push(unit);
   }
 
-  const projected = Array.from(groups.values())
-    .map((group) => {
-      const sorted = [...group].sort((left, right) => {
-        const priorityDiff =
-          deviceUnitPriority(right, stageOrderMap) -
-          deviceUnitPriority(left, stageOrderMap);
-        if (priorityDiff !== 0) {
-          return priorityDiff;
-        }
-        return normalizeString(left.id).localeCompare(
-          normalizeString(right.id),
-        );
-      });
-      return sorted.length > 0 ? sorted[0] : null;
-    })
-    .filter((unit): unit is UnitSnapshot => unit !== null);
-
-  return projected.sort((left, right) => {
-    return normalizeString(left.targetKey).localeCompare(
+  const compareUnitOrder = (left: UnitSnapshot, right: UnitSnapshot): number => {
+    const targetDiff = normalizeString(left.targetKey).localeCompare(
       normalizeString(right.targetKey),
     );
-  });
+    if (targetDiff !== 0) {
+      return targetDiff;
+    }
+    const labelDiff = normalizeString(left.unitLabel).localeCompare(
+      normalizeString(right.unitLabel),
+    );
+    if (labelDiff !== 0) {
+      return labelDiff;
+    }
+    return normalizeString(left.id).localeCompare(normalizeString(right.id));
+  };
+
+  const compareCollapsedPriority = (left: UnitSnapshot, right: UnitSnapshot): number => {
+    const priorityDiff =
+      deviceUnitPriority(right, stageOrderMap) -
+      deviceUnitPriority(left, stageOrderMap);
+    if (priorityDiff !== 0) {
+      return priorityDiff;
+    }
+    return normalizeString(left.id).localeCompare(normalizeString(right.id));
+  };
+
+  const projected: UnitSnapshot[] = [];
+  for (const group of groups.values()) {
+    const stageIds = new Set(
+      group.map((unit) => normalizeString(unit.stageId)),
+    );
+    const keepAllSameStageUnits =
+      executionView.value.taskType !== "topology" && stageIds.size <= 1;
+    if (keepAllSameStageUnits) {
+      projected.push(...[...group].sort(compareUnitOrder));
+      continue;
+    }
+    const representative = [...group].sort(compareCollapsedPriority)[0];
+    if (representative) {
+      projected.push(representative);
+    }
+  }
+
+  return projected.sort(compareUnitOrder);
 });
 
 const sshKeyMismatchUnits = computed(() => {
-  return deviceCardUnits.value.filter((unit) =>
-    unit.status === "failed" &&
-    (normalizeString(unit.errorMessage).includes("knownhosts: key mismatch") ||
-     normalizeString(unit.errorMessage).includes("主机密钥不匹配"))
-  );
+  const seenTargetKeys = new Set<string>();
+  return deviceCardUnits.value.filter((unit) => {
+    const matched =
+      unit.status === "failed" &&
+      (normalizeString(unit.errorMessage).includes("knownhosts: key mismatch") ||
+        normalizeString(unit.errorMessage).includes("主机密钥不匹配"));
+    if (!matched) {
+      return false;
+    }
+    const targetKey = normalizeString(unit.targetKey);
+    if (seenTargetKeys.has(targetKey)) {
+      return false;
+    }
+    seenTargetKeys.add(targetKey);
+    return true;
+  });
 });
 
 const failedExecutionUnitCount = computed(() => {
@@ -1077,6 +1138,7 @@ const filteredDeviceCardUnits = computed<UnitSnapshot[]>(() => {
     units = units.filter(
       (u) =>
         normalizeString(u.targetKey).toLowerCase().includes(q) ||
+        normalizeString(u.unitLabel).toLowerCase().includes(q) ||
         normalizeString(u.errorMessage).toLowerCase().includes(q),
     );
   }
@@ -1117,6 +1179,7 @@ onMounted(() => {
 onUnmounted(() => {
   clearSnapshotTimeout();
   stopSnapshotPolling();
+  settleStopConfirm(false);
 });
 
 watch(isRunning, (running, wasRunning) => {
@@ -1750,32 +1813,67 @@ async function handleOpenOutputFolder() {
   }
 }
 
-async function stopExecution(): Promise<boolean> {
-  if (!confirm("确定要停止当前执行任务吗？")) {
-    return false;
+function settleStopConfirm(result: boolean) {
+  const resolver = stopConfirm.value.resolver;
+  stopConfirm.value.resolver = null;
+  stopConfirm.value.runId = "";
+  stopConfirm.value.open = false;
+  stopConfirm.value.loading = false;
+  if (resolver) {
+    resolver(result);
+  }
+}
+
+function stopExecution(): Promise<boolean> {
+  const runId = executionView.value.runId;
+  if (!runId) {
+    return Promise.resolve(false);
+  }
+  if (stopConfirm.value.open || stopConfirm.value.loading) {
+    return Promise.resolve(false);
   }
 
-  if (executionView.value.runId) {
-    const runId = executionView.value.runId;
-    try {
-      const ok = await taskexecStore.cancelTask(runId);
-      if (ok) {
-        log.info(`已发送任务停止信号: runId=${runId}`);
-        triggerToast("已发送停止信号");
-        return true;
-      }
+  return new Promise<boolean>((resolve) => {
+    stopConfirm.value.runId = runId;
+    stopConfirm.value.loading = false;
+    stopConfirm.value.resolver = resolve;
+    stopConfirm.value.open = true;
+  });
+}
+
+function handleCancelStopExecution() {
+  if (stopConfirm.value.loading) return;
+  settleStopConfirm(false);
+}
+
+async function handleConfirmStopExecution() {
+  if (stopConfirm.value.loading) return;
+  const runId = stopConfirm.value.runId || executionView.value.runId;
+  if (!runId) {
+    settleStopConfirm(false);
+    return;
+  }
+
+  stopConfirm.value.loading = true;
+  let stopped = false;
+  try {
+    const ok = await taskexecStore.cancelTask(runId);
+    if (ok) {
+      log.info(`已发送任务停止信号: runId=${runId}`);
+      triggerToast("已发送停止信号");
+      stopped = true;
+    } else {
       log.warn(`任务停止信号返回失败: runId=${runId}`);
       triggerToast("停止失败", "error");
-      return false;
-    } catch (err: any) {
-      if (!isLoggedError(err)) {
-        log.error(`停止任务失败: runId=${runId}`, err);
-      }
-      triggerToast(`停止失败: ${err?.message || err}`, "error");
-      return false;
     }
+  } catch (err: any) {
+    if (!isLoggedError(err)) {
+      log.error(`停止任务失败: runId=${runId}`, err);
+    }
+    triggerToast(`停止失败: ${err?.message || err}`, "error");
+  } finally {
+    settleStopConfirm(stopped);
   }
-  return false;
 }
 
 // 导航
