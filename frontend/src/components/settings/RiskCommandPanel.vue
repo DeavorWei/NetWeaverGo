@@ -1,27 +1,29 @@
 <template>
   <div class="w-full space-y-4">
-    <div class="rounded-xl border border-border bg-card p-4 shadow-card">
-      <div class="mb-2 flex items-center justify-between">
-        <div class="flex items-center gap-2">
-          <ShieldAlert class="size-5 text-destructive" />
-          <h3 class="text-sm font-semibold text-foreground">高危风险命令拦截体系</h3>
+    <Card>
+      <template #header>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <ShieldAlert class="size-4 text-destructive" aria-hidden="true" />
+            <h3 class="text-sm font-semibold text-foreground">高危风险命令拦截体系</h3>
+          </div>
+          <div v-if="!props.hidePolicyActions" class="flex items-center gap-2">
+            <Button variant="outline" size="sm" :loading="loading" @click="fetchRules">
+              <RefreshCw class="size-3.5" aria-hidden="true" />
+              刷新规则
+            </Button>
+            <Button variant="default" size="sm" :loading="savingPolicy" @click="savePolicySettings">
+              保存门禁配置
+            </Button>
+          </div>
         </div>
-        <div class="flex items-center gap-2">
-          <Button variant="outline" size="sm" :loading="loading" @click="fetchRules">
-            <RefreshCw class="size-3.5" />
-            刷新规则
-          </Button>
-          <Button variant="secondary" size="sm" :loading="savingPolicy" @click="savePolicySettings">
-            保存安全门禁配置
-          </Button>
-        </div>
-      </div>
-      <p class="text-xs text-muted-foreground">
+      </template>
+      <p class="text-xs leading-relaxed text-muted-foreground">
         命令下发前会由执行引擎（StreamEngine）进行实时安全校验，防止格式化、清空启动配置、核心进程意外删除等灾难性故障。
       </p>
 
       <!-- 灰度策略与安全开关配置区 -->
-      <div class="mt-4 grid grid-cols-1 gap-4 rounded-lg border border-border/50 bg-muted/30 p-3 md:grid-cols-3 lg:grid-cols-5">
+      <div class="mt-4 grid grid-cols-1 gap-4 rounded-lg border border-border/70 bg-muted/30 p-3.5 md:grid-cols-3 lg:grid-cols-5">
         <div>
           <label class="mb-1.5 block text-xs font-medium text-muted-foreground">拦截灰度模式</label>
           <Select
@@ -69,7 +71,7 @@
       </div>
 
       <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
-        <div class="rounded-lg border border-destructive/20 bg-destructive/10 p-2.5 text-xs">
+        <div class="rounded-lg border border-destructive/20 bg-error-bg p-2.5 text-xs">
           <span class="font-bold text-destructive">阻断 (Block)：</span>
           <span class="text-muted-foreground">拒绝物理下发并降为单命令失败，不终止整机 Run，遵循 ContinueOnCmdError。</span>
         </div>
@@ -82,23 +84,28 @@
           <span class="text-muted-foreground">输出高危审计警告日志后放行，如全局调试 (debugging) 等。</span>
         </div>
       </div>
-    </div>
+    </Card>
 
     <!-- 规则表格 -->
-    <div class="rounded-xl border border-border bg-card p-4 shadow-card">
-      <div class="mb-3 flex items-center justify-between">
-        <h4 class="text-sm font-semibold text-foreground">风险命令规则清单（{{ rules.length }} 条）</h4>
-        <div class="flex items-center gap-2">
-          <Button size="sm" @click="openCreateDialog">
-            <Plus class="size-3.5" />
-            新建规则
-          </Button>
-          <Button variant="outline" size="sm" :loading="resetting" @click="confirmResetOpen = true">
-            <RotateCcw class="size-3.5" />
-            重置内置
-          </Button>
+    <Card>
+      <template #header>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h4 class="text-sm font-semibold text-foreground">风险命令规则清单</h4>
+            <Badge variant="secondary" size="sm" class="font-mono tabular-nums">{{ rules.length }}</Badge>
+          </div>
+          <div class="flex items-center gap-2">
+            <Button size="sm" @click="openCreateDialog">
+              <Plus class="size-3.5" aria-hidden="true" />
+              新建规则
+            </Button>
+            <Button variant="outline" size="sm" :loading="resetting" @click="confirmResetOpen = true">
+              <RotateCcw class="size-3.5" aria-hidden="true" />
+              重置内置
+            </Button>
+          </div>
         </div>
-      </div>
+      </template>
 
       <div class="relative overflow-x-auto rounded-lg border border-border">
         <div
@@ -174,7 +181,7 @@
           <EmptyState title="暂无风险命令规则" />
         </div>
       </div>
-    </div>
+    </Card>
 
     <!-- 规则编辑弹窗 -->
     <Dialog
@@ -275,6 +282,7 @@ import {
 import {
   Badge,
   Button,
+  Card,
   ConfirmDialog,
   Dialog,
   EmptyState,
@@ -284,6 +292,10 @@ import {
   Textarea,
 } from '@/shared/components/ui'
 import { toast } from '@/shared/composables/useToast'
+
+const props = withDefaults(defineProps<{
+  hidePolicyActions?: boolean
+}>(), { hidePolicyActions: false })
 
 const riskModeOptions = [
   { label: '灰度告警 (warn - 默认)', value: 'warn' },
@@ -329,6 +341,11 @@ const policySettings = ref({
   commandCacheEnabled: false,
   rawBufferLimitMB: 8,
 })
+const originalPolicySnapshot = ref('')
+
+const hasPolicyChanges = computed(
+  () => originalPolicySnapshot.value !== '' && JSON.stringify(policySettings.value) !== originalPolicySnapshot.value,
+)
 
 const dialogVisible = ref(false)
 const savingRule = ref(false)
@@ -373,6 +390,7 @@ const fetchPolicySettings = async (): Promise<void> => {
   } catch (err) {
     log.warn('加载风险命令策略配置失败，回退默认值', err)
   }
+  originalPolicySnapshot.value = JSON.stringify(policySettings.value)
 }
 
 const savePolicySettings = async (): Promise<void> => {
@@ -387,6 +405,7 @@ const savePolicySettings = async (): Promise<void> => {
     await SaveSettings(raw)
     log.info(`保存安全门禁策略: mode=${raw.riskCommandMode}, confirm=${raw.confirmPolicy}, parser=${raw.parserEngineMode}`)
     toast.success('安全门禁与灰度策略配置已保存并即时生效')
+    originalPolicySnapshot.value = JSON.stringify(policySettings.value)
   } catch (err: unknown) {
     log.error('保存策略配置失败', err)
     toast.error(`保存策略配置失败: ${getErrMessage(err)}`)
@@ -503,5 +522,13 @@ const resetBuiltinRules = async (): Promise<void> => {
 onMounted(() => {
   void fetchRules()
   void fetchPolicySettings()
+})
+
+defineExpose({
+  loading,
+  savingPolicy,
+  hasPolicyChanges,
+  fetchRules,
+  savePolicySettings,
 })
 </script>

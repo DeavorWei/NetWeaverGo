@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from '../Settings.vue'
 import { SettingsAPI, type GlobalSettings } from '../../services/api'
 import { toast } from '@/shared/composables/useToast'
+import { PageHeader } from '@/shared/components/ui'
 
 enableAutoUnmount(afterEach)
 
@@ -117,5 +118,31 @@ describe('Settings.vue 程序运行日志设置', () => {
     expect(savedPayload.logRetentionDays).toBe(14)
     expect(savedPayload.logMaxArchiveSizeMB).toBe(500)
     expect(toast.success).toHaveBeenCalledWith('设置已保存')
+  })
+
+  it('渲染四个设置标签页，并将操作按钮放在 PageHeader 中且不存在底部固定操作栏', async () => {
+    const wrapper = mount(Settings, {
+      global: {
+        stubs: {
+          RuntimeConfigPanel: true,
+          TopologyCommandConfig: true,
+          RiskCommandPanel: true,
+          HelpTip: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    const tabLabels = wrapper.findAll('[role="tab"]').map((tab) => tab.text().trim())
+    expect(tabLabels).toEqual(['常规设置', '运行时配置', '拓扑命令配置', '风险命令拦截'])
+
+    const header = wrapper.findComponent(PageHeader)
+    expect(header.exists()).toBe(true)
+    const actionLabels = header.findAll('button').map((button) => button.text().trim())
+    expect(actionLabels).toContain('重置默认')
+    expect(actionLabels).toContain('保存设置')
+
+    expect(wrapper.find('.settings-actions').exists()).toBe(false)
   })
 })

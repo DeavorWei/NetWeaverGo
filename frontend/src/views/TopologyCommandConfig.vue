@@ -1,7 +1,7 @@
 <template>
   <div class="flex h-full flex-col gap-4">
     <!-- 顶部嵌入工具条 -->
-    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-card">
+    <div v-if="!props.hideHeader" class="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-card">
       <div>
         <h3 class="text-sm font-semibold text-foreground">拓扑命令配置</h3>
         <p class="mt-0.5 text-xs text-muted-foreground">
@@ -26,19 +26,19 @@
     <Alert
       v-if="invalidCount > 0"
       variant="destructive"
-      class="flex-shrink-0 "
+      class="flex-shrink-0"
       :title="`存在 ${invalidCount} 条无效配置（启用但命令为空，或超时时间小于等于 0），请修正后再保存。`"
     />
 
     <!-- 两栏主体区域 -->
     <div class="flex-1 flex flex-col md:flex-row gap-5 min-h-0">
       <!-- 左栏 Master: 厂商与字段导航列表 -->
-      <div class="w-full md:w-80 flex-shrink-0 flex flex-col h-full bg-card border border-border rounded-xl overflow-hidden shadow-card">
+      <div class="w-full md:w-80 shrink-0 flex flex-col h-full rounded-xl border border-border bg-card overflow-hidden shadow-card">
         
         <!-- 厂商选择与统计看板 -->
-        <div class="p-4 border-b border-border space-y-4 bg-bg-secondary/40">
+        <div class="p-4 border-b border-border/80 space-y-3.5 bg-muted/20">
           <div class="space-y-1.5">
-            <span class="text-[11px] font-semibold text-text-muted tracking-wider uppercase">厂商设备系列</span>
+            <span class="text-[11px] font-semibold text-muted-foreground tracking-wider uppercase">厂商设备系列</span>
             <Select
               v-model="selectedVendor"
               :options="vendors.map(vendor => ({ label: vendor, value: vendor }))"
@@ -50,37 +50,37 @@
           
           <!-- 统计指标小磁贴 -->
           <div class="grid grid-cols-2 gap-2" v-if="selectedVendor">
-            <div class="bg-bg-panel border border-border/80 rounded-xl p-2.5 text-center transition-all hover:border-border">
-              <span class="block text-lg font-bold text-text-primary">{{ commands.length }}</span>
-              <span class="text-[10px] text-text-muted uppercase tracking-wider">总字段数</span>
+            <div class="rounded-lg border border-border/70 bg-card p-2.5 text-center">
+              <span class="block font-mono text-lg font-semibold tabular-nums text-foreground">{{ commands.length }}</span>
+              <span class="text-[10px] text-muted-foreground uppercase tracking-wider">总字段数</span>
             </div>
-            <div class="bg-bg-panel border border-border/80 rounded-xl p-2.5 text-center transition-all hover:border-border">
-              <span class="block text-lg font-bold text-success">{{ enabledCount }}</span>
-              <span class="text-[10px] text-text-muted uppercase tracking-wider">已启用数</span>
+            <div class="rounded-lg border border-border/70 bg-card p-2.5 text-center">
+              <span class="block font-mono text-lg font-semibold tabular-nums text-success">{{ enabledCount }}</span>
+              <span class="text-[10px] text-muted-foreground uppercase tracking-wider">已启用数</span>
             </div>
           </div>
         </div>
 
         <!-- 字段快速检索 -->
-        <div class="px-4 py-3 border-b border-border bg-bg-secondary/20" v-if="selectedVendor">
+        <div class="px-4 py-3 border-b border-border/80" v-if="selectedVendor">
           <Input
             v-model="searchQuery"
             placeholder="搜索字段或 Key..."
             clearable
           >
             <template #prefix>
-              <Search class="w-4 h-4 text-text-muted" />
+              <Search class="w-4 h-4 text-muted-foreground" />
             </template>
           </Input>
         </div>
 
         <!-- 字段导航列表 -->
         <div
-          class="flex-1 overflow-y-auto p-3 space-y-2 bg-bg-secondary/10"
+          class="scrollbar-custom flex-1 overflow-y-auto p-3 space-y-1.5"
           :class="{ 'pointer-events-none opacity-60': loadingConfig }"
           :aria-busy="loadingConfig"
         >
-          <div v-if="loadingConfig" class="flex items-center justify-center gap-2 py-3 text-xs text-text-muted" role="status">
+          <div v-if="loadingConfig" class="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground" role="status">
             <Loader2 class="w-4 h-4 animate-spin" />
             正在加载配置...
           </div>
@@ -88,30 +88,30 @@
             v-for="item in filteredCommands"
             :key="item.fieldKey"
             @click="selectedFieldKey = item.fieldKey"
-            class="group relative p-3 border rounded-xl cursor-pointer transition-all duration-200 select-none flex flex-col gap-1.5"
+            class="rounded-lg border p-3 cursor-pointer transition-colors select-none flex flex-col gap-1"
             :class="[
               selectedFieldKey === item.fieldKey
-                ? 'bg-accent/10 border-accent shadow-sm'
-                : 'bg-bg-panel border-border/60 hover:bg-bg-hover hover:border-border hover:translate-x-0.5'
+                ? 'bg-accent-bg border-accent/50'
+                : 'bg-card border-border/70 hover:bg-bg-hover/70 hover:border-border'
             ]"
           >
             <!-- 字段显示名称 & 启用状态指示点 -->
             <div class="flex items-center justify-between gap-2">
               <span 
-                class="font-bold text-sm text-text-primary line-clamp-1 transition-colors"
+                class="font-semibold text-sm text-foreground line-clamp-1 transition-colors"
                 :class="{'text-accent': selectedFieldKey === item.fieldKey}"
               >
                 {{ item.displayName || item.fieldKey }}
               </span>
               <span 
                 class="w-2 h-2 rounded-full flex-shrink-0 transition-all"
-                :class="[item.enabled ? 'bg-success' : 'bg-text-muted/30']"
+                :class="[item.enabled ? 'bg-success' : 'bg-muted-foreground/30']"
                 :title="item.enabled ? '已启用' : '已停用'"
               ></span>
             </div>
 
             <!-- 字段 Key -->
-            <span class="text-[11px] text-text-muted font-mono tracking-wide break-all">
+            <span class="text-[11px] text-muted-foreground font-mono tracking-wide break-all">
               {{ item.fieldKey }}
             </span>
 
@@ -134,24 +134,24 @@
             </div>
           </div>
           
-          <div v-if="!loadingConfig && filteredCommands.length === 0" class="text-center py-8 text-xs text-text-muted">
+          <div v-if="!loadingConfig && filteredCommands.length === 0" class="text-center py-8 text-xs text-muted-foreground">
             {{ selectedVendor ? '未找到匹配字段' : '请先选择厂商' }}
           </div>
         </div>
       </div>
 
       <!-- 右栏 Detail: 详细配置面板 -->
-      <div class="flex-1 flex flex-col min-h-0 bg-card border border-border rounded-xl overflow-hidden shadow-card">
+      <div class="flex-1 flex flex-col min-h-0 rounded-xl border border-border bg-card overflow-hidden shadow-card">
         <div v-if="currentField" class="flex-1 flex flex-col min-h-0">
           
           <!-- 选中字段头部描述 -->
-          <div class="p-5 border-b border-border bg-bg-secondary/40 flex items-start justify-between gap-4">
+          <div class="px-5 py-4 border-b border-border/80 bg-muted/20 flex items-start justify-between gap-4">
             <div class="space-y-1">
               <div class="flex items-center gap-2.5">
-                <h3 class="text-base font-bold text-text-primary">{{ currentField.displayName || currentField.fieldKey }}</h3>
-                <span class="text-xs font-mono px-2 py-0.5 rounded bg-bg-panel border border-border text-text-secondary">{{ currentField.fieldKey }}</span>
+                <h3 class="text-base font-semibold text-foreground">{{ currentField.displayName || currentField.fieldKey }}</h3>
+                <span class="text-xs font-mono px-2 py-0.5 rounded bg-muted border border-border text-muted-foreground">{{ currentField.fieldKey }}</span>
               </div>
-              <p class="text-xs text-text-muted leading-relaxed max-w-2xl">
+              <p class="text-xs text-muted-foreground leading-relaxed max-w-2xl">
                 {{ currentField.description || "暂无该字段的详细描述说明。" }}
               </p>
             </div>
@@ -173,21 +173,21 @@
           </div>
 
           <!-- 主编辑区域 -->
-          <div class="flex-1 overflow-y-auto p-6 space-y-6">
+          <div class="scrollbar-custom flex-1 overflow-y-auto p-5 space-y-5">
             <!-- 采集命令配置 -->
             <div class="space-y-2 flex flex-col">
               <div class="flex items-center justify-between">
-                <label class="text-xs font-semibold text-text-muted uppercase tracking-wider flex items-center gap-1.5">
+                <label class="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
                   <Cpu class="w-4 h-4" />
                   采集命令 (CLI Command)
                 </label>
-                <span class="text-[11px] text-text-muted font-mono bg-bg-panel px-2 py-0.5 rounded border border-border/60">
+                <span class="text-[11px] text-muted-foreground font-mono bg-muted px-2 py-0.5 rounded border border-border/60">
                   解析绑定: {{ currentField.parserBinding || "无" }}
                 </span>
               </div>
               
               <!-- 代码风格输入区域 -->
-              <div class="border border-border/80 focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--color-accent-bg)] rounded-xl bg-bg-panel overflow-hidden transition-all flex flex-col h-44">
+              <div class="border border-input focus-within:border-border-focus focus-within:ring-2 focus-within:ring-accent/15 rounded-lg bg-muted/30 overflow-hidden transition-colors flex flex-col h-40">
                 <div class="flex-1 relative">
                   <textarea
                     v-model="currentField.command"
@@ -200,19 +200,19 @@
             </div>
 
             <!-- 参数属性 Grid 区域 -->
-            <div class="bg-bg-secondary/20 border border-border/60 rounded-xl p-5 space-y-5">
-              <h4 class="text-xs font-semibold text-text-muted uppercase tracking-wider mb-2">配置参数选项</h4>
+            <div class="rounded-xl border border-border/70 bg-muted/20 p-4 space-y-4">
+              <h4 class="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">配置参数选项</h4>
               
               <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <!-- 超时秒数 -->
                 <div class="space-y-2">
                   <div class="flex items-center justify-between">
-                    <label class="text-xs font-medium text-text-primary">采集超时时间 (秒)</label>
+                    <label class="text-xs font-medium text-foreground">采集超时时间 (秒)</label>
                     <span
                       title="设置此命令执行的最大等待秒数，超时将自动终止"
                       aria-label="设置此命令执行的最大等待秒数，超时将自动终止"
                       tabindex="0"
-                      class="inline-flex text-text-muted cursor-help"
+                      class="inline-flex text-muted-foreground cursor-help"
                     >
                       <CircleHelp class="w-4 h-4" />
                     </span>
@@ -229,14 +229,14 @@
 
                 <!-- 启用控制 -->
                 <div class="space-y-2">
-                  <label class="text-xs font-medium text-text-primary block">启用状态</label>
-                  <div class="flex items-center gap-3 py-1 px-3 bg-bg-panel border border-border/60 rounded-lg h-[32px]">
+                  <label class="text-xs font-medium text-foreground block">启用状态</label>
+                  <div class="flex items-center gap-3 rounded-lg border border-border/70 bg-card py-1 px-3 h-[32px]">
                     <Switch
                       v-model="currentField.enabled"
                       aria-label="启用字段采集"
                       @update:model-value="markDirty"
                     />
-                    <span class="text-xs text-text-muted">
+                    <span class="text-xs text-muted-foreground">
                       {{ currentField.enabled ? '在任务采集时执行此命令' : '跳过此字段采集' }}
                     </span>
                   </div>
@@ -244,7 +244,7 @@
 
                 <!-- 备注信息 -->
                 <div class="space-y-2 md:col-span-2">
-                  <label class="text-xs font-medium text-text-primary">字段备注</label>
+                  <label class="text-xs font-medium text-foreground">字段备注</label>
                   <Input
                     v-model="currentField.notes"
                     placeholder="填写关于此配置的补充说明..."
@@ -255,12 +255,12 @@
 
                 <!-- 来源信息 -->
                 <div class="space-y-2 md:col-span-2">
-                  <label class="text-xs font-medium text-text-primary block">配置来源</label>
-                  <div class="flex items-center gap-2 p-3 bg-bg-panel border border-border/60 rounded-lg">
+                  <label class="text-xs font-medium text-foreground block">配置来源</label>
+                  <div class="flex items-center gap-2 p-3 rounded-lg border border-border/70 bg-card">
                     <Badge :variant="sourceType(currentField.source)" class="">
                       {{ sourceLabel(currentField.source) }}
                     </Badge>
-                    <span class="text-[11px] text-text-muted">
+                    <span class="text-[11px] text-muted-foreground">
                       {{ getSourceDesc(currentField.source) }}
                     </span>
                   </div>
@@ -271,7 +271,7 @@
         </div>
         
         <!-- 空白缺省状态 -->
-        <div v-else class="flex-1 flex flex-col items-center justify-center p-8 text-center bg-bg-secondary/10">
+        <div v-else class="flex-1 flex flex-col items-center justify-center p-8 text-center bg-muted/10">
           <EmptyState :title="selectedVendor ? '请在左侧列表中选择一个字段以开始编辑' : '请先选择一个厂商'" />
         </div>
       </div>
@@ -292,6 +292,10 @@ import { RefreshCw, Search, Cpu, CircleHelp, RotateCcw, Loader2 } from '@lucide/
 import { getLogger } from '@/utils/logger'
 
 const logger = getLogger()
+
+const props = withDefaults(defineProps<{
+  hideHeader?: boolean
+}>(), { hideHeader: false })
 
 const vendors = ref<string[]>([]);
 const selectedVendor = ref("");
@@ -587,4 +591,16 @@ function sourceType(source: string) {
     default: return "info";
   }
 }
+
+defineExpose({
+  isDirty,
+  canSave,
+  loadingConfig,
+  saving,
+  resetting,
+  selectedVendor,
+  refreshCurrentVendor,
+  resetVendor,
+  saveVendor,
+})
 </script>
